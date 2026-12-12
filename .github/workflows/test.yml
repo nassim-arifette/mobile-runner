@@ -171,8 +171,13 @@ jobs:
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           # A small, offline AOSP guest keeps CPU and memory available for
           # CoreSimulator. Linux still tests the Google APIs 35 image.
-          image="system-images;android-28;default;x86_64"
+          image="system-images;android-29;default;x86_64"
           "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" --install "$image" </dev/null
+          # sdkmanager can exit successfully after declining a license.
+          test -f "$ANDROID_HOME/system-images/android-29/default/x86_64/system.img" || {
+            echo "Android 10 image unavailable. Check the runner SDK and license state."
+            exit 1
+          }
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"

@@ -65,7 +65,7 @@ IOS_TEST_SCREENSHOT=artifacts/pair/ios-simulator.png MOBILE_ANDROID_ACCEL=on \
   --pair-android artifacts/counter.apk
 ```
 
-The test uses the same MCP process for both devices. It staggers the cold boots, runs the test in parallel, requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac with an Android 9 AOSP guest for this pair. Linux and the Windows example use Android 15.
+The test uses the same MCP process for both devices. It staggers the cold boots, runs the test in parallel, requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac with an Android 10 AOSP guest for this pair. Linux and the Windows example use Android 15.
 
 Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
 

@@ -1,5 +1,33 @@
 # Running parallel mobile tests
 
+## One Android and one iPhone on the same host
+
+Use `start_pair` with a prepared AVD and a prepared vphone VM on Windows/Linux or an Xcode Simulator on macOS. See [the setup and examples](README.md). Local Android units use ADB shell v2 after a successful read-only probe when a loopback server is available. The [ADB service protocol](https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/dev/services.md) allows direct requests from Rust. Set `MOBILE_ANDROID_ADB_DIRECT=0` for the SDK client. Set `MOBILE_ANDROID_LOG` to an appendable file to capture emulator diagnostics without mixing them into MCP.
+
+The [structured observations in Playwright MCP](https://github.com/microsoft/playwright-mcp) and [batch commands in Mobile MCP](https://github.com/mobile-next/mobile-mcp) informed the compact page returned by `snapshot` and the optional final observation in `run_matrix`. Snapshot tags describe a projected page. Changes outside it need a different offset or a full screenshot. This saves agent traffic while still reading live device state. The [guest UI API](https://github.com/Lakr233/vphone-cli/blob/main/VPhoneDaemon/Daemon/GuestAPIInputMethods.swift) runs label waits on compatible guests. Preserve the requested iOS display size for layout tests. Use `MOBILE_VPHONE_ALIGN32=1` only if a wider aligned framebuffer is acceptable on a small profile.
+
+Local [XCUITest sessions](https://appium.github.io/appium-xcuitest-driver/latest/guides/parallel-tests/) share one process and use separate WDA and MJPEG ports. Set `MOBILE_APPIUM_BIN` for a custom Appium executable. Set `MOBILE_APPIUM_PREDICATES=0` to force XML matching. Otherwise, a native predicate checks visibility before the runner falls back to XML for unsupported selectors.
+
+### Windows x64 release tests with local fixtures
+
+| Workload | Reference | Current |
+|---|---:|---:|
+| MCP tap, SDK adb 37.0.3 vs Rust socket to the same simulated ADB service | 41.168 ms | 0.853 ms |
+| MCP source, same ADB service and minimal XML | 39.510 ms | 0.838 ms |
+| vphone tap, 20 ms simulated latency per command, 90 ms touch hold | 3 QMP commands, 152.67 ms | 2 commands, 131.87 ms |
+| Positive Appium wait, 1,003 simulated UI nodes, response body | 41,128 bytes | 63 bytes |
+| 8 MiB upload to a writer accepting entire blocks | 1,024 writes | 32 writes |
+
+ADB figures are the median of three run medians with three warmups and 30 operations per run. QMP figures compare commit `38d7668` with this branch over 20 taps after one warmup. These measurements isolate transport overhead. On a device, UIAutomator, guest scheduling, rendering and app initialization can dominate. The write count measures Rust calls, not throughput.
+
+```bash
+python3 -B tests/android_adb.py target/release/mobile-runner --benchmark
+python3 -B tests/vphone.py target/release/mobile-runner --baseline /path/to/old/mobile-runner
+python3 -B tests/appium.py target/release/mobile-runner
+python3 -B tests/agents.py target/release/mobile-runner
+cargo test --locked uploads_stream_in_large_bounded_writes -- --nocapture
+```
+
 ## Choose a starting configuration
 
 Use one Studio owner and a distinct target per device. A headless agent can also start the owner with `mobile-runner mcp --studio`. Each additional agent uses the configuration from Studio. Set emulator options on the owner before starting it. Use one controller per target when action order matters across agents.

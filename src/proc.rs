@@ -88,10 +88,25 @@ pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> 
 pub struct OwnedChild(pub Child);
 impl OwnedChild {
     pub fn spawn(cmd: &mut Command) -> Result<Self> {
+        Self::spawn_logged(cmd, None)
+    }
+
+    pub fn spawn_logged(cmd: &mut Command, log: Option<std::ffi::OsString>) -> Result<Self> {
+        let (stdout, stderr) = match log {
+            Some(path) => {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .context("open runtime log")?;
+                (Stdio::from(file.try_clone()?), Stdio::from(file))
+            }
+            None => (Stdio::null(), Stdio::inherit()),
+        };
         Ok(Self(
             cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
+                .stdout(stdout)
+                .stderr(stderr)
                 .spawn()
                 .with_context(|| format!("starting {:?}", cmd.get_program()))?,
         ))

@@ -946,7 +946,7 @@ impl Android {
         let quickboot = std::env::var("MOBILE_ANDROID_QUICKBOOT").as_deref() == Ok("1");
         snapshot_args(&mut cmd, read_only, quickboot);
         cmd.args(["-qemu", "-m", &ram_mb]);
-        let mut child = OwnedChild::spawn(&mut cmd)?;
+        let mut child = OwnedChild::spawn_logged(&mut cmd, std::env::var_os("MOBILE_ANDROID_LOG"))?;
         let until = Instant::now() + timeout;
         let port = loop {
             child.alive()?;

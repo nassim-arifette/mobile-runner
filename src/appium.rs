@@ -497,13 +497,14 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
-        let reserve = || reserve_port(dir.path(), Some(port), 8100, None);
-        assert!(reserve().is_err());
-        drop(listener);
-        let (_, guard) = reserve()?;
-        assert!(reserve().is_err());
+        assert!(reserve_port(dir.path(), Some(port), 8100, None).is_err());
+        // The OS or a parallel test can claim an ephemeral port immediately
+        // after close. Exercise the file lease independently of that race.
+        let (reserved, guard) = reserve_port(dir.path(), None, 8100, None)?;
+        assert_ne!(reserved, port);
+        assert!(reserve_port(dir.path(), Some(reserved), 8100, None).is_err());
         drop(guard);
-        assert_eq!(reserve()?.0, port);
+        assert!(lock(&dir.path().join(format!("port-{reserved}.lock")))?.is_some());
         Ok(())
     }
 

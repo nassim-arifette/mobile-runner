@@ -43,8 +43,8 @@ fn run_scenario(f: &Fleet, path: String, dir: PathBuf) -> Result<()> {
             }
         };
         println!("{}", json!({"step":n,"tool":step.name,"result":value}));
-        if matches!(step.name.as_str(),"run_matrix"|"start_pair") && value["ok"] == false {
-            bail!("{} failed at step {n}",step.name);
+        if matches!(step.name.as_str(), "run_matrix" | "start_pair") && value["ok"] == false {
+            bail!("{} failed at step {n}", step.name);
         }
     }
     Ok(())

@@ -1,13 +1,40 @@
 # Mobile Runner
 
-Ultra-lightweight multi-instance mobile studio and MCP server in Rust for **Android** and **modern iOS (vphone)** on **Windows**, **Linux**, and **macOS**.
+Mobile Runner lets an agent test Android and iOS apps side by side on one computer. Studio, the CLI and the MCP server use the same Rust engine. No remote Mac or cloud device service is required for local sessions.
+
+## One computer, two local devices
+
+| Host | Android | Local iOS | App builds |
+| --- | --- | --- | --- |
+| Windows x64 | Android Emulator with WHPX | [vphone-windows](https://github.com/atomsprout/vphone-windows) and a prepared VM | APK + compatible device IPA |
+| Linux x86-64 | Android Emulator with KVM | [vphone-linux](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/SETUP.md) and a prepared VM | APK + compatible device IPA |
+| macOS | Android Emulator with Hypervisor.Framework | Xcode Simulator and a local [Appium XCUITest](https://github.com/appium/appium-xcuitest-driver) process | APK + simulator .app |
+
+1. Install a JDK (17 or later) and run `mobile-runner setup android`. Check [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) before the first boot. Prepare the AVD once and close it cleanly for disposable runs.
+2. On Windows, install vphone-windows from its official releases. The upstream project specifies a compatible Vulkan GPU with `VK_EXT_external_memory_host`, 16 GB RAM and WSL2 for image creation. Budget 150 GiB of free space for creation, plus space for Android. On Linux, run `mobile-runner setup ios`, follow the engine build instructions it prints, then rerun the command. On both hosts, use the upstream preparation tools, shut down the VM, run `mobile-runner setup ios` to configure the managed launcher and set `MOBILE_VPHONE_VMS` if needed. The runner does not supply Apple images, firmware or app signing. GPU and guest compatibility vary.
+3. On macOS, install Xcode and an iOS Simulator runtime, Node.js and Appium, then run `mobile-runner setup ios` to check the simulator and install the XCUITest driver if missing. The driver uses loopback. Several simulators share the Appium process with distinct WDA ports and build caches. A simulator needs an app built for that simulator.
+4. Run `mobile-runner doctor` to see profiles. Open `mobile-runner studio` and choose **Start Android + iOS**. Select the local AVD and VM or simulator. Copy **Agent setup** to use these sessions from an MCP client. The URL grants access to the whole fleet. Keep it private.
+
+For a headless client, use `{"mcpServers":{"mobile-runner":{"command":"mobile-runner","args":["mcp"]}}}` with the executable on PATH. Call `devices`, then `start_pair` once. The default names are `android` and `ios`. Studio assigns unique names, which you can read with `sessions`.
+
+```json
+{"avd":"MobileRunner","ios":{"path":"D:/Phones/Test-iPhone"}}
+```
+
+For a Mac replace `ios` with `{"udid":"<simulator UUID from devices>"}`. Omit `ios` when only one profile is available. If just one side fails, its sibling stays connected in Studio or MCP. Read both results before retrying only the failed side with `start_android` or `start_ios`. QMP can connect before the guest daemon is ready. Use `wait_ready` before installing on a cold VM.
+
+Use [the local pair scenario](examples/local-pair.json) as a template. Choose your two builds, package names and a common accessibility label. Run it with `mobile-runner run examples/local-pair.json` in a fresh process. For attached sessions, send the scenario's `run_matrix` arguments over MCP. Each target runs in order, independently. A step's `only` list selects its targets. Add `"snapshot":{}` to the matrix to see the final UI per device without another round trip to the agent.
+
+Use `snapshot` for compact visible elements and `tap_element` for identifiers. Pass the returned tag as `previous` on a later read of the same page. An unchanged page returns only its tag and `unchanged: true`. The device is queried every time. Pages contain 80 elements by default, up to 250. Continue at `next_offset` when present. Long fields are clipped at 192 characters. A clipped label is unsuitable for exact matching. Sensitive inputs can appear in device output, so use test accounts. Android and Xcode centers are in screenshot pixels. On vphone, semantic input and snapshots require a recent guest daemon with `ui.*` and `input.paste` support. For older guests use `screenshot`, `tap` and `swipe`.
+
+Call `stop` per target. An owned Android emulator stops. A vphone session detaches and leaves its VM running. Save its endpoint and control for `attach_vphone`. Stopping the last local Appium session releases the server. Xcode can keep the simulator booted.
 
 ## Commands
 
 - `mobile-runner studio` — opens the multi-instance dashboard (Grid, Dense Grid, Spotlight, device frames, hardware keys, drag-and-drop `.apk`/`.ipa`, Device Creator, vphone assistant).
 - `mobile-runner mcp` — starts the stdio JSON-RPC MCP server (or `mcp --join` to share live Studio instances with your AI agent).
 - `mobile-runner setup android` — installs the Android SDK and creates the `MobileRunner` AVD.
-- `mobile-runner setup ios` — installs `vphone-linux` (Linux) or `vphone-windows` (Windows), checks host requirements, and prepares `vphone/vms/`.
+- `mobile-runner setup ios` — checks platform prerequisites and configures the installed iOS engine.
 - `mobile-runner doctor` — discovers Android AVDs, ADB devices, vphone launcher, local iOS VMs (`Disk.img`), and Appium.
 - `mobile-runner run examples/android-settings.json` — executes a JSON scenario from the CLI.
 
@@ -43,7 +70,7 @@ Start with two devices and measure before adding more. Three copies of a small A
 - **Native iOS actions**: streaming `.ipa` upload/install (`install`), launch by Bundle ID (`launch`), app listing (`vphone_apps`), unlock (`vphone_unlock`), hardware buttons (`press_key`: `home`, `lock`, `volume_up`, `volume_down`), and instant Btrfs CoW VM cloning (`clone_vphone`).
 - **Auto-discovery**: place iOS VM folders (containing `Disk.img`) in `<MOBILE_RUNNER_HOME>/vphone/vms/<name>/` or set `MOBILE_VPHONE_VMS`.
 
-> **Hardware note**: iOS system images are not bundled. Prepare a VM with `vphone-linux` or `vphone-windows` (Vulkan GPU required). For a macOS Xcode Simulator or USB iPhone, use `connect_ios` via Appium (`MOBILE_APPIUM_URL`).
+> **Optional external sessions** — `connect_ios` uses an existing Appium server specified by `MOBILE_APPIUM_URL`. Local `start_ios` and `start_pair` ignore this URL.
 
 ## Build
 

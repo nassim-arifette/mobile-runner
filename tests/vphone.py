@@ -57,6 +57,7 @@ class Guest(socketserver.StreamRequestHandler):
         element = {"label": "Valider", "identifier": "submit", "role": "button",
                    "visible": True, "clickable": True, "x": 17, "y": 45}
         results = {
+            "apps.list": {"apps": []},
             "ui.tree": {"elements": [element], "count": 1},
             "input.paste": {"sent": 1, "method": "unicode"},
             "ui.tap_element": {"tapped": True, "element": element},

@@ -53,7 +53,9 @@ params!(Remote {
     device: String,
     udid: Option<String>,
     bundle_id: Option<String>,
-    app: Option<String>
+    app: Option<String>,
+    wda_local_port: Option<u16>,
+    mjpeg_server_port: Option<u16>
 });
 params!(Launch { id: String });
 params!(ReloadApp { path: String, id: String, wait_ms: Option<u64> });
@@ -73,7 +75,8 @@ params!(Key { key: String });
 params!(Logs { lines: Option<u16> });
 params!(Wait {
     label: String,
-    timeout_ms: Option<u32>
+    timeout_ms: Option<u32>,
+    poll_ms: Option<u32>
 });
 
 enum Device {
@@ -129,9 +132,9 @@ catalog! {
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
-    boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Port defaults to 4455. Detach with stop to keep it running.",
+    boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Omit port to choose a free port starting at 4455. Detach with stop to keep it running.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
-    connect_ios(Remote)=>"Start an Appium XCUITest session for a remote macOS Simulator or physical iPhone.",
+    connect_ios(Remote)=>"Start an Appium XCUITest session for a remote macOS Simulator or physical iPhone. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
     install(App)=>"Install/update a local Android APK, a local iOS IPA on vphone (via native Rust vphoned), or an app on Appium.",
     launch(Launch)=>"Launch an installed Android package or iOS bundle ID on vphone or Appium.",
     reload_app(ReloadApp)=>"Fast app-testing loop: install APK/IPA, launch by package/bundle id, wait briefly, and return a screenshot in one call.",
@@ -152,7 +155,7 @@ catalog! {
     press_key(Key)=>"Press a device hardware/navigation key: home, back, recents, power, lock, volume_up, volume_down, enter, backspace.",
     logcat(Logs)=>"Read the latest Android logcat lines. Defaults to 80, capped at 1000.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, or iOS Appium accessibility id.",
-    wait_for(Wait)=>"Wait for an exact label or identifier in the Android or Appium hierarchy. Default timeout 10 seconds.",
+    wait_for(Wait)=>"Wait for an exact label or identifier in the Android or Appium hierarchy. Default timeout 10 seconds. Automatic polling backs off from 100 to 500 ms. Set poll_ms for a fixed interval (50–5000 ms).",
     stop(Empty)=>"End the session. An attached Android device or booted vphone VM remains running."
 }
 
@@ -164,14 +167,17 @@ pub fn doctor() -> Value {
         }
     }
     let launcher = vphone::find_launcher();
-    let adb = probe(output(
-        android::adb().args(["devices", "-l"]),
-        Duration::from_secs(10),
-    ));
+    let adb = thread::spawn(|| {
+        probe(output(
+            android::adb().args(["devices", "-l"]),
+            Duration::from_secs(10),
+        ))
+    });
     let avds = probe(output(
         android::emulator().arg("-list-avds"),
         Duration::from_secs(10),
     ));
+    let adb = adb.join().unwrap();
     json!({
         "adb": adb,
         "avds": avds,
@@ -226,9 +232,10 @@ impl Runner {
     }
     fn boot_vphone(&mut self, a: Vm) -> Result<Reply> {
         self.free()?;
-        let port = a.port.unwrap_or(4455);
-        self.device = Some(Device::Vphone(Vphone::boot(Path::new(&a.path), port)?));
-        Ok(json!({"engine":"vphone","endpoint":format!("tcp:127.0.0.1:{port}"),"coordinates":"pixels"}).into())
+        let (phone, port) = Vphone::boot(Path::new(&a.path), a.port)?;
+        self.device = Some(Device::Vphone(phone));
+        let control = (u32::from(port) + u32::from(cfg!(windows))).to_string();
+        Ok(json!({"engine":"vphone","endpoint":format!("tcp:127.0.0.1:{port}"),"control":control,"coordinates":"pixels"}).into())
     }
     pub fn engine(&self) -> Option<&'static str> {
         self.device.as_ref().map(|d| match d {
@@ -443,6 +450,8 @@ impl Runner {
             a.udid.as_deref(),
             a.bundle_id.as_deref(),
             a.app.as_deref(),
+            a.wda_local_port,
+            a.mjpeg_server_port,
         )?;
         let scale = d.scale;
         self.device = Some(Device::Remote(d));
@@ -540,7 +549,12 @@ impl Runner {
         }
     }
     fn source(&mut self, _: Empty) -> Result<Reply> {
-        Ok(Reply::Text(self.xml()?))
+        let xml = self.xml()?;
+        // wait_for and tap_element already parse the Android dump themselves.
+        if matches!(self.device, Some(Device::Android(_))) {
+            roxmltree::Document::parse(&xml).context("invalid UI hierarchy")?;
+        }
+        Ok(Reply::Text(xml))
     }
     fn tap_element(&mut self, a: Element) -> Result<Reply> {
         ensure!(!a.label.is_empty(), "label cannot be empty");
@@ -558,6 +572,7 @@ impl Runner {
         ensure!(!a.label.is_empty(), "label cannot be empty");
         let until = Instant::now()
             + Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
+        let mut interval = a.poll_ms.unwrap_or(100).clamp(50, 5000);
         loop {
             let xml = self.xml()?;
             let doc = roxmltree::Document::parse(&xml)?;
@@ -576,12 +591,14 @@ impl Runner {
             }) {
                 return Ok(done());
             }
-            ensure!(
-                Instant::now() < until,
-                "timed out waiting for {:?}",
-                a.label
-            );
-            thread::sleep(Duration::from_millis(200));
+            drop(doc);
+            drop(xml);
+            let remaining = until.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "timed out waiting for {:?}", a.label);
+            thread::sleep(remaining.min(Duration::from_millis(interval.into())));
+            if a.poll_ms.is_none() {
+                interval = (interval * 2).min(500);
+            }
         }
     }
     pub fn close(&mut self) -> Result<()> {

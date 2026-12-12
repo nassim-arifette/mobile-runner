@@ -2,7 +2,11 @@ use crate::{actions::Reply, fleet::Fleet, proc::read_limited};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{io::Read, sync::Arc, thread};
+use std::{
+    io::Read,
+    sync::{mpsc, Mutex},
+    thread,
+};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 #[derive(Deserialize)]
 struct Call {
@@ -14,6 +18,7 @@ struct Call {
 struct Preview {
     target: String,
     previous: Option<String>,
+    max_width: Option<u32>,
     #[serde(default)]
     live: bool,
 }
@@ -51,11 +56,17 @@ impl Client {
         })
     }
     pub fn call(&self, name: &str, args: Value) -> Result<Reply> {
-        let result = self
+        let mut request = self
             .agent
             .post(&self.url)
-            .set("X-Mobile-Token", &self.token)
-            .send_json(json!({"name":name,"arguments":args}));
+            .set("X-Mobile-Token", &self.token);
+        if name == "start_android" {
+            // A joined client may wait behind the entire Studio boot queue.
+            // The timeout per boot is set on Studio, not this process.
+            let seconds = (BOOT_QUEUE as u64 + 1) * 1800 + 60;
+            request = request.timeout(std::time::Duration::from_secs(seconds));
+        }
+        let result = request.send_json(json!({"name":name,"arguments":args}));
         let r = match result {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => anyhow::bail!("{}", r.into_string()?),
@@ -83,7 +94,15 @@ fn send(req: Request, status: u16, mime: &str, bytes: Vec<u8>) {
     }
     let _ = req.respond(res);
 }
-fn route(mut req: Request, f: &Fleet, token: &str, host: &str) {
+const BOOT_QUEUE: usize = 8;
+
+fn route(
+    mut req: Request,
+    f: &Fleet,
+    token: &str,
+    host: &str,
+    boots: &mpsc::SyncSender<(Request, Call)>,
+) {
     let get = |k: &'static str| {
         req.headers()
             .iter()
@@ -107,21 +126,25 @@ fn route(mut req: Request, f: &Fleet, token: &str, host: &str) {
     if req.method() == &Method::Post && req.url() == "/preview" {
         let result = (|| -> Result<_> {
             let preview: Preview = serde_json::from_slice(&read_limited(req.as_reader(), 2048)?)?;
+            anyhow::ensure!(
+                preview.max_width.is_none_or(|w| (1..=8192).contains(&w)),
+                "max_width must be between 1 and 8192"
+            );
             let Some(frame) = f.preview(&preview.target, preview.live)? else {
                 return Ok(None);
             };
-            let tag = frame.fingerprint();
-            if preview.previous.as_ref() == Some(&tag) {
-                return Ok(None);
-            }
-            Ok(Some((tag, frame.png()?)))
+            frame.preview(preview.max_width, preview.previous.as_deref())
         })();
         return match result {
-            Ok(Some((tag, bytes))) => {
-                let res = Response::from_data(bytes)
+            Ok(Some((tag, bytes, native))) => {
+                let mut res = Response::from_data(bytes)
                     .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
                     .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
                     .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
+                if let Some((w, h)) = native {
+                    res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
+                    res.add_header(Header::from_bytes("X-Mobile-Height", h.to_string()).unwrap());
+                }
                 let _ = req.respond(res);
             }
             Ok(None) => send(req, 204, "text/plain", vec![]),
@@ -167,23 +190,32 @@ fn route(mut req: Request, f: &Fleet, token: &str, host: &str) {
                 let path = tmp.to_string_lossy().into_owned();
                 f.call("install", json!({"target": target, "path": path}))
             })();
-            return match result {
-                Ok(Reply::Text(s)) => send(req, 200, "text/plain; charset=utf-8", s.into_bytes()),
-                Ok(Reply::Image(png)) => send(req, 200, "image/png", png),
-                Err(e) => send(
-                    req,
-                    400,
-                    "text/plain; charset=utf-8",
-                    format!("{e:#}").into_bytes(),
-                ),
-            };
+            return respond(req, result);
         }
         return send(req, 404, "text/plain", vec![]);
     }
-    let result = (|| -> Result<Reply> {
-        let call: Call = serde_json::from_slice(&read_limited(req.as_reader(), 64 * 1024)?)?;
-        f.call(&call.name, call.arguments)
-    })();
+    let call = read_limited(req.as_reader(), 1024 * 1024)
+        .and_then(|bytes| Ok(serde_json::from_slice::<Call>(&bytes)?));
+    match call {
+        Ok(call) if call.name == "start_android" => {
+            if let Err(
+                mpsc::TrySendError::Full((req, _)) | mpsc::TrySendError::Disconnected((req, _)),
+            ) = boots.try_send((req, call))
+            {
+                send(
+                    req,
+                    503,
+                    "text/plain",
+                    b"Android boot queue full, retry later".to_vec(),
+                );
+            }
+        }
+        Ok(call) => respond(req, f.call(&call.name, call.arguments)),
+        Err(error) => respond(req, Err(error)),
+    }
+}
+
+fn respond(req: Request, result: Result<Reply>) {
     match result {
         Ok(Reply::Image(png)) => send(req, 200, "image/png", png),
         Ok(Reply::Text(s)) => send(req, 200, "text/plain; charset=utf-8", s.into_bytes()),
@@ -197,13 +229,13 @@ fn route(mut req: Request, f: &Fleet, token: &str, host: &str) {
 }
 pub struct Studio {
     pub url: String,
-    server: Arc<Server>,
+    server: Server,
     token: String,
     host: String,
 }
 impl Studio {
     pub fn new() -> Result<Self> {
-        let server = Arc::new(Server::http(("127.0.0.1", 0)).map_err(|e| anyhow::anyhow!("{e}"))?);
+        let server = Server::http(("127.0.0.1", 0)).map_err(|e| anyhow::anyhow!("{e}"))?;
         let host = server
             .server_addr()
             .to_ip()
@@ -220,26 +252,31 @@ impl Studio {
         })
     }
     pub fn run(self, f: Fleet) {
-        // Independent device requests can run concurrently. No work while idle.
-        let mut workers = vec![];
-        for _ in 0..3 {
-            let (s, t, h, f) = (
-                self.server.clone(),
-                self.token.clone(),
-                self.host.clone(),
-                f.clone(),
-            );
-            workers.push(thread::spawn(move || {
-                for req in s.incoming_requests() {
-                    route(req, &f, &t, &h);
+        // A queue of cold boots must not starve taps, session discovery or
+        // previews on devices that are already running.
+        let (boots, rx) = mpsc::sync_channel::<(Request, Call)>(BOOT_QUEUE);
+        let pending = Mutex::new(rx);
+        let count = crate::android::boot_parallelism().unwrap_or(1).min(8);
+        thread::scope(|scope| {
+            for _ in 0..count {
+                scope.spawn(|| loop {
+                    let next = pending.lock().unwrap().recv();
+                    let Ok((req, call)) = next else { break };
+                    respond(req, f.call(&call.name, call.arguments));
+                });
+            }
+            thread::scope(|http| {
+                let serve = || {
+                    for req in self.server.incoming_requests() {
+                        route(req, &f, &self.token, &self.host, &boots);
+                    }
+                };
+                for _ in 0..3 {
+                    http.spawn(serve);
                 }
-            }));
-        }
-        for req in self.server.incoming_requests() {
-            route(req, &f, &self.token, &self.host);
-        }
-        for w in workers {
-            let _ = w.join();
-        }
+                serve();
+            });
+            drop(boots);
+        });
     }
 }

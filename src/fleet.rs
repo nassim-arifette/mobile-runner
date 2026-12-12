@@ -3,11 +3,17 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 
 #[derive(Default, Clone)]
-pub struct Fleet(Arc<Mutex<BTreeMap<String, Arc<Mutex<Runner>>>>>);
+pub struct Fleet(
+    Arc<Mutex<BTreeMap<String, Arc<Mutex<Runner>>>>>,
+    Arc<AtomicBool>,
+);
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Matrix {
@@ -102,9 +108,18 @@ impl Fleet {
         Ok(json!({"ok":results.iter().all(|r|r["ok"]==true),"results":results}).into())
     }
     pub fn close_all(&self) {
+        self.1.store(true, Ordering::Release);
         let slots = std::mem::take(&mut *self.0.lock().unwrap());
-        for (_, r) in slots {
-            let _ = r.lock().unwrap().close();
+        // One slow emulator shutdown must not keep every other VM running.
+        let slots: Vec<_> = slots.into_values().collect();
+        for group in slots.chunks(4) {
+            std::thread::scope(|scope| {
+                for runner in group {
+                    scope.spawn(move || {
+                        let _ = runner.lock().unwrap().close();
+                    });
+                }
+            });
         }
     }
     pub fn monitor_idle(&self) {
@@ -187,8 +202,10 @@ impl Fleet {
         );
         let slot = {
             let mut slots = self.0.lock().unwrap();
-            slots.retain(|_, v| Arc::strong_count(v) > 1 || v.lock().unwrap().engine().is_some());
-            if !slots.contains_key(key) {
+            ensure!(!self.1.load(Ordering::Acquire), "runner is shutting down");
+            if let Some(slot) = slots.get(key) {
+                slot.clone()
+            } else {
                 ensure!(
                     matches!(
                         name,
@@ -200,11 +217,31 @@ impl Fleet {
                     ),
                     "target {key:?} has no session"
                 );
+                // Prune empty slots only when allocating a new one. The hot
+                // path for an existing target should never lock its neighbours.
+                slots.retain(|_, v| {
+                    Arc::strong_count(v) > 1 || v.lock().unwrap().engine().is_some()
+                });
                 ensure!(slots.len() < 64, "too many active targets");
+                slots.entry(key.to_owned()).or_default().clone()
             }
-            slots.entry(key.to_owned()).or_default().clone()
         };
-        let result = slot.lock().unwrap().call(name, args);
+        let mut runner = slot.lock().unwrap();
+        // The shutdown handler may have already closed this slot while an
+        // earlier call held it. Never boot a guest into a detached slot.
+        ensure!(!self.1.load(Ordering::Acquire), "runner is shutting down");
+        let result = runner.call(name, args);
+        let empty = runner.engine().is_none();
+        drop(runner);
+        if empty {
+            let mut slots = self.0.lock().unwrap();
+            if Arc::strong_count(&slot) == 2
+                && slots.get(key).is_some_and(|s| Arc::ptr_eq(s, &slot))
+                && slot.try_lock().is_ok_and(|r| r.engine().is_none())
+            {
+                slots.remove(key);
+            }
+        }
         result
     }
 }

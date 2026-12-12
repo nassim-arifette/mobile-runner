@@ -1,10 +1,11 @@
-use crate::proc::{output, sdk_tool, OwnedChild};
+use crate::proc::{output, output_with_input, read_limited, sdk_tool, OwnedChild};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    io::{ErrorKind, Read},
-    net::TcpListener,
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    net::{TcpListener, TcpStream},
     path::Path,
     process::Command,
+    sync::{Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -398,43 +399,6 @@ fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn run_with_stdin(cmd: &mut Command, input: &[u8], timeout: Duration) -> Result<String> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("failed to start {:?}", cmd.get_program()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
-    }
-    let status = match child.wait_timeout(timeout)? {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("command timed out after {}s", timeout.as_secs());
-        }
-    };
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    if let Some(mut o) = child.stdout.take() {
-        let _ = o.read_to_end(&mut stdout);
-    }
-    if let Some(mut e) = child.stderr.take() {
-        let _ = e.read_to_end(&mut stderr);
-    }
-    if !status.success() {
-        bail!(
-            "command failed ({status}): {}",
-            String::from_utf8_lossy(&stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
-}
-
 pub fn create_avd(
     name: &str,
     device: &str,
@@ -470,18 +434,10 @@ pub fn create_avd(
         );
         let mut sdk = Command::new(cmdline_tool("sdkmanager"));
         sdk.args(["--install", &pkg]);
-        run_with_stdin(
+        output_with_input(
             &mut sdk,
-            b"y
-y
-y
-y
-y
-y
-y
-y
-",
             Duration::from_secs(600),
+            b"y\ny\ny\ny\ny\ny\ny\ny\n",
         )
         .with_context(|| format!("failed to download Android image {pkg}"))?;
     }
@@ -489,13 +445,8 @@ y
     avd.args([
         "create", "avd", "--force", "-n", name, "-k", &pkg, "-d", device,
     ]);
-    run_with_stdin(
-        &mut avd,
-        b"no
-",
-        Duration::from_secs(60),
-    )
-    .with_context(|| format!("failed to create AVD {name}"))?;
+    output_with_input(&mut avd, Duration::from_secs(60), b"no\n")
+        .with_context(|| format!("failed to create AVD {name}"))?;
     Ok(avd_info(name))
 }
 
@@ -507,11 +458,187 @@ pub fn delete_avd(name: &str) -> Result<()> {
     Ok(())
 }
 
+// Booting several cold guests simultaneously is much more demanding than
+// running them. Hold a permit only until the guest has finished starting up.
+#[derive(Default)]
+struct BootGate {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+struct BootPermit<'a>(&'a BootGate);
+
+impl BootGate {
+    fn acquire(&self, limit: usize) -> BootPermit<'_> {
+        let mut active = self.active.lock().unwrap();
+        while *active >= limit {
+            active = self.available.wait(active).unwrap();
+        }
+        *active += 1;
+        BootPermit(self)
+    }
+}
+
+impl Drop for BootPermit<'_> {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap() -= 1;
+        self.0.available.notify_one();
+    }
+}
+
+fn snapshot_args(cmd: &mut Command, read_only: bool, quickboot: bool) {
+    if read_only {
+        cmd.arg("-read-only");
+    }
+    if !quickboot {
+        cmd.arg("-no-snapshot");
+    } else if read_only {
+        // A prepared Quick Boot image can share file-backed guest RAM across
+        // instances. Never write a worker's state back to the template.
+        cmd.arg("-no-snapshot-save");
+    }
+}
+
+pub fn boot_parallelism() -> Result<usize> {
+    std::env::var("MOBILE_ANDROID_BOOT_PARALLELISM")
+        .unwrap_or_else(|_| "2".into())
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=64).contains(n))
+        .context("MOBILE_ANDROID_BOOT_PARALLELISM must be 1..64")
+}
+
+fn configure_display(cmd: &mut Command, scale: Option<&str>, native: Option<&str>) -> Result<()> {
+    if let Some(scale) = scale {
+        let factor: f32 = scale.parse().context("invalid MOBILE_ANDROID_LCD_SCALE")?;
+        ensure!(
+            factor > 0. && factor <= 1.,
+            "MOBILE_ANDROID_LCD_SCALE must be > 0 and <= 1"
+        );
+        // Scale density together with the framebuffer to preserve logical layout.
+        cmd.args(["-lcd-scaling-factor", &factor.to_string()]);
+        // A numeric AVD skin otherwise overrides the scaled dimensions while
+        // retaining the new density. Match the SDK's scaled framebuffer.
+        if let Some((w, h)) = native.and_then(|size| size.split_once('×')) {
+            let dimension = |s: &str| -> Result<u32> {
+                let px = (s.parse::<u32>()? as f32 * factor) as u32;
+                ensure!(px > 0, "scaled screen is too small");
+                Ok(px)
+            };
+            cmd.args(["-skin", &format!("{}x{}", dimension(w)?, dimension(h)?)]);
+        }
+    }
+    Ok(())
+}
+
+fn configure_acceleration(
+    cmd: &mut Command,
+    accel: Option<&str>,
+    timeout: Option<&str>,
+) -> Result<Duration> {
+    if let Some(mode) = accel {
+        ensure!(
+            matches!(mode, "auto" | "on" | "off"),
+            "MOBILE_ANDROID_ACCEL must be auto, on or off"
+        );
+        cmd.args(["-accel", mode]);
+        if mode == "off" {
+            // Some SDK releases require explicit consent for software translation.
+            cmd.env("ANDROID_I_WANT_MY_TCG", "yes");
+        }
+    }
+    let default = if accel == Some("off") { "480" } else { "180" };
+    let secs = timeout
+        .unwrap_or(default)
+        .parse::<u64>()
+        .ok()
+        .filter(|s| (1..=1800).contains(s))
+        .context("MOBILE_ANDROID_BOOT_TIMEOUT_SECS must be 1..1800")?;
+    Ok(Duration::from_secs(secs))
+}
+
+// Reuse the same authenticated loopback console for gestures and screenshots.
+// Only connect to standard SDK ports reported by an emulator we spawned.
+struct Console(BufReader<TcpStream>);
+
+impl Console {
+    fn connect(port: u16) -> Result<Self> {
+        ensure!(
+            (5554..=5584).contains(&port) && port.is_multiple_of(2),
+            "nonstandard console port"
+        );
+        let socket =
+            TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(1))?;
+        Self::handshake(socket, || {
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .context("missing user home")?;
+            let path = Path::new(&home).join(".emulator_console_auth_token");
+            let bytes = read_limited(std::fs::File::open(path)?, 4096)?;
+            Ok(String::from_utf8(bytes)?)
+        })
+    }
+
+    fn handshake(socket: TcpStream, token: impl FnOnce() -> Result<String>) -> Result<Self> {
+        socket.set_nodelay(true)?;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let mut console = Self(BufReader::new(socket));
+        let greeting = console.receive()?;
+        ensure!(
+            greeting.starts_with("Android Console: "),
+            "unexpected console greeting"
+        );
+        if greeting.lines().next() == Some("Android Console: Authentication required") {
+            let token = token()?;
+            let token = token.trim();
+            ensure!(
+                !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid console token"
+            );
+            console.command(&format!("auth {token}"))?;
+        }
+        Ok(console)
+    }
+
+    fn receive(&mut self) -> Result<String> {
+        let mut input = self.0.by_ref().take(16 * 1024);
+        let mut reply = String::new();
+        loop {
+            let start = reply.len();
+            ensure!(
+                input.read_line(&mut reply)? > 0 && reply.ends_with('\n'),
+                "incomplete console response"
+            );
+            let line = reply[start..].trim_end();
+            if line == "OK" {
+                return Ok(reply);
+            }
+            // Never include a command or authentication reply in errors.
+            ensure!(!line.starts_with("KO"), "emulator rejected console command");
+        }
+    }
+
+    fn command(&mut self, command: &str) -> Result<String> {
+        ensure!(
+            !command.contains(['\r', '\n', '\0']),
+            "invalid console command"
+        );
+        self.0
+            .get_mut()
+            .write_all(format!("{command}\n").as_bytes())?;
+        self.receive()
+    }
+}
+
 pub struct Android {
     pub serial: String,
     pub info: DeviceInfo,
     pub paused: bool,
     owned: Option<OwnedChild>,
+    // Drop the child before removing its private SDK overlays.
+    _sdk_tmp: Option<tempfile::TempDir>,
+    save_snapshot: bool,
+    console: Option<Console>,
     console_touch: bool,
     console_capture: bool,
     last_tap: Option<Instant>,
@@ -524,6 +651,9 @@ impl Android {
             info: DeviceInfo::default(),
             paused: false,
             owned: None,
+            _sdk_tmp: None,
+            save_snapshot: false,
+            console: None,
             console_touch: false,
             console_capture: false,
             last_tap: None,
@@ -537,21 +667,25 @@ impl Android {
     }
     fn probe_info(&mut self, avd: Option<&str>) {
         let mut info = avd.map(avd_info).unwrap_or_default();
-        if info.avd.is_none() {
+        if info.avd.is_none() && self.serial.starts_with("emulator-") {
             if let Some(name) = running_avd(&self.serial) {
                 info = avd_info(&name);
             }
         }
-        if self
+        let port = self
             .serial
             .strip_prefix("emulator-")
-            .is_some_and(|port| port.parse::<u16>().is_ok())
-            && std::env::var_os("ADB_SERVER_SOCKET").is_none()
-            && std::env::var_os("ANDROID_ADB_SERVER_ADDRESS").is_none()
-            && std::env::var("MOBILE_ANDROID_CONSOLE").as_deref() != Ok("0")
-        {
+            .and_then(|port| port.parse::<u16>().ok());
+        if let Some(port) = port.filter(|_| {
+            std::env::var_os("ADB_SERVER_SOCKET").is_none()
+                && std::env::var_os("ANDROID_ADB_SERVER_ADDRESS").is_none()
+                && std::env::var("MOBILE_ANDROID_CONSOLE").as_deref() != Ok("0")
+        }) {
+            if self.owned.is_some() {
+                self.console = Console::connect(port).ok();
+            }
             self.console_touch = self
-                .text(&["emu", "help", "event", "mouse"])
+                .emu(&["help", "event", "mouse"])
                 .is_ok_and(|help| help.contains("event mouse"));
             self.console_capture = true;
         }
@@ -602,6 +736,8 @@ impl Android {
             "unsupported Android GPU mode"
         );
         ensure!(!avd.is_empty() && !avd.starts_with('-'), "invalid AVD name");
+        static BOOTS: std::sync::LazyLock<BootGate> = std::sync::LazyLock::new(BootGate::default);
+        let _permit = BOOTS.acquire(boot_parallelism()?);
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let report = format!("tcp:{}", listener.local_addr()?.port());
@@ -615,7 +751,6 @@ impl Android {
             &report,
             "-no-audio",
             "-no-boot-anim",
-            "-no-snapshot",
             "-no-metrics",
             "-camera-back",
             "none",
@@ -629,17 +764,47 @@ impl Android {
         if !window {
             cmd.arg("-no-window");
         }
-        if read_only {
-            cmd.arg("-read-only");
-        }
+        // The Linux SDK can crash creating a read-only overlay if /tmp is
+        // absent. It looks at ANDROID_TMP, not the runner's TMPDIR.
+        let sdk_tmp = if cfg!(target_os = "linux")
+            && std::env::var_os("ANDROID_TMP").is_none()
+            && (read_only || !Path::new("/tmp").is_dir())
+        {
+            let mut tmp = std::env::temp_dir();
+            if !tmp.is_absolute() || !tmp.is_dir() {
+                tmp = crate::proc::home().join("tmp");
+                std::fs::create_dir_all(&tmp)?;
+            }
+            let dir = tempfile::Builder::new()
+                .prefix("mobile-avd-")
+                .tempdir_in(tmp)?;
+            cmd.env("ANDROID_TMP", dir.path());
+            Some(dir)
+        } else {
+            None
+        };
+        let scale = std::env::var("MOBILE_ANDROID_LCD_SCALE").ok();
+        let native = scale.as_ref().and_then(|_| avd_info(avd).screen);
+        configure_display(&mut cmd, scale.as_deref(), native.as_deref())?;
+        let timeout = configure_acceleration(
+            &mut cmd,
+            std::env::var("MOBILE_ANDROID_ACCEL").ok().as_deref(),
+            std::env::var("MOBILE_ANDROID_BOOT_TIMEOUT_SECS")
+                .ok()
+                .as_deref(),
+        )?;
+        let quickboot = std::env::var("MOBILE_ANDROID_QUICKBOOT").as_deref() == Ok("1");
+        snapshot_args(&mut cmd, read_only, quickboot);
         cmd.args(["-qemu", "-m", &ram_mb]);
         let mut child = OwnedChild::spawn(&mut cmd)?;
-        let until = Instant::now() + Duration::from_secs(180);
+        let until = Instant::now() + timeout;
         let port = loop {
             child.alive()?;
+            let remaining = until.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "emulator did not report its port");
             match listener.accept() {
                 Ok((sock, _)) => {
-                    sock.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    sock.set_read_timeout(Some(remaining.min(Duration::from_secs(3))))?;
                     let mut value = String::new();
                     sock.take(16).read_to_string(&mut value)?;
                     break value
@@ -650,29 +815,45 @@ impl Android {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e.into()),
             }
-            ensure!(Instant::now() < until, "emulator did not report its port");
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(remaining.min(Duration::from_millis(100)));
         };
+        drop(listener);
         let mut device = Self {
             serial: format!("emulator-{port}"),
-            info: avd_info(avd),
+            info: DeviceInfo::default(),
             paused: false,
             owned: Some(child),
+            _sdk_tmp: sdk_tmp,
+            save_snapshot: quickboot && !read_only,
+            console: None,
             console_touch: false,
             console_capture: false,
             last_tap: None,
         };
         loop {
             device.check()?;
-            if device
-                .text(&["shell", "getprop", "sys.boot_completed"])
-                .is_ok_and(|v| v.trim() == "1")
+            let remaining = until.saturating_duration_since(Instant::now());
+            ensure!(
+                !remaining.is_zero(),
+                "Android boot timed out after {}s",
+                timeout.as_secs()
+            );
+            if output(
+                device
+                    .cmd()
+                    .args(["shell", "getprop", "sys.boot_completed"]),
+                remaining.min(Duration::from_secs(15)),
+            )
+            .is_ok_and(|v| v.trim_ascii() == b"1")
             {
                 device.probe_info(Some(avd));
                 return Ok(device);
             }
-            ensure!(Instant::now() < until, "Android boot timed out");
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(400)),
+            );
         }
     }
     pub fn check(&mut self) -> Result<()> {
@@ -691,6 +872,18 @@ impl Android {
             self.cmd().args(args),
             Duration::from_secs(15),
         )?)?)
+    }
+    fn emu(&mut self, args: &[&str]) -> Result<String> {
+        if let Some(console) = &mut self.console {
+            let result = console.command(&args.join(" "));
+            if result.is_err() {
+                // Delivery is ambiguous. Use ADB for subsequent commands but
+                // never replay an input event after a lost acknowledgement.
+                self.console = None;
+            }
+            return result;
+        }
+        self.text(&[&["emu"][..], args].concat())
     }
     pub fn install(&self, path: &Path) -> Result<()> {
         let path = path.canonicalize().context("APK path")?;
@@ -782,26 +975,25 @@ impl Android {
             "/data/local/tmp/mobile-runner-{}-{counter}.xml",
             std::process::id()
         );
-        let result = (|| {
-            self.text(&["shell", "uiautomator", "dump", &path])?;
-            let xml = self.text(&["exec-out", "cat", &path])?;
-            roxmltree::Document::parse(&xml).context("invalid UI hierarchy")?;
-            Ok(xml)
-        })();
-        let _ = self.text(&["shell", "rm", "-f", &path]);
-        result
+        // One ADB round trip per poll. Only process IDs and counters enter
+        // this script. The caller parses the XML once for validation or lookup.
+        let script =
+            format!("trap 'rm -f {path}' EXIT; uiautomator dump {path} >/dev/null && cat {path}");
+        // Starting UIAutomator on a cold guest under software translation can
+        // already exhaust the normal 15-second ADB deadline.
+        let seconds = if std::env::var("MOBILE_ANDROID_ACCEL").as_deref() == Ok("off") {
+            30
+        } else {
+            15
+        };
+        Ok(String::from_utf8(output(
+            self.cmd().args(["shell", &script]),
+            Duration::from_secs(seconds),
+        )?)?)
     }
-    fn touch(&self, x: i32, y: i32, down: bool) -> Result<()> {
+    fn touch(&mut self, x: i32, y: i32, down: bool) -> Result<()> {
         let state = if down { "1" } else { "0" };
-        let reply = self.text(&[
-            "emu",
-            "event",
-            "mouse",
-            &x.to_string(),
-            &y.to_string(),
-            "0",
-            state,
-        ])?;
+        let reply = self.emu(&["event", "mouse", &x.to_string(), &y.to_string(), "0", state])?;
         ensure!(reply.trim() == "OK", "emulator touch failed: {reply}");
         Ok(())
     }
@@ -815,7 +1007,7 @@ impl Android {
         self.text(&["shell", "input", "tap", &x.to_string(), &y.to_string()])?;
         Ok(())
     }
-    pub fn swipe(&self, x: i32, y: i32, x2: i32, y2: i32, ms: u32) -> Result<()> {
+    pub fn swipe(&mut self, x: i32, y: i32, x2: i32, y2: i32, ms: u32) -> Result<()> {
         if self.console_touch {
             self.touch(x, y, true)?;
             let mut last = (x, y);
@@ -839,12 +1031,12 @@ impl Android {
         ])?;
         Ok(())
     }
-    fn emulator_png(&self) -> Result<Vec<u8>> {
+    fn emulator_png(&mut self) -> Result<Vec<u8>> {
         // Emulator generates its own filename. A private empty directory prevents
         // name collisions between simultaneous sessions and stale frames on failure.
         let dir = crate::capture::directory()?;
         let path = dir.path().to_str().context("non-UTF8 capture path")?;
-        let reply = self.text(&["emu", "screenrecord", "screenshot", path])?;
+        let reply = self.emu(&["screenrecord", "screenshot", path])?;
         ensure!(reply.trim() == "OK", "emulator screenshot failed");
         let file = dir.path().read_dir()?.next().context("no screenshot")??;
         ensure!(file.file_type()?.is_file(), "invalid screenshot");
@@ -895,14 +1087,14 @@ impl Android {
             "only emulators can pause"
         );
         if !self.paused {
-            let _ = self.text(&["emu", "avd", "stop"])?;
+            self.emu(&["avd", "stop"])?;
             self.paused = true;
         }
         Ok(())
     }
     pub fn resume(&mut self) -> Result<()> {
         if self.paused {
-            let _ = self.text(&["emu", "avd", "start"])?;
+            self.emu(&["avd", "start"])?;
             self.paused = false;
         }
         Ok(())
@@ -916,7 +1108,12 @@ impl Android {
         if self.owned.is_some() {
             self.text(&["emu", "kill"])?;
             if let Some(c) = &mut self.owned {
-                let _ = c.0.wait_timeout(Duration::from_secs(8))?;
+                let seconds = if self.save_snapshot { 60 } else { 8 };
+                let stopped = c.0.wait_timeout(Duration::from_secs(seconds))?.is_some();
+                ensure!(
+                    stopped || !self.save_snapshot,
+                    "emulator still shutting down with Quick Boot enabled"
+                );
             }
         }
         Ok(())
@@ -944,4 +1141,133 @@ pub fn center(xml: &str, label: &str) -> Result<(i32, i32)> {
         }
     }
     bail!("element not found: {label}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn software_translation_requires_explicit_opt_in() -> Result<()> {
+        for (accel, secs) in [
+            (None, 180),
+            (Some("auto"), 180),
+            (Some("on"), 180),
+            (Some("off"), 480),
+        ] {
+            let mut cmd = Command::new("emulator");
+            assert_eq!(
+                configure_acceleration(&mut cmd, accel, None)?.as_secs(),
+                secs
+            );
+            assert!(cmd
+                .get_args()
+                .eq(accel.into_iter().flat_map(|mode| ["-accel", mode])));
+            let tcg = cmd.get_envs().any(|(key, value)| {
+                key == "ANDROID_I_WANT_MY_TCG" && value.is_some_and(|s| s == "yes")
+            });
+            assert_eq!(tcg, accel == Some("off"));
+        }
+        let mut cmd = Command::new("emulator");
+        assert_eq!(
+            configure_acceleration(&mut cmd, None, Some("900"))?.as_secs(),
+            900
+        );
+        assert!(configure_acceleration(&mut cmd, Some("unknown"), None).is_err());
+        for invalid in ["", "0", "1801", "abc"] {
+            assert!(configure_acceleration(&mut cmd, None, Some(invalid)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn display_scaling_is_opt_in() -> Result<()> {
+        let mut cmd = Command::new("emulator");
+        configure_display(&mut cmd, None, Some("360×640"))?;
+        assert_eq!(cmd.get_args().len(), 0);
+        for invalid in ["NaN", "inf", "0", "-1", "2"] {
+            assert!(configure_display(&mut cmd, Some(invalid), None).is_err());
+        }
+        configure_display(&mut cmd, Some("0.5"), Some("1080×1920"))?;
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["-lcd-scaling-factor", "0.5", "-skin", "540x960"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_policy_separates_templates_from_workers() {
+        for (read_only, quickboot, expected) in [
+            (false, false, vec!["-no-snapshot"]),
+            (false, true, vec![]),
+            (true, false, vec!["-read-only", "-no-snapshot"]),
+            (true, true, vec!["-read-only", "-no-snapshot-save"]),
+        ] {
+            let mut cmd = Command::new("emulator");
+            snapshot_args(&mut cmd, read_only, quickboot);
+            assert!(cmd.get_args().eq(expected));
+        }
+    }
+
+    fn sockets() -> Result<(TcpStream, TcpStream)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        Ok((client, listener.accept()?.0))
+    }
+
+    #[test]
+    fn unexpected_greetings_do_not_request_authentication() -> Result<()> {
+        for greeting in [
+            "unrelated service\r\nOK\r\n",
+            "Android Console: incomplete",
+            &"x".repeat(17000),
+        ] {
+            let (client, mut server) = sockets()?;
+            server.write_all(greeting.as_bytes())?;
+            server.shutdown(std::net::Shutdown::Write)?;
+            assert!(Console::handshake(client, || panic!("unexpected token read")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_authentication_never_echoes_credentials() -> Result<()> {
+        let (client, mut server) = sockets()?;
+        server.write_all(
+            b"Android Console: Authentication required\r\nOK\r\nKO: bad-auth-value\r\n",
+        )?;
+        let Err(error) = Console::handshake(client, || Ok("bad-auth-value".into())) else {
+            bail!("accepted rejected handshake")
+        };
+        assert!(!format!("{error:#}").contains("bad-auth-value"));
+        Ok(())
+    }
+
+    #[test]
+    fn lost_ack_is_not_replayed() -> Result<()> {
+        let (client, mut server) = sockets()?;
+        server.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n")?;
+        server.shutdown(std::net::Shutdown::Write)?;
+        let console = Console::handshake(client, || panic!("unexpected token read"))?;
+        let mut device = Android {
+            serial: "mock".into(),
+            info: DeviceInfo::default(),
+            paused: false,
+            owned: None,
+            _sdk_tmp: None,
+            save_snapshot: false,
+            console: Some(console),
+            console_touch: true,
+            console_capture: true,
+            last_tap: None,
+        };
+        let error = device.tap(10, 20).unwrap_err();
+        assert_eq!(error.to_string(), "incomplete console response");
+        assert!(device.console.is_none());
+        let mut commands = String::new();
+        server.read_to_string(&mut commands)?;
+        assert_eq!(commands, "event mouse 10 20 0 1\n");
+        Ok(())
+    }
 }

@@ -63,10 +63,40 @@ ios)
   fi
   # Apply Eco defaults directly to run-vphone.sh (4G RAM, 2 vCPUs, 512 MiB TCG cache, 30 Hz)
   if [[ -f "$dst/run-vphone.sh" ]]; then
-    sed -i -e 's/SMP=${SMP:-8}/SMP=${SMP:-2}/g' \
-           -e 's/MEM=${MEM:-8G}/MEM=${MEM:-4G}/g' \
-           -e 's/TB_SIZE:-2048/TB_SIZE:-512/g' \
-           -e 's/\$GFX_RES@60/\$GFX_RES@${GFX_FPS:-30}/g' "$dst/run-vphone.sh"
+    command -v flock >/dev/null || { echo "Install util-linux (flock) first." >&2; exit 1; }
+    launcher="$dst/run-vphone.sh"
+    staged=$(mktemp "$dst/.launcher.XXXXXX")
+    trap 'rm -f "$staged"' EXIT
+    edits=()
+    if ! grep -Fqx '# Mobile Runner: VM disk locks' "$launcher"; then
+      # Only patch the known argument parser, never guess where VM is set.
+      [[ $(grep -c '^VM=\${1:?' "$launcher") == 1 ]] || { echo "Unsupported vphone-linux launcher." >&2; exit 1; }
+      edits+=(-e '/^VM=\${1:?/r /dev/stdin')
+    fi
+    sed -e 's/SMP=${SMP:-8}/SMP=${SMP:-2}/g' \
+        -e 's/MEM=${MEM:-8G}/MEM=${MEM:-4G}/g' \
+        -e 's/TB_SIZE:-2048/TB_SIZE:-512/g' \
+        -e 's/\$GFX_RES@60/\$GFX_RES@${GFX_FPS:-30}/g' \
+        "${edits[@]}" "$launcher" >"$staged" <<'LOCK'
+# Mobile Runner: VM disk locks
+# Firmware and storage both open Disk.img in one QEMU with file.locking=off.
+# Keep these descriptors across exec, including after a runner detaches.
+exec {base_fd}<"$VM/Disk.img"
+if [[ -f "$VM/Disk.qcow2" ]]; then
+  flock -sn "$base_fd" || { echo "VM base image being written: $VM" >&2; exit 1; }
+  exec {disk_fd}<"$VM/Disk.qcow2"
+else
+  disk_fd=$base_fd
+fi
+flock -xn "$disk_fd" || { echo "VM disk already in use: $VM" >&2; exit 1; }
+LOCK
+    grep -Fqx '# Mobile Runner: VM disk locks' "$staged"
+    bash -n "$staged"
+    chmod --reference="$launcher" "$staged"
+    mv "$staged" "$launcher"
+  else
+    echo "Missing vphone-linux launcher in $dst." >&2
+    exit 1
   fi
   mkdir -p "$dst/vms"
   echo "vphone-linux installed & Eco-tuned in: $dst"

@@ -53,7 +53,7 @@ fn run() -> Result<()> {
     let f = Fleet::default();
     let command = args.next();
     if matches!(command.as_deref(), Some("run" | "mcp" | "studio") | None) {
-        if command.as_deref() != Some("run") {
+        if !matches!(command.as_deref(), Some("run" | "mcp")) {
             f.monitor_idle();
         }
         let sessions = f.clone();
@@ -81,6 +81,7 @@ fn run() -> Result<()> {
                 None=>{}
                 Some(_)=>bail!("use mcp [--studio | --join]"),
             }
+            f.monitor_idle();
             let result=mcp::serve(&|name,args|f.call(name,args));
             f.close_all();
             result?;

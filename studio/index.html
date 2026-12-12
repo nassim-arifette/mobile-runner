@@ -1439,7 +1439,7 @@
         attach_android: [["serial", "ADB serial", "emulator-5554"]],
         boot_vphone: [
           ["path", "VM folder (containing Disk.img)", ""],
-          ["port", "Local QMP port", "4455"],
+          ["port", "Local QMP port (blank for automatic)", ""],
         ],
         attach_vphone: [
           ["endpoint", "Local QMP endpoint", "tcp:127.0.0.1:4455"],
@@ -1453,6 +1453,8 @@
           ["device", "iPhone / Simulator model", "iPhone 16"],
           ["bundle_id", "Bundle ID (optional)", ""],
           ["udid", "UDID (optional)", ""],
+          ["wda_local_port", "WebDriverAgent local port (optional)", ""],
+          ["mjpeg_server_port", "MJPEG server port (optional)", ""],
         ],
       };
       function notify(msg, isErr) {
@@ -1526,7 +1528,13 @@
             i.name = k;
             i.value =
               k === "avd" && discovered.avds.length ? discovered.avds[0] : def;
-            i.required = !["bundle_id", "udid", "control"].includes(k);
+            if (k === "port" || k.endsWith("_port")) {
+              i.type = "number";
+              i.min = "1";
+              i.max = "65535";
+            } else {
+              i.required = !["bundle_id", "udid", "control"].includes(k);
+            }
             l.append(i);
             wrap.append(l);
           }
@@ -1678,7 +1686,7 @@
               target: name,
               read_only: false,
             });
-            await refresh(true);
+            await refresh(false);
             await scanDevices();
           }
           notify(name + " ready!");
@@ -1733,14 +1741,14 @@
               if (i.checked) args[i.name] = true;
             } else if (i.value.trim()) {
               args[i.name] =
-                i.name === "port" ? Number(i.value) : i.value.trim();
+                i.type === "number" ? Number(i.value) : i.value.trim();
             }
           }
           $("addDialog").close();
           notify("Starting " + args.target + "…");
           await call(backend, args);
           notify(args.target + " ready.");
-          await refresh(true);
+          await refresh(false);
         } catch (err) {
           notify(err, true);
         } finally {
@@ -1841,7 +1849,8 @@
           const rep = $("matrixReport");
           rep.textContent = JSON.stringify(res, null, 2);
           rep.hidden = false;
-          await refresh(true);
+          await refresh(false);
+          for (const target of targets) cards.get(target)?.requestPreview();
         } catch (err) {
           notify(err, true);
         }
@@ -2145,6 +2154,53 @@
       document.addEventListener("keydown", (event) => {
         if (event.key === "Escape") closeActions();
       });
+      // Limit background work to two captures per tab. A third slot is
+      // available for feedback after user input or an explicit screenshot.
+      const previews = new Map();
+      let captures = 0;
+      let nextAdaptive = 0;
+      let previewTimer;
+      let nextPump = Infinity;
+      function wakePreviews(due = 0) {
+        if (due >= nextPump) return;
+        clearTimeout(previewTimer);
+        nextPump = due;
+        previewTimer = setTimeout(
+          pumpPreviews,
+          Math.max(0, Math.ceil(due - performance.now())),
+        );
+      }
+      function pumpPreviews() {
+        nextPump = Infinity;
+        while (captures < 3 && previews.size) {
+          let selected;
+          let first = Infinity;
+          for (const [capture, { due, adaptive, priority }] of previews) {
+            if (priority) {
+              selected = capture;
+              first = 0;
+              break;
+            }
+            if (captures >= 2) continue;
+            const start = adaptive ? Math.max(nextAdaptive, due) : due;
+            if (start < first) {
+              selected = capture;
+              first = start;
+            }
+          }
+          if (!selected) return;
+          const now = performance.now();
+          if (first > now) return wakePreviews(first);
+          // At most eight automatic starts/s in Adaptive, even on a busy grid.
+          if (previews.get(selected).adaptive) nextAdaptive = now + 125;
+          previews.delete(selected);
+          captures++;
+          selected().finally(() => {
+            captures--;
+            wakePreviews();
+          });
+        }
+      }
       function createCard({ target, engine, detail, serial, profile, paused }) {
         const el = document.createElement("article");
         el.className = "card";
@@ -2162,7 +2218,7 @@
           <div class="viewport">
             <div class="bezel">
               <div class="screen-wrap">
-                <img alt="Device screen" draggable="false" hidden/>
+                <img alt="Device screen" draggable="false" decoding="async" hidden/>
               </div>
             </div>
           </div>
@@ -2170,16 +2226,14 @@
           <div class="card-note" role="status"></div>
           <pre class="card-drawer" hidden></pre>`;
         const img = el.querySelector("img"),
+          viewport = el.querySelector(".viewport"),
           bezel = el.querySelector(".bezel"),
           screenWrap = el.querySelector(".screen-wrap");
         bezel.classList.add("framed");
         bezel.classList.toggle("android", isAndroid);
         img.alt = target + " screen";
-        img.onload = () =>
-          bezel.style.setProperty(
-            "--ratio",
-            img.naturalWidth / img.naturalHeight,
-          );
+        let screenWidth = 0;
+        let screenHeight = 0;
         const menu = el.querySelector(".action-list");
         function addAction(icon, label, handler, extraClass) {
           const button = iconBtn(icon, label, handler, extraClass);
@@ -2217,8 +2271,8 @@
         function updateHeading() {
           el.classList.toggle("paused", c.paused);
           el.querySelector(".model").textContent = c.label;
-          const resolution = img.naturalWidth
-            ? img.naturalWidth + "×" + img.naturalHeight
+          const resolution = screenWidth
+            ? screenWidth + "×" + screenHeight
             : specs.find((s) => /^\d+×\d+$/.test(s));
           const tag = el.querySelector(".spec-tag");
           tag.textContent = [
@@ -2233,8 +2287,9 @@
             .join(" · ");
         }
         updateHeading();
-        img.addEventListener("load", updateHeading);
+        let disposed = false;
         const setNote = (msg, isErr) => {
+          if (disposed) return;
           clearTimeout(c.noteTimer);
           delete note.dataset.failedShot;
           if (msg && (!isErr || c.url))
@@ -2243,93 +2298,174 @@
           note.className =
             "card-note" + (msg ? " show" : "") + (isErr ? " err" : "");
         };
-        const cmd = async (name, args) => {
-          try {
-            return await call(name, { ...(args || {}), target });
-          } catch (err) {
-            setNote(err.message, true);
-            return null;
-          }
+        let commands = 0;
+        let commandTail = Promise.resolve();
+        const cmd = (name, args) => {
+          // Keep input ordered per target. Collapse redraws while typing or
+          // waiting for an earlier command without blocking any other card.
+          commands++;
+          previews.delete(capture);
+          const result = commandTail.then(async () => {
+            try {
+              if (disposed) return null;
+              return await call(name, { ...(args || {}), target });
+            } catch (err) {
+              setNote(err.message, true);
+              return null;
+            } finally {
+              commands--;
+              c.schedule();
+            }
+          });
+          // Don't retain the last response, which may be a large UI tree.
+          commandTail = result.then(() => {});
+          return result;
         };
         let previous = null;
-        let pending = false;
-        let delay = 150;
-        let lastRequest = 0;
-        let timer;
+        let feedback = false;
         let visible = false;
-        const observer = new IntersectionObserver(([entry]) => {
-          visible = entry.isIntersecting;
+        let initial = true;
+        let manual = false;
+        let delay = 0;
+        let lastRequest = 0;
+        const observer = new IntersectionObserver((entries) => {
+          visible = entries[entries.length - 1].isIntersecting;
           c.schedule();
         });
-        observer.observe(el);
+        observer.observe(viewport);
         c.schedule = () => {
-          clearTimeout(timer);
+          previews.delete(capture);
+          if (disposed || c.busy || commands) return;
           const ms = Number($("fps").value);
-          if (!visible || document.hidden || c.paused || !ms || c.busy) return;
-          // Count capture time toward the selected rate. Only one request per card.
-          const interval = ms < 0 ? delay : ms;
-          const remaining = interval - (performance.now() - lastRequest);
-          timer = setTimeout(() => c.shot(true), Math.max(32, remaining));
+          if (
+            !manual &&
+            (!visible || document.hidden || c.paused || (!ms && !initial))
+          )
+            return;
+          const priority = manual || feedback;
+          const adaptive = !priority && ms < 0;
+          let interval = adaptive ? delay : ms;
+          if (adaptive && layout === "spotlight" && heroTarget !== target)
+            interval = Math.max(1000, interval);
+          if (note.dataset.failedShot) interval = Math.max(interval, 3000);
+          const due = manual || initial ? 0 : lastRequest + interval;
+          previews.set(capture, { due, adaptive, priority });
+          wakePreviews(due);
+        };
+        c.requestPreview = () => {
+          initial = true;
+          c.schedule();
+        };
+        // Commands already wake the guest. Keep the low-cost preview path
+        // and its frame tag, reserving native screenshots for camera buttons.
+        function redraw() {
+          if (disposed) return;
+          if (c.paused && c.setPaused) {
+            c.setPaused(false);
+            renderCatalog();
+          }
+          feedback = true;
+          delay = 0;
+          c.requestPreview();
+        }
+        async function interact(name, args) {
+          if (await cmd(name, args)) redraw();
+        }
+        c.shot = () => {
+          manual = true;
+          c.schedule();
         };
         c.dispose = () => {
+          disposed = true;
+          previews.delete(capture);
           observer.disconnect();
-          clearTimeout(timer);
           clearTimeout(c.noteTimer);
+          img.onload = img.onerror = null;
+          img.removeAttribute("src");
           if (c.url) URL.revokeObjectURL(c.url);
           c.el.remove();
         };
-        c.shot = async (passive = false) => {
-          if (c.busy) {
-            if (!passive) pending = true;
-            return;
-          }
-          clearTimeout(timer);
+        async function capture() {
+          const passive = !manual;
+          manual = feedback = initial = false;
           c.busy = true;
           lastRequest = performance.now();
           try {
-            let blob;
+            let blob, width, height;
             if (passive) {
+              const pixels =
+                (img.clientWidth || viewport.clientWidth) * Math.min(devicePixelRatio, 2);
+              const max_width = Math.min(
+                8192,
+                Math.max(64, Math.ceil(pixels / 64) * 64),
+              );
               const res = await fetch("/preview", {
                 method: "POST",
-                headers: { "X-Mobile-Token": token, "Content-Type": "application/json" },
-                body: JSON.stringify({ target, previous, live: Number($("fps").value) > 0 }),
+                headers: {
+                  "X-Mobile-Token": token,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  target,
+                  previous,
+                  live: Number($("fps").value) > 0,
+                  max_width,
+                }),
               });
               if (!res.ok) throw new Error(await res.text());
               if (res.status === 204) {
-                delay = Math.min(2400, delay * 2);
+                delay = Math.min(3200, Math.max(320, delay * 2));
+                if (note.dataset.failedShot) setNote("");
                 return;
               }
               blob = await res.blob();
               previous = res.headers.get("X-Mobile-Frame");
+              width = Number(res.headers.get("X-Mobile-Width"));
+              height = Number(res.headers.get("X-Mobile-Height"));
             } else {
               blob = await call("screenshot", { target });
               previous = null;
-              if (c.paused && c.setPaused) {
+              if (!disposed && c.paused && c.setPaused) {
                 c.setPaused(false);
                 renderCatalog();
               }
             }
-            if (cards.get(target) !== c) return;
-            delay = isAndroid ? 220 : 120;
+            if (disposed) return;
+            delay = Math.max(
+              isAndroid ? 220 : 160,
+              performance.now() - lastRequest + 60,
+            );
+            // The thumbnail can be smaller than the guest screen. Touches
+            // and the resolution label always use the guest's pixel grid.
+            img.onload = () => {
+              const w = width || img.naturalWidth;
+              const h = height || img.naturalHeight;
+              if (w === screenWidth && h === screenHeight) return;
+              screenWidth = w;
+              screenHeight = h;
+              bezel.style.setProperty("--ratio", w / h);
+              updateHeading();
+            };
+            img.onerror = () => {
+              previous = null;
+              setNote("Invalid screenshot", true);
+              note.dataset.failedShot = "true";
+              c.schedule();
+            };
             if (c.url) URL.revokeObjectURL(c.url);
             c.url = URL.createObjectURL(blob);
             img.src = c.url;
             img.hidden = false;
             if (note.dataset.failedShot) setNote("");
           } catch (err) {
-            delay = 2400;
+            delay = 3200;
             setNote(err.message, true);
             note.dataset.failedShot = "true";
           } finally {
             c.busy = false;
-            if (cards.get(target) === c) {
-              if (pending) {
-                pending = false;
-                await c.shot();
-              } else c.schedule();
-            }
+            c.schedule();
           }
-        };
+        }
         const ripple = (e) => {
           const r = screenWrap.getBoundingClientRect();
           const dot = document.createElement("span");
@@ -2343,24 +2479,25 @@
           const r = img.getBoundingClientRect();
           return [
             Math.min(
-              img.naturalWidth - 1,
+              screenWidth - 1,
               Math.max(
                 0,
-                Math.floor(((e.clientX - r.left) * img.naturalWidth) / r.width),
+                Math.floor(((e.clientX - r.left) * screenWidth) / r.width),
               ),
             ),
             Math.min(
-              img.naturalHeight - 1,
+              screenHeight - 1,
               Math.max(
                 0,
                 Math.floor(
-                  ((e.clientY - r.top) * img.naturalHeight) / r.height,
+                  ((e.clientY - r.top) * screenHeight) / r.height,
                 ),
               ),
             ),
           ];
         };
         img.onpointerdown = (e) => {
+          if (!screenWidth || !screenHeight) return;
           el.focus();
           img.setPointerCapture(e.pointerId);
           c.drag = [...point(e), Date.now()];
@@ -2374,16 +2511,15 @@
           const [x, y, t] = c.drag;
           const [to_x, to_y] = point(e);
           c.drag = null;
-          if (Math.hypot(x - to_x, y - to_y) < 6) await cmd("tap", { x, y });
+          if (Math.hypot(x - to_x, y - to_y) < 6) await interact("tap", { x, y });
           else
-            await cmd("swipe", {
+            await interact("swipe", {
               x,
               y,
               to_x,
               to_y,
               duration_ms: Math.min(3000, Math.max(50, Date.now() - t)),
             });
-          await c.shot();
         };
         el.onkeydown = async (e) => {
           if (
@@ -2396,20 +2532,17 @@
             return;
           if (e.key === "Enter") {
             e.preventDefault();
-            await cmd("press_key", { key: "enter" });
-            await c.shot();
+            await interact("press_key", { key: "enter" });
           } else if (e.key === "Backspace") {
             e.preventDefault();
-            await cmd("press_key", { key: "backspace" });
-            await c.shot();
+            await interact("press_key", { key: "backspace" });
           } else if (
             e.key.length === 1 &&
             e.key.charCodeAt(0) >= 32 &&
             e.key.charCodeAt(0) <= 126
           ) {
             e.preventDefault();
-            await cmd("type_text", { text: e.key });
-            await c.shot();
+            await interact("type_text", { text: e.key });
           }
         };
         el.ondragover = (e) => {
@@ -2442,7 +2575,7 @@
             });
             if (!res.ok) throw new Error(await res.text());
             setNote(file.name + " installed.");
-            await c.shot();
+            redraw();
           } catch (err) {
             setNote(err.message, true);
           }
@@ -2458,33 +2591,20 @@
             );
           }
           tools.append(
-            iconBtn("back", "Back", async () => {
-              await cmd("press_key", { key: "back" });
-              await c.shot();
-            }),
-            iconBtn("home", "Home", async () => {
-              await cmd("press_key", { key: "home" });
-              await c.shot();
-            }),
-            iconBtn("recents", "Recents", async () => {
-              await cmd("press_key", { key: "recents" });
-              await c.shot();
-            }),
+            iconBtn("back", "Back", () => interact("press_key", { key: "back" })),
+            iconBtn("home", "Home", () => interact("press_key", { key: "home" })),
+            iconBtn("recents", "Recents", () => interact("press_key", { key: "recents" })),
           );
         } else if (isModernIos) {
           tools.append(
-            iconBtn("home", "iPhone Home", async () => {
-              await cmd("press_key", { key: "home" });
-              await c.shot();
-            }),
+            iconBtn("home", "iPhone Home", () => interact("press_key", { key: "home" })),
           );
           if (engine === "vphone") {
-            addAction("unlock", "Unlock screen", async () => {
-              if (await cmd("vphone_unlock")) await c.shot();
-            });
+            addAction("unlock", "Unlock screen", () => interact("vphone_unlock"));
             addAction("apps", "Installed apps", async () => {
               if (!drawer.hidden) {
                 drawer.hidden = true;
+                drawer.textContent = "";
                 return;
               }
               const response = await cmd("vphone_apps");
@@ -2505,11 +2625,12 @@
             if (await cmd(pause ? "pause_device" : "resume_device")) {
               c.setPaused(pause);
               renderCatalog();
-              if (!pause) await c.shot();
+              if (!pause) redraw();
             }
           });
           c.setPaused = (value) => {
             c.paused = value;
+            if (value) manual = feedback = false;
             c.schedule();
             pauseBtn.title = value ? "Resume" : "Pause";
             pauseBtn.setAttribute("aria-label", pauseBtn.title);
@@ -2551,15 +2672,14 @@
             ask(
               "Launch app",
               isAndroid ? "Android package" : "iOS bundle ID",
-              async (id) => {
-                if (await cmd("launch", { id })) await c.shot();
-              },
+              (id) => interact("launch", { id }),
             ),
           );
           if (engine !== "vphone") {
             addAction("tree", "UI tree", async () => {
               if (!drawer.hidden) {
                 drawer.hidden = true;
+                drawer.textContent = "";
                 return;
               }
               const xml = await cmd("source");
@@ -2613,6 +2733,7 @@
           const sessions = JSON.parse(await call("sessions"));
           const active = new Set(sessions.map((s) => s.target));
           let changed = false;
+          let stateChanged = false;
           for (const [key, c] of cards) {
             if (!active.has(key)) {
               c.dispose();
@@ -2620,7 +2741,6 @@
               changed = true;
             }
           }
-          const jobs = [];
           for (const s of sessions) {
             let c = cards.get(s.target);
             if (s.engine === "Busy") continue;
@@ -2639,23 +2759,20 @@
               c = createCard(s);
               cards.set(s.target, c);
               changed = true;
-              if (!c.paused) jobs.push(c.shot(!frames));
-            } else {
-              const stateChange = c.setPaused && !!s.paused !== c.paused;
-              if (stateChange) {
-                c.setPaused(!!s.paused);
-                renderCatalog();
-              }
-              if (!c.paused && (frames || stateChange)) jobs.push(c.shot(!frames));
+            } else if (c.setPaused && !!s.paused !== c.paused) {
+              c.setPaused(!!s.paused);
+              stateChanged = true;
+              if (!c.paused) c.requestPreview();
             }
+            if (!c.paused && frames) c.shot();
           }
           if (changed) applyLayout();
+          else if (stateChanged) renderCatalog();
           $("empty").hidden = cards.size > 0;
           $("grid").hidden = cards.size === 0;
           $("count").textContent =
             cards.size + (cards.size === 1 ? " device" : " devices");
           $("shotAll").disabled = $("matrixBtn").disabled = !cards.size;
-          await Promise.all(jobs);
         } catch (err) {
           notify(err, true);
         } finally {

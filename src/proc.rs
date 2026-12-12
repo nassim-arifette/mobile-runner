@@ -42,9 +42,20 @@ pub fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub fn output(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
+    output_with_input(cmd, timeout, &[])
+}
+
+// SDK tools prompt for a handful of short answers. Drain their progress logs
+// while they run, otherwise a full pipe can stall an entire image download.
+pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> Result<Vec<u8>> {
+    anyhow::ensure!(input.len() <= 512, "SDK answers too long");
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -53,6 +64,10 @@ pub fn output(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
     let stderr = child.stderr.take().unwrap();
     let out = thread::spawn(move || read_limited(stdout, LIMIT));
     let err = thread::spawn(move || read_limited(stderr, 1024 * 1024));
+    if let Some(mut stdin) = child.stdin.take() {
+        // A tool that needs no answers may have closed stdin already.
+        let _ = stdin.write_all(input);
+    }
     let Some(status) = child.wait_timeout(timeout)? else {
         let _ = child.kill();
         let _ = child.wait();
@@ -176,4 +191,23 @@ pub fn setup_script(runtime: &str) -> Result<()> {
         .status()?;
     anyhow::ensure!(result.success(), "setup exited with {result}");
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drains_sdk_progress_while_answering_prompts() -> Result<()> {
+        let output = output_with_input(
+            Command::new("sh").args([
+                "-c",
+                "read answer; head -c 262144 /dev/zero >&2; printf '%s' \"$answer\"",
+            ]),
+            Duration::from_secs(5),
+            b"no\n",
+        )?;
+        assert_eq!(output, b"no");
+        Ok(())
+    }
 }

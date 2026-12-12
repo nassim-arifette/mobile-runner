@@ -1,0 +1,82 @@
+# Running parallel mobile tests
+
+## Choose a starting configuration
+
+Use one Studio owner and a distinct target per device. A headless agent can also start the owner with `mobile-runner mcp --studio`. Each additional agent uses the configuration from Studio. Set emulator options on the owner before starting it. Use one controller per target when action order matters across agents.
+
+For Android, prepare an AVD once, close it cleanly and request `read_only: true` on every worker. Changes to a worker's guest data are disposable. Start with two workers and the default GPU mode. Keep hardware acceleration enabled when available. Run `emulator -accel-check` from the SDK to inspect the host. A smaller test display can help if graphics are the bottleneck. Use native dimensions for pixel comparisons.
+
+| Setting | Default | When to change it |
+| --- | --- | --- |
+| `MOBILE_MCP_WORKERS` | 4 | Set 1–8 per stdio client. More workers can overlap I/O on distinct targets. `run_matrix` has its own parallelism. |
+| `MOBILE_ANDROID_BOOT_PARALLELISM` | 2 | Set 1 on hosts with large memory or CPU spikes at boot. This limits concurrent boots, not running guests. Studio runs at most eight boot workers and queues eight more starts. |
+| `MOBILE_ANDROID_CORES`, `MOBILE_ANDROID_RAM_MB` | 2, 1024 | Increase RAM if the guest repeatedly restarts services or fails to draw. More vCPUs can increase host contention. |
+| `MOBILE_ANDROID_GPU` | `auto` | Try `host` with a supported GPU, or `swiftshader` for software rendering. |
+| `MOBILE_ANDROID_ACCEL` | SDK default | Set `on` to require acceleration. Explicit `off` requests slow software translation on compatible SDK images. It does not enable KVM. |
+| `MOBILE_ANDROID_BOOT_TIMEOUT_SECS` | 180, or 480 with `off` | Override the per-guest startup deadline with 1–1800 seconds. A batch may take several waves. |
+| `MOBILE_ANDROID_LCD_SCALE` | unset | Try `0.75` or `0.5` on SDKs supporting experimental `-lcd-scaling-factor`. Changes the guest screen, density and screenshot coordinates. Check the returned screen size before replaying pixel-based tests. |
+| `MOBILE_ANDROID_QUICKBOOT` | 0 | Set 1 to let a writable template save a Quick Boot snapshot on clean stop. Then start read-only workers with the same settings. The SDK decides whether an existing snapshot is compatible. |
+| `MOBILE_ANDROID_CONSOLE` | enabled | Set 0 to use shell input and captures. Owned local emulators can reuse one authenticated console connection. A lost acknowledgement never triggers a replay of a gesture. |
+| `MOBILE_IDLE_PAUSE_SECS` | 20 | Set 0 for background tests that must keep running. Pausing saves CPU but retains guest memory. |
+
+Android UI reads use one ADB shell command per dump. `wait_for` uses intervals of 100, 200, 400, then 500 ms. For short-lived labels, specify `poll_ms` (50–5000). A running UI dump may outlast the wait deadline. Prefer a screenshot for a quick visual check on slow guests.
+
+Studio limits background previews to two at a time per tab, prioritizes input and skips hidden cards. Live mode keeps visible guests awake. The server scales raw QMP previews to the visible card and reports the native dimensions for gestures. PNGs from Android and Appium stay compressed. Explicit MCP screenshots always use the full guest frame.
+
+For iOS, use one prepared disk or clone per VM. Stop the source VM before cloning. Rerun `setup ios` with old VMs shut down to install the managed launchers. Omit `port` in `boot_vphone` to select free ports starting at 4455. Keep the returned `endpoint` and `control` for reattachment. `stop` detaches from vphone and leaves the VM running. Avoid launching the same disk outside the managed launchers. On Linux, budget space in `/dev/shm` for the guests and captures. On Windows, `MOBILE_VPHONE_HEADLESS=1` skips the window and helper bar, including its initial setup, clock and unlock assistance. For Appium, assign each session its own `udid`, `wda_local_port` and `mjpeg_server_port`.
+
+## Measurements
+
+Linux x86-64, nine visible logical CPUs, about 9.7 GiB of host RAM, Rust 1.94 release builds. The Android SDK emulator was 37.3.10. Tests used x86 Android 7.0 (API 24), 360 × 640 at 160 dpi, SwiftShader, 2 vCPUs and 1024 MiB guest RAM per VM. The host had no KVM. These were short local tests. A current Play Store image, a complex app, a GPU or a busy host can materially change the numbers.
+
+| Workload | Result |
+| --- | --- |
+| Two running Android emulators on Settings, same MCP connection, three warm-ups then 20 pairs of screenshots | Median time until both PNGs arrived fell from 22.29 ms on `5b7ef23` to 11.65 ms. All 20 pairs succeeded in each build. |
+| Two read-only copies of one prepared AVD | Both ready within 75 s. A tap on A changed its counter to 1. B stayed at 0. Both PNGs and UI hierarchies matched. While paused, the two guests retained about 3.06 GiB PSS. |
+| Three read-only copies, two concurrent boots, installation and launch of a small counter APK | 155 s until all three were ready. All 60 screenshots succeeded across 20 rounds. Per-request p50 was 10.13 ms and p95 was 15.86 ms. Runner and descendants used 4469.76 MiB PSS at the end, excluding Studio, the external ADB server and the test client. |
+| Three separate `mcp --join` clients sharing one Studio, each on one read-only copy of the same AVD | All ready within 150 s. Parallel install, launch and wait took 19.41 s. After tapping A only, UI checks and screenshots showed 1, 0, 0. Studio and emulator PSS after interaction was 4656.68 MiB, excluding the three client processes and external ADB server. All sessions stopped and their temporary overlays were removed. |
+| Four simulated Appium devices, 25 ms per tap, 20 rounds, median of three alternating runs | 38.19 → 151.01 calls/s, one → four simultaneous taps. This measures MCP scheduling with a local fixture. |
+| Three diskless x86 QEMU guests, BIOS screen, 60 previews per size | Median payload about 35 KB at 720 × 400 and 10 KB at 256 × 142. Capture latency varied with load. No iOS image was used. |
+| Eight continuously changing Android cards, simulated clock and no network delay | 368 → 80 automatic preview requests in 10 s. This counts requests, not CPU use. |
+
+Two Android 10 x86 guests at 824 MiB each reached boot completion but showed timeouts and unstable rendering. UI hierarchy reads on the Android 7 software guests could still take several seconds. The screenshot timings do not predict app launch, interaction-to-render latency, or sustained frame rate. Windows cross-compilation and macOS compile checks do not validate native execution. Real iOS and hardware-accelerated Android remain unmeasured.
+
+## Reproduce the checks
+
+From the repository root, build a release binary and use the same test host, devices, app and settings for both revisions. The Python scripts use the standard library. The Studio tests use Node's built-in test runner.
+
+```bash
+cargo build --release --locked
+bin=target/release/mobile-runner
+python3 tests/benchmark.py "$bin" --targets 4 --rounds 20 --delay-ms 25
+python3 tests/benchmark.py "$bin" --serial emulator-5554 --serial emulator-5556 --warmup 3 --rounds 20
+python3 tests/benchmark.py "$bin" --avd MobileRunner --targets 3 --rounds 20
+```
+
+The first command after the build uses a mock Appium server. The second attaches to two running test devices, reads screenshots and detaches. Check the serials first. The third boots disposable copies and stops them afterward. Add `--android-tool source` for XML, or `--apk app.apk --package your.package` for an installation and launch before capture. The script disables idle pause for the test. Its Linux PSS is a final snapshot of the runner and its visible descendants. It excludes already-running devices. The batch latency measures time until the last reply in a round.
+
+To check app isolation, build the small offline counter with a JDK, zip and an Android SDK. Set `ANDROID_HOME` and adjust `COMPILE_SDK` and `BUILD_TOOLS` for your installed versions. The sample expects a prepared `MobileRunner` AVD. CLI setup steps run in sequence. The matrix installs, launches and checks the initial state on both copies concurrently. The final screenshots should show **Count 1** on A and **Count 0** on B.
+
+```bash
+COMPILE_SDK=24 BUILD_TOOLS=34.0.0 bash tests/counter/build.sh
+target/release/mobile-runner run examples/android-counter.json
+```
+
+To test three independent MCP clients sharing one Studio, run the following after building the counter. Substitute the name of a stopped test AVD for `MobileRunner`. This starts three disposable guests, runs the same app scenario, checks the labels on all three devices and stops them. Inspect `artifacts/counter-a.png`, `counter-b.png` and `counter-c.png` for counts 1, 0 and 0 respectively. The Linux memory samples cover Studio and its descendants.
+
+```bash
+python3 -B tests/shared_studio.py target/release/mobile-runner MobileRunner
+```
+
+Additional checks use simulated SDK commands, fake launchers, a loopback Appium fixture, and optionally QEMU. The Linux launcher test needs Bash and flock. The Windows launcher test needs PowerShell.
+
+```bash
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked preview_cost -- --ignored --nocapture
+python3 tests/protocol.py target/release/mobile-runner
+python3 -B tests/android.py target/release/mobile-runner
+python3 tests/setup_launchers.py
+node --test tests/studio.mjs
+python3 tests/qmp.py target/release/mobile-runner  # optional, requires qemu-system-x86_64
+```

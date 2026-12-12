@@ -84,7 +84,8 @@ class Agent:
 
 
 class ProtocolTest(unittest.TestCase):
-    def test_two_agents_share_two_isolated_targets_and_matrix(self):
+    @contextlib.contextmanager
+    def server(self):
         with contextlib.ExitStack() as stack:
             remote = ThreadingHTTPServer(("127.0.0.1", 0), Remote)
             remote.taps, remote.closed = [], []
@@ -93,9 +94,60 @@ class ProtocolTest(unittest.TestCase):
             threading.Thread(target=remote.serve_forever, daemon=True).start()
             stack.callback(remote.server_close)
             stack.callback(remote.shutdown)
-            owner = Agent("--studio", {"MOBILE_APPIUM_URL": f"http://127.0.0.1:{remote.server_port}"})
+            owner = Agent("--studio", {"MOBILE_MCP_WORKERS": "2", "MOBILE_APPIUM_URL": f"http://127.0.0.1:{remote.server_port}"})
             stack.callback(owner.close)
             url = owner.proc.stderr.readline().strip().split()[-1]
+            yield owner, remote, url
+        self.assertEqual(sorted(remote.closed), ["/session/phone-a", "/session/phone-b"])
+
+    def test_broken_output_closes_server_with_stdin_still_open(self):
+        with subprocess.Popen([BINARY, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as process:
+            process.stdout.close()
+            process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sessions"}}\n')
+            process.stdin.flush()
+            try:
+                self.assertNotEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def test_pipelined_calls_and_eof(self):
+        # Queue several requests for A ahead of B. Even with only two workers
+        # the two phones must reach each barrier together and in input order.
+        for join in (False, True):
+            with self.subTest(join=join), self.server() as (owner, remote, url):
+                with contextlib.ExitStack() as stack:
+                    client = owner
+                    if join:
+                        client = Agent("--join", {"MOBILE_STUDIO_URL": url, "MOBILE_MCP_WORKERS": "2"})
+                        stack.callback(client.close)
+                    for key in ["phone-a", "phone-b"]:
+                        result = client.tool("connect_ios", target=key, device=key)
+                        self.assertNotIn("isError", result)
+                    requests = []
+                    for key in ["phone-a", "phone-b"]:
+                        for n in range(10):
+                            requests.append({"id": key + str(n), "method": "tools/call",
+                                             "params": {"name": "tap", "arguments": {
+                                                 "target": key, "x": n * 2, "y": 2}}})
+                    requests.insert(2, {"id": "ping", "method": "ping"})
+                    for request in requests:
+                        client.send(request)
+                    client.send({"method": "notifications/cancelled"})
+                    # Closing stdin immediately must drain every accepted request.
+                    stdout, stderr = client.proc.communicate(timeout=20)
+                    self.assertEqual(client.proc.returncode, 0, stderr)
+                    replies = [json.loads(line) for line in stdout.splitlines()]
+                    self.assertCountEqual([r["id"] for r in replies], [r["id"] for r in requests])
+                    for r in replies:
+                        self.assertNotIn("isError", r["result"], r)
+                    for key in ["phone-a", "phone-b"]:
+                        self.assertEqual([p["x"] for route, p in remote.taps
+                                          if route == f"/session/{key}/execute/sync"], list(range(10)))
+
+    def test_two_agents_share_two_isolated_targets_and_matrix(self):
+        with self.server() as (owner, remote, url), contextlib.ExitStack() as stack:
             origin = url.split("/#")[0]
             with self.assertRaises(urllib.error.HTTPError) as rejected:
                 urllib.request.urlopen(urllib.request.Request(origin+"/call", data=b"{}"))
@@ -122,7 +174,6 @@ class ProtocolTest(unittest.TestCase):
             self.assertEqual(len(json.loads(owner.tool("sessions")["content"][0]["text"])), 2)
             self.assertNotIn("isError", peer.tool("stop", target="phone-a"))
             self.assertEqual(len(json.loads(owner.tool("sessions")["content"][0]["text"])), 1)
-        self.assertEqual(sorted(remote.closed), ["/session/phone-a","/session/phone-b"])
 
 
 if __name__ == "__main__":

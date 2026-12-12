@@ -5,6 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     env,
+    fs::{self, File, TryLockError},
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -110,79 +111,128 @@ pub fn clone_vm(
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')),
         "invalid VM name"
     );
-    let src = source
-        .canonicalize()
-        .context("source VM folder not found")?;
-    ensure!(
-        src.join("Disk.img").is_file(),
-        "source folder does not contain Disk.img"
-    );
-    let parent = src.parent().context("source VM has no parent directory")?;
-    let dest = parent.join(new_name);
-    ensure!(!dest.exists(), "a VM named {new_name} already exists");
-    #[cfg(unix)]
-    {
-        let status = Command::new("cp")
-            .args(["-a", "--reflink=auto"])
-            .arg(&src)
-            .arg(&dest)
-            .status()
-            .context("failed to clone VM with cp --reflink=auto")?;
-        ensure!(status.success(), "cp --reflink=auto failed with {status}");
-    }
-    #[cfg(windows)]
-    {
-        let status = Command::new("robocopy")
-            .arg(&src)
-            .arg(&dest)
-            .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS"])
-            .status()
-            .context("failed to clone VM with robocopy")?;
-        ensure!(status.code().unwrap_or(16) < 8, "robocopy failed");
-    }
-    let mut used_cids = std::collections::BTreeSet::new();
-    if let Ok(entries) = std::fs::read_dir(parent) {
-        for e in entries.flatten() {
-            if let Ok(s) = std::fs::read_to_string(e.path().join("cid")) {
-                if let Ok(c) = s.trim().parse::<u32>() {
-                    used_cids.insert(c);
-                }
-            }
-        }
-    }
-    let mut next_cid = 10u32;
-    while used_cids.contains(&next_cid) {
-        next_cid += 1;
-    }
-    let _ = std::fs::write(
-        dest.join("cid"),
-        format!(
-            "{next_cid}
-"
-        ),
-    );
     if let (Some(w), Some(h)) = (width, height) {
         ensure!(
             (240..=1600).contains(&w) && (320..=3200).contains(&h),
             "invalid screen size"
         );
-        let _ = std::fs::write(
-            dest.join("gfx-res"),
-            format!(
-                "{w}x{h}
-"
-            ),
-        );
-        let _ = std::fs::write(
-            dest.join("gfx-res.3x"),
-            format!(
-                "{}x{}
-",
-                w * 3,
-                h * 3
-            ),
+    }
+    let src = source
+        .canonicalize()
+        .context("source VM folder not found")?;
+    let disk = src.join("Disk.img");
+    ensure!(
+        disk.is_file() && !disk.is_symlink(),
+        "source VM needs its own Disk.img"
+    );
+    // The launcher locks the writable image. Never snapshot an image being
+    // mutated by a managed guest. Concurrent readers can still share it.
+    #[cfg(target_os = "linux")]
+    let _source_guard = {
+        let lock = |path| -> Result<_> {
+            let file = File::open(path)?;
+            file.try_lock_shared()
+                .context("shut down the source VM before cloning")?;
+            Ok(file)
+        };
+        let overlay = src.join("Disk.qcow2");
+        (
+            lock(disk)?,
+            overlay.is_file().then(|| lock(overlay)).transpose()?,
+        )
+    };
+    #[cfg(windows)]
+    let _source_guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Only allow readers for the duration of the copy. A managed boot
+        // tests for exclusive access to Disk.img before starting QEMU.
+        File::options()
+            .read(true)
+            .share_mode(1)
+            .open(disk)
+            .context("shut down the source VM before cloning")?
+    };
+    let parent = src.parent().context("source VM has no parent directory")?;
+    let dest = parent.join(new_name);
+    ensure!(!dest.exists(), "a VM named {new_name} already exists");
+    // Discovery scans one level. Keep even a slow full copy out of sight until
+    // all data and metadata are ready, and clean it up automatically on error.
+    let staging = tempfile::tempdir_in(parent)?;
+    let copy = staging.path().join("vm");
+    #[cfg(unix)]
+    {
+        let mut cmd = Command::new("cp");
+        cmd.arg("-a");
+        #[cfg(target_os = "linux")]
+        cmd.arg("--reflink=auto");
+        let status = cmd
+            .arg(&src)
+            .arg(&copy)
+            .status()
+            .context("failed to clone VM")?;
+        ensure!(status.success(), "VM copy failed with {status}");
+    }
+    #[cfg(windows)]
+    {
+        let status = Command::new("robocopy")
+            .arg(&src)
+            .arg(&copy)
+            .args([
+                "/E",
+                "/NFL",
+                "/NDL",
+                "/NJH",
+                "/NJS",
+                "/R:0",
+                "/W:0",
+                "/XJ",
+                "/XF",
+                ".mobile-runner.lock",
+            ])
+            .stdout(Stdio::null())
+            .status()
+            .context("failed to clone VM with robocopy")?;
+        ensure!(status.code().unwrap_or(16) < 8, "robocopy failed");
+    }
+    for name in [
+        "Disk.img",
+        "Disk.qcow2",
+        "nvram.bin",
+        "SEPStorage",
+        "cid",
+        "gfx-res",
+        "gfx-res.3x",
+    ] {
+        ensure!(
+            !copy.join(name).is_symlink(),
+            "source VM contains a shared {name}"
         );
     }
+    if let (Some(w), Some(h)) = (width, height) {
+        fs::write(copy.join("gfx-res"), format!("{w}x{h}\n"))?;
+        fs::write(copy.join("gfx-res.3x"), format!("{}x{}\n", w * 3, h * 3))?;
+    }
+    // Serialize only CID selection and the atomic publication, never the copy.
+    let lock = lock_file(&parent.join(".mobile-runner-clone.lock"))?;
+    lock.lock()?;
+    ensure!(
+        !dest.exists() && !dest.is_symlink(),
+        "a VM named {new_name} already exists"
+    );
+    let mut used_cids = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(parent)? {
+        if let Ok(s) = fs::read_to_string(entry?.path().join("cid")) {
+            if let Ok(cid) = s.trim().parse::<u32>() {
+                used_cids.insert(cid);
+            }
+        }
+    }
+    let next_cid = (10..u32::MAX)
+        .find(|cid| !used_cids.contains(cid))
+        .context("no free guest CID")?;
+    fs::write(copy.join("cid"), format!("{next_cid}\n"))?;
+    fs::rename(copy, &dest)?;
+    drop(lock);
     Ok(read_vm_meta(&dest.canonicalize().unwrap_or(dest)))
 }
 
@@ -227,6 +277,46 @@ pub fn discover_vms() -> Vec<Value> {
     found
 }
 
+fn lock_file(path: &Path) -> Result<File> {
+    Ok(File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?)
+}
+
+// A bind probe alone races another MCP process before QEMU starts listening.
+// Hold advisory locks across that gap. The OS releases them on an early exit.
+fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)> {
+    let first = requested.unwrap_or(4455);
+    ensure!((1025..65535).contains(&first), "invalid QMP port");
+    fs::create_dir_all(dir)?;
+    let last = if requested.is_some() {
+        first
+    } else {
+        4455 + 2 * 127
+    };
+    'candidate: for port in (first..=last).step_by(2) {
+        let mut locks = Vec::new();
+        // Windows also needs the TCP vsock bridge. Linux uses the QMP port
+        // number as the unique guest CID, without binding a second TCP port.
+        for p in port..=port + u16::from(cfg!(windows)) {
+            let lock = lock_file(&dir.join(format!("vphone-{p}.lock")))?;
+            match lock.try_lock() {
+                Ok(()) => locks.push(lock),
+                Err(TryLockError::WouldBlock) => continue 'candidate,
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+            if TcpListener::bind(("127.0.0.1", p)).is_err() {
+                continue 'candidate;
+            }
+        }
+        return Ok((port, locks));
+    }
+    bail!("QMP or control port unavailable; choose another port or use attach_vphone")
+}
+
 pub struct Vphone {
     pub paused: bool,
     pub vm: Option<Value>,
@@ -237,9 +327,20 @@ pub struct Vphone {
     attached_at: Instant,
 }
 
+// canonicalize() produces verbatim Windows paths. PowerShell's -File parser
+// and the launcher's slash conversion expect ordinary drive-letter paths.
+#[cfg(windows)]
+fn powershell_path(path: &Path) -> &Path {
+    path.to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(path)
+}
+
 impl Vphone {
     /// Boot a prepared vphone VM folder. Detaching on stop releases QMP and keeps the VM warm.
-    pub fn boot(vm: &Path, port: u16) -> Result<Self> {
+    pub fn boot(vm: &Path, port: Option<u16>) -> Result<(Self, u16)> {
         let vm = vm.canonicalize().context("vphone VM folder")?;
         ensure!(
             vm.join("Disk.img").is_file(),
@@ -248,19 +349,15 @@ impl Vphone {
         let launcher = find_launcher()
             .context("vphone launcher not found; run mobile-runner setup ios or set MOBILE_VPHONE_LAUNCHER")?
             .canonicalize()?;
-        ensure!(port > 1024 && port < 65535, "invalid QMP port");
+        let (port, _locks) = reserve_ports(&home().join("locks"), port)?;
         let addr = format!("127.0.0.1:{port}");
-        drop(
-            TcpListener::bind(&addr)
-                .context("QMP port is in use; use attach_vphone to reuse a VM")?,
-        );
         #[cfg(windows)]
         let mut cmd = {
             let mut c = Command::new("powershell.exe");
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(&launcher)
+                .arg(powershell_path(&launcher))
                 .arg("-VM")
-                .arg(&vm)
+                .arg(powershell_path(&vm))
                 .args(["-Qmp", &port.to_string(), "-Vsock", &(port + 1).to_string()]);
             c
         };
@@ -286,7 +383,8 @@ impl Vphone {
             cmd.args(["-Smp", &smp, "-Mem", &mem])
                 .env("VPHONE_TB_SIZE", &tb);
         }
-        cmd.env("MEM", &mem)
+        cmd.env("MOBILE_VPHONE_MANAGED", "1")
+            .env("MEM", &mem)
             .env("SMP", &smp)
             .env("TB_SIZE", &tb)
             .env("GFX_FPS", &fps)
@@ -331,7 +429,7 @@ impl Vphone {
                     thread::spawn(move || {
                         let _ = child.wait();
                     });
-                    return Ok(d);
+                    return Ok((d, port));
                 }
                 Err(e) if Instant::now() >= until => {
                     thread::spawn(move || {
@@ -449,9 +547,9 @@ impl Vphone {
         w.write_all(&packet)?;
         w.flush()?;
         loop {
-            let r = self.read()?;
-            if let Some(v) = r.get("return") {
-                return Ok(v.clone());
+            let mut r = self.read()?;
+            if let Some(v) = r.get_mut("return") {
+                return Ok(v.take());
             }
             if let Some(e) = r.get("error") {
                 bail!("QMP {name}: {e}");
@@ -477,21 +575,26 @@ impl Vphone {
         }
         Ok(())
     }
+    fn screendump(&mut self, format: &str) -> Result<tempfile::TempPath> {
+        // Release tmpfs pages after reading, even on failure. Linux QEMU
+        // guests themselves often share the same /dev/shm budget.
+        let path =
+            tempfile::TempPath::try_from_path(self.frames.path().join(format!("screen.{format}")))?;
+        self.command("screendump", json!({"filename": &*path, "format": format}))?;
+        Ok(path)
+    }
+
     pub fn capture(&mut self) -> Result<capture::Frame> {
         // Move compression off QEMU's main loop. Large screens use the bounded PNG path.
         let (w, h) = self.size;
         if u64::from(w) * u64::from(h) < (crate::proc::LIMIT as u64 - 64) / 3 {
-            let path = self.frames.path().join("screen.ppm");
-            self.command("screendump", json!({"filename": path, "format": "ppm"}))?;
-            if let Ok(bytes) = capture::read(&path) {
+            if let Ok(bytes) = capture::read(&self.screendump("ppm")?) {
                 let (w, h, _) = capture::ppm(&bytes)?;
                 self.size = (w, h);
                 return Ok(capture::Frame::Ppm(bytes));
             }
         }
-        let path = self.frames.path().join("screen.png");
-        self.command("screendump", json!({"filename": path, "format": "png"}))?;
-        let bytes = capture::read(&path)?;
+        let bytes = capture::read(&self.screendump("png")?)?;
         let r = png::Decoder::new(bytes.as_slice()).read_info()?;
         self.size = (r.info().width, r.info().height);
         Ok(capture::Frame::Png(bytes))
@@ -570,6 +673,109 @@ impl Vphone {
             "send-key",
             json!({"keys": [{"type": "qcode", "data": qcode}]}),
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_boot_reservations_skip_bound_and_pending_ports() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (first, locks) = reserve_ports(dir.path(), None)?;
+        assert!(reserve_ports(dir.path(), Some(first)).is_err());
+        let (second, _second_locks) = reserve_ports(dir.path(), None)?;
+        assert!(second >= first + 2);
+        #[cfg(windows)]
+        assert!(reserve_ports(dir.path(), Some(first + 1)).is_err());
+        drop(locks);
+        let bound = TcpListener::bind(("127.0.0.1", first))?;
+        assert!(reserve_ports(dir.path(), Some(first)).is_err());
+        drop(bound);
+        assert_eq!(reserve_ports(dir.path(), Some(first))?.0, first);
+        for invalid in [0, 1024, 65535] {
+            assert!(reserve_ports(dir.path(), Some(invalid)).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clone_publishes_distinct_cids_and_rejects_live_disks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let src = root.path().join("base");
+        fs::create_dir(&src)?;
+        fs::write(src.join("Disk.img"), b"fixture")?;
+        fs::write(src.join("cid"), "10")?;
+        let locked = File::open(src.join("Disk.img"))?;
+        locked.lock()?;
+        assert!(clone_vm(&src, "busy", None, None).is_err());
+        drop(locked);
+        assert!(!root.path().join("busy").exists());
+        assert!(clone_vm(&src, "invalid", Some(0), Some(320)).is_err());
+        assert!(!root.path().join("invalid").exists());
+        let (one, two) = thread::scope(|s| {
+            let a = s.spawn(|| clone_vm(&src, "one", Some(400), Some(800)));
+            let b = s.spawn(|| clone_vm(&src, "two", None, None));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let (one, two) = (one?, two?);
+        assert_ne!(one["cid"], two["cid"]);
+        assert_ne!(one["cid"], 10);
+        assert_ne!(two["cid"], 10);
+        assert_eq!(one["screen"], "400×800");
+        assert_eq!(fs::read(root.path().join("two/Disk.img"))?, b"fixture");
+        assert!(clone_vm(&src, "one", None, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn qmp_screens_are_released_even_when_invalid() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("tcp:{}", listener.local_addr()?);
+        let server = thread::spawn(move || -> Result<()> {
+            let (socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut socket = BufReader::new(socket);
+            writeln!(socket.get_mut(), "{}", json!({"QMP":{}}))?;
+            for (i, name) in [
+                "qmp_capabilities",
+                "query-status",
+                "screendump",
+                "screendump",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let mut line = String::new();
+                socket.read_line(&mut line)?;
+                let packet: Value = serde_json::from_str(&line)?;
+                assert_eq!(packet["execute"], *name);
+                if *name == "screendump" {
+                    let path = packet["arguments"]["filename"].as_str().unwrap();
+                    let data = if i == 2 {
+                        &b"P6\n2 1\n255\n123456"[..]
+                    } else {
+                        b"bad"
+                    };
+                    fs::write(path, data)?;
+                }
+                writeln!(
+                    socket.get_mut(),
+                    "{}",
+                    json!({"return":{"status":"running"}})
+                )?;
+            }
+            Ok(())
+        });
+        let mut phone = Vphone::attach(&endpoint, None)?;
+        assert_eq!(phone.size, (2, 1));
+        assert_eq!(fs::read_dir(phone.frames.path())?.count(), 0);
+        assert!(phone.capture().is_err());
+        assert_eq!(fs::read_dir(phone.frames.path())?.count(), 0);
+        server.join().unwrap()?;
         Ok(())
     }
 }

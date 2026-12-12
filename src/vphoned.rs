@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
     time::Duration,
@@ -77,6 +77,8 @@ impl Endpoint {
         let id: u32 = spec
             .parse()
             .context("expected tcp:127.0.0.1:PORT, unix:/path.sock, or numeric CID/port")?;
+        #[cfg(windows)]
+        ensure!((1..=65535).contains(&id), "invalid vphoned bridge port");
         Ok(Self::from_control_id(id))
     }
 
@@ -107,23 +109,18 @@ impl Endpoint {
 }
 
 fn hybrid_handshake(s: &mut (impl Read + Write)) -> Result<()> {
-    writeln!(s, "CONNECT {GUEST_PORT}")?;
+    s.write_all(format!("CONNECT {GUEST_PORT}\n").as_bytes())?;
     s.flush()?;
+    // The bridge cannot send an HTTP response before the request. Buffer its
+    // acknowledgement to avoid a socket read for each byte of every RPC.
     let mut line = Vec::new();
-    let mut b = [0u8; 1];
-    loop {
-        if s.read(&mut b)? == 0 {
-            bail!("vphoned bridge closed connection (is iOS guest vphoned up yet?)");
-        }
-        line.push(b[0]);
-        ensure!(
-            line.len() <= MAX_HEADER_BYTES,
-            "vphoned bridge reply too large"
-        );
-        if b[0] == b'\n' {
-            break;
-        }
-    }
+    BufReader::new(s)
+        .take(MAX_HEADER_BYTES as u64)
+        .read_until(b'\n', &mut line)?;
+    ensure!(
+        line.last() == Some(&b'\n'),
+        "vphoned bridge disconnected or reply too large"
+    );
     ensure!(
         line.starts_with(b"OK"),
         "vphoned bridge rejected connection: {}",
@@ -150,7 +147,7 @@ fn connect_af_vsock(cid: u32, port: u32, timeout: Duration) -> Result<std::fs::F
     }
 
     unsafe {
-        let fd = libc::socket(AF_VSOCK, libc::SOCK_STREAM, 0);
+        let fd = libc::socket(AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
         if fd < 0 {
             return Err(std::io::Error::last_os_error()).context("creating AF_VSOCK socket");
         }
@@ -214,18 +211,18 @@ fn percent_encode(s: &str) -> String {
 }
 
 fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
-    let mut s = std::io::BufReader::new(s);
+    let mut s = BufReader::new(s);
     let mut head = Vec::new();
-    let mut b = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        if s.read(&mut b)? == 0 {
-            bail!("incomplete HTTP response headers from vphoned");
-        }
-        head.push(b[0]);
         ensure!(
-            head.len() <= MAX_HEADER_BYTES,
+            head.len() < MAX_HEADER_BYTES,
             "vphoned HTTP headers too large"
         );
+        let bytes = s
+            .by_ref()
+            .take((MAX_HEADER_BYTES - head.len()) as u64)
+            .read_until(b'\n', &mut head)?;
+        ensure!(bytes != 0, "incomplete HTTP response headers from vphoned");
     }
     let header_str = std::str::from_utf8(&head).context("non-UTF8 HTTP headers from vphoned")?;
     let mut lines = header_str.split("\r\n");
@@ -378,38 +375,38 @@ impl Client {
             json!({"seconds": secs, "process": process, "max_lines": 5000}),
             Duration::from_secs(secs + 60),
         )?;
-        let mut entries = res
+        let entries = res
             .get("entries")
             .and_then(Value::as_array)
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
-        if let Some(sub) = subsystem {
-            entries.retain(|e| e.get("subsystem").and_then(Value::as_str) == Some(sub));
-        }
-        let lines: Vec<String> = entries
+        let lines: Vec<Value> = entries
             .iter()
+            .filter(|e| {
+                subsystem.is_none_or(|sub| e.get("subsystem").and_then(Value::as_str) == Some(sub))
+            })
             .map(|e| {
                 let date = e.get("date").and_then(Value::as_str).unwrap_or("");
                 let when = date.get(11..19).unwrap_or(date);
                 let level = e.get("level").and_then(Value::as_str).unwrap_or("");
                 let sub = e.get("subsystem").and_then(Value::as_str).unwrap_or("");
                 let cat = e.get("category").and_then(Value::as_str).unwrap_or("");
-                let where_ = match (sub.is_empty(), cat.is_empty()) {
-                    (false, false) => format!("{sub}/{cat}"),
-                    (false, true) => sub.to_string(),
-                    (true, false) => cat.to_string(),
-                    (true, true) => String::new(),
+                let slash = if sub.is_empty() || cat.is_empty() {
+                    ""
+                } else {
+                    "/"
                 };
                 let msg = e.get("message").and_then(Value::as_str).unwrap_or("");
-                format!("{when} {level} {where_}: {msg}")
+                Value::String(format!("{when} {level} {sub}{slash}{cat}: {msg}"))
             })
             .collect();
-        Ok(json!({
+        let mut result = json!({
             "process": process,
             "count": lines.len(),
-            "truncated": res.get("truncated").and_then(Value::as_bool).unwrap_or(false),
-            "lines": lines
-        }))
+            "truncated": res.get("truncated").and_then(Value::as_bool).unwrap_or(false)
+        });
+        result["lines"] = Value::Array(lines);
+        Ok(result)
     }
 
     /// Native Rust port of vphone-linux/tools/guest-top.py (processes.list delta)
@@ -437,11 +434,12 @@ impl Client {
         std::thread::sleep(Duration::from_secs(secs));
         let s1 = snap()?;
         let wall = t0.elapsed().as_secs_f64().max(0.001);
+        let process_count = s1.len();
         let mut rows: Vec<(f64, i64, String)> = s1
-            .iter()
-            .map(|((pid, name), cpu)| {
-                let prev = s0.get(&(*pid, name.clone())).copied().unwrap_or(0.0);
-                ((cpu - prev).max(0.0), *pid, name.clone())
+            .into_iter()
+            .map(|(key, cpu)| {
+                let prev = s0.get(&key).copied().unwrap_or(0.0);
+                ((cpu - prev).max(0.0), key.0, key.1)
             })
             .collect();
         rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -464,7 +462,7 @@ impl Client {
             "window_seconds": (wall * 10.0).round() / 10.0,
             "total_cpu_seconds": (total * 100.0).round() / 100.0,
             "busy_cpus": (100.0 * total / wall).round() / 100.0,
-            "process_count": s1.len(),
+            "process_count": process_count,
             "top": top_rows
         }))
     }
@@ -489,12 +487,23 @@ mod tests {
     use std::thread;
 
     #[test]
+    fn bounded_http_parser_preserves_body_after_buffered_headers() -> Result<()> {
+        let mut response = &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1234"[..];
+        assert_eq!(read_http_response(&mut response)?.1, b"1234");
+        let mut too_big = &vec![b'a'; MAX_HEADER_BYTES + 1][..];
+        assert!(read_http_response(&mut too_big).is_err());
+        let mut incomplete = &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n123"[..];
+        assert!(read_http_response(&mut incomplete).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn native_vphoned_tcp_upload_and_rpc() -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
 
         let server = thread::spawn(move || -> Result<()> {
-            for expected in ["PUT", "POST", "POST", "POST"] {
+            for expected in ["PUT", "POST", "POST", "POST", "POST"] {
                 let (mut s, _) = listener.accept()?;
                 let mut line = Vec::new();
                 let mut b = [0u8; 1];
@@ -527,8 +536,13 @@ mod tests {
                 } else {
                     let v: Value = serde_json::from_slice(&body)?;
                     let m = v["method"].as_str().unwrap();
-                    assert!(matches!(m, "apps.install" | "apps.launch"));
-                    if v["params"]["bundle_id"] == "dev.example.stalled" {
+                    assert!(matches!(m, "apps.install" | "apps.launch" | "logs.syslog"));
+                    if m == "logs.syslog" {
+                        json!({"id":1,"result":{"truncated":true,"entries":[
+                            {"date":"2026-01-01 11:12:13","level":"info","subsystem":"demo","category":"user","message":"hi"},
+                            {"subsystem":"other","message":"unrelated"}
+                        ]}}).to_string()
+                    } else if v["params"]["bundle_id"] == "dev.example.stalled" {
                         r#"{"id":1,"result":{"frontmost_verified":false,"pid":449}}"#.to_string()
                     } else {
                         r#"{"id":1,"result":{"ok":true}}"#.to_string()
@@ -556,6 +570,10 @@ mod tests {
         assert_eq!(launched["ok"], true);
         assert!(client.launch("dev.example.stalled").is_err());
 
+        let logs = client.app_logs("Demo", Some("demo"), 1)?;
+        assert_eq!(logs["count"], 1);
+        assert_eq!(logs["truncated"], true);
+        assert_eq!(logs["lines"], json!(["11:12:13 info demo/user: hi"]));
         server.join().unwrap()?;
         Ok(())
     }

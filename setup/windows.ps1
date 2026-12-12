@@ -89,9 +89,51 @@ $refresh = if ($env:GFX_FPS -match '^[1-9][0-9]{0,2}$') { $env:GFX_FPS } else { 
             $scriptText = $scriptText.Replace('$machine = "vresearch101,', $settings + [Environment]::NewLine + '$machine = "vresearch101,')
             $scriptText = $scriptText.Replace('gfx-modes=$res@60"', 'gfx-modes=$res@$refresh"').Replace('gfx-modes=$res@30"', 'gfx-modes=$res@$refresh"')
         }
-        if ($scriptText -cne $original) {
-            [IO.File]::WriteAllText($launcher, $scriptText, [Text.UTF8Encoding]::new($true))
+        # A standalone GUI launch still uses the upstream process-wide check.
+        # Only the runner allocates separate QMP and vsock ports for each VM.
+        if (!$scriptText.Contains('# Mobile Runner: VM disk lock')) {
+            $guard = 'if (Get-Process qemu-system-aarch64 -ErrorAction SilentlyContinue) {'
+            $window = '$env:REIMS_VGPU_WINDOW = ''1'''
+            foreach ($anchor in $guard, $window, '$p = Start-Process -FilePath $Qemu ', 'if ($Vsock -gt 0 -and -not $NoBar) {') {
+                if ([regex]::Matches($scriptText, [regex]::Escape($anchor)).Count -ne 1) {
+                    throw "Unsupported vphone-windows launcher. Missing or ambiguous: $anchor"
+                }
+            }
+            $managed = @'
+# Mobile Runner: VM disk lock
+$mobileManaged = $env:MOBILE_VPHONE_MANAGED -eq '1' -and !$Gui -and $PSBoundParameters.ContainsKey('VM')
+$mobileHeadless = $mobileManaged -and $env:MOBILE_VPHONE_HEADLESS -eq '1'
+if ($mobileManaged) {
+    # QEMU opens the raw image twice with file.locking=off. Hold a separate
+    # exclusive handle across startup and for the life of this VM. A stale
+    # lock file is harmless, as Windows releases handles on process exit.
+    $mobileLease = [IO.File]::Open((Join-Path $VM '.mobile-runner.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    # Also refuse a disk already open by an older or standalone launcher.
+    [IO.File]::Open((Join-Path $VM 'Disk.img'), 'Open', 'Read', 'None').Dispose()
+    if ($mobileHeadless) { $NoBar = $true }
+} elseif (Get-Process qemu-system-aarch64 -ErrorAction SilentlyContinue) {
+'@
+            $scriptText = $scriptText.Replace($guard, $managed)
+            $scriptText = $scriptText.Replace($window, '$env:REIMS_VGPU_WINDOW = if ($mobileHeadless) { ''0'' } else { ''1'' }')
+            $scriptText += [Environment]::NewLine + @'
+if ($mobileManaged) {
+    try { $p.WaitForExit(); exit $p.ExitCode }
+    finally { $mobileLease.Dispose() }
+}
+'@
         }
+        if ($scriptText -cne $original) {
+            $parseErrors = $null
+            [void][Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors) { throw "Cannot update vphone-windows launcher: $parseErrors" }
+            $stage = $launcher + '.' + [guid]::NewGuid().ToString()
+            try {
+                [IO.File]::WriteAllText($stage, $scriptText, [Text.UTF8Encoding]::new($true))
+                [IO.File]::Replace($stage, $launcher, [Management.Automation.Language.NullString]::Value)
+            } finally { Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue }
+        }
+    } else {
+        throw "Missing vphone-windows launcher: $launcher"
     }
     New-Item -ItemType Directory -Force $vms | Out-Null
     $readme=Join-Path $dst 'README.md'

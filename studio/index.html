@@ -1320,7 +1320,7 @@
           </select></label
         >
         <label class="field"
-          >Device name<input id="cName" value="Pixel_7_Pro" required
+          >Device name<input id="cName" required
         /></label>
         <label
           class="field"
@@ -1328,9 +1328,8 @@
           ><input
             type="checkbox"
             id="cDownload"
-            checked
             style="width: auto"
-          />Auto-download system image if missing</label
+          />Download the selected system image if missing</label
         >
         <label
           class="field"
@@ -1342,7 +1341,7 @@
             style="width: auto"
           />Boot phone immediately after creation</label
         >
-        <div class="hint-box" id="cAndroidHint">
+        <div class="hint-box" id="cAndroidHint" aria-live="polite">
           Loading Android device catalog…
         </div>
         <div class="modal-foot">
@@ -1708,9 +1707,15 @@
       }
 
       let deviceCatalog = null;
+      let chosenApi = "", suggestedName = "";
+      function apiValue(image) {
+        return image.api_minor ? image.api + "." + image.api_minor : String(image.api);
+      }
       async function openCreateDialog(tab = "android") {
         $("addDialog").close();
         $("createDialog").showModal();
+        $("submitCreateA").disabled = true;
+        $("cDownload").checked = false;
         const setTab = (t) => {
           $("tabAndroid").classList.toggle("on", t === "android");
           $("tabIphone").classList.toggle("on", t === "iphone");
@@ -1739,38 +1744,64 @@
             (deviceCatalog.android && deviceCatalog.android.available_apis) ||
             [];
           const apiSel = $("cApi");
+          const variant = $("cVariant");
+          const download = $("cDownload");
           apiSel.replaceChildren();
           for (const a of apis) {
             const o = document.createElement("option");
-            o.value = String(a.api);
+            o.value = apiValue(a);
             const inst = a.installed_variants && a.installed_variants.length;
             o.textContent =
               a.label +
               (inst
                 ? " · Installed (" + a.installed_variants.join(", ") + ")"
-                : " · Auto-download");
-            if (inst) o.selected = true;
+                : " · Not installed");
             apiSel.append(o);
           }
-          const syncName = () => {
+          const newest = [...apis].sort((a, b) =>
+            b.api - a.api || (b.api_minor || 0) - (a.api_minor || 0));
+          if (!apis.some((a) => apiValue(a) === chosenApi)) chosenApi = "";
+          const installed = (a) => a.installed_variants?.includes(variant.value);
+          const syncImage = () => {
+            const image = apis.find((a) => apiValue(a) === apiSel.value);
+            if (!image) {
+              $("cAndroidHint").textContent = "No Android versions available.";
+              return;
+            }
             const id = devSel.value || "pixel";
-            const api = apiSel.value || "34";
-            $("cName").value =
-              id.replace(/[^a-zA-Z0-9._-]+/g, "_") + "_API" + api;
-            const curApi = apis.find((x) => String(x.api) === api);
-            const v = $("cVariant").value;
-            const ready =
-              curApi &&
-              curApi.installed_variants &&
-              curApi.installed_variants.includes(v);
-            $("cAndroidHint").textContent = ready
-              ? "System image already installed locally: instant creation (< 2s)."
-              : "System image not installed: sdkmanager will download it (~1 GB) and create the AVD.";
+            const name = $("cName");
+            if (!name.value || name.value === suggestedName) {
+              suggestedName = id.replace(/[^a-zA-Z0-9._-]+/g, "_") + "_API" + apiSel.value;
+              name.value = suggestedName;
+            }
+            const ready = !!installed(image);
+            download.disabled = ready;
+            download.required = !ready;
+            let hint = ready
+              ? "This system image is installed."
+              : "Choose an installed image or enable the download. The Android SDK license must already be accepted.";
+            if (image.api === 37) {
+              hint += " API 37 requires at least 4 GiB of RAM per emulator.";
+              if (!ready) hint += " The Google APIs x86_64 image is about 2.14 GB.";
+            }
+            $("cAndroidHint").textContent = hint;
           };
-          devSel.onchange = syncName;
-          apiSel.onchange = syncName;
-          $("cVariant").onchange = syncName;
-          syncName();
+          const selectImage = () => {
+            const preferred = newest.find(installed) ||
+              newest.find((a) => a.installed_variants?.length) || apis[0];
+            apiSel.value = chosenApi || (preferred ? apiValue(preferred) : "");
+            download.checked = false;
+            syncImage();
+          };
+          devSel.onchange = syncImage;
+          apiSel.onchange = () => {
+            chosenApi = apiSel.value;
+            download.checked = false;
+            syncImage();
+          };
+          variant.onchange = selectImage;
+          selectImage();
+          $("submitCreateA").disabled = !apis.length || !profiles.length;
 
           const vmSel = $("cVmSource");
           vmSel.replaceChildren();
@@ -1805,16 +1836,17 @@
         btn.disabled = true;
         const name = $("cName").value.trim();
         const device = $("cDevice").value;
-        const api = Number($("cApi").value);
+        const [api, minor] = $("cApi").value.split(".").map(Number);
         const variant = $("cVariant").value;
         const download = $("cDownload").checked;
         const autoStart = $("cAutoStart").checked;
-        notify("Creating " + name + " (" + device + ", API " + api + ")…");
+        notify("Creating " + name + " (" + device + ", API " + $("cApi").value + ")…");
         try {
           await call("create_android_avd", {
             name,
             device,
             api,
+            ...(minor ? { api_minor: minor } : {}),
             variant,
             download,
           });

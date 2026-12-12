@@ -152,8 +152,14 @@ def main(binary, app=None, apk=None):
         udid = phone["udid"]
         print(f"Testing {phone['device']} on iOS {phone['version']}", flush=True)
         try:
-            # Start Appium before boot. CoreSimulator can be unresponsive to
-            # new discovery calls during first-boot system migrations.
+            if apk and env.get("IOS_TEST_PREBOOT") == "1":
+                # On constrained Intel CI, let first-boot migrations finish
+                # before the Android guest starts consuming CPU. The normal
+                # start_pair path then reuses this local headless simulator.
+                print("Waiting for CoreSimulator first-boot migrations", flush=True)
+                subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"],
+                               stdout=subprocess.DEVNULL, check=True, timeout=900)
+                print("Simulator ready for Android and Appium", flush=True)
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:

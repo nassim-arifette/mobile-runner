@@ -65,7 +65,7 @@ IOS_TEST_SCREENSHOT=artifacts/pair/ios-simulator.png MOBILE_ANDROID_ACCEL=on \
   --pair-android artifacts/counter.apk
 ```
 
-The test uses the same MCP process for both devices. It staggers the cold boots, runs the test in parallel, requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac with an Android 10 AOSP guest for this pair. Linux and the Windows example use Android 15.
+The test uses the same MCP process for both devices. It staggers the cold boots, runs the test in parallel, requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac with an Android 10 AOSP guest for this pair. On a constrained Mac, set `IOS_TEST_PREBOOT=1` to complete the selected simulator's first-boot migrations before starting Android. Linux CI tests two Android 15 guests, then Android 17 alongside isim.
 
 Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
 
@@ -86,6 +86,47 @@ python3 -B tests/isim.py target/release/mobile-runner artifacts/isim/counter.app
 ```
 
 Omit `--pair --apk artifacts/counter.apk` to exercise just the isim app. The same UIKit source builds with Xcode for the separate Apple Simulator test.
+
+## Pick an Android release
+
+Studio's **Create phone** dialog and the `create_android_avd` tool distinguish the base Android 16 image (API 36), its API 36.1 update and Android 17 (API 37.0). SDK platform packages and bootable system images have separate release schedules. The local SDK must offer an image for your CPU and the selected variant.
+
+| Android | Tool arguments | Google APIs package on x86-64 |
+|---|---|---|
+| 17 | `"api":37` | `system-images;android-37.0;google_apis;x86_64` |
+| 16, API 36.1 | `"api":36,"api_minor":1` | `system-images;android-36.1;google_apis;x86_64` |
+| 16, API 36 | `"api":36` | `system-images;android-36;google_apis;x86_64` |
+| 15 | `"api":35` | `system-images;android-35;google_apis;x86_64` |
+
+Use a new AVD name to keep your current profile. For example, pass `{"name":"MobileRunner17","device":"pixel","api":37,"variant":"google_apis","download":true}` to `create_android_avd`. The download needs an existing SDK license acceptance. For interactive setup, set `MOBILE_AVD` and `MOBILE_ANDROID_IMAGE` to the new name and full package ID before running `mobile-runner setup android`. On Apple Silicon select `arm64-v8a` instead of `x86_64`.
+
+The [emulator requires at least 4 GiB](https://developer.android.com/studio/releases/emulator#37-1-11) per Android 17 phone. The runner raises the guest RAM setting to that minimum for API 37 even if a smaller value is set for older profiles. Keep Android 15 as a lower-memory option.
+
+Use SDK Command-line Tools 22.0 or later for decimal API levels. Version 12.0 can [produce an incorrect target](https://github.com/danny801208-beep/android-api37-emulator-ci-diagnostic). We reproduced the resulting SurfaceFlinger crashes on Windows with Android 17. On creation, Mobile Runner corrects the exact `target=android-0` placeholder using the selected SDK package and provisions 6 GiB of data space for modern templates. Existing profiles are left alone. If an old profile has this issue, create a new one with a different name.
+
+On Windows, the runner uses ADB input and screenshots by default for new API 37 sessions. This avoids stale console frames observed with WHPX. Set `MOBILE_ANDROID_CONSOLE=1` before launch to try emulator console input and screenshots instead. The rendering GPU and the input transport can be selected independently.
+
+## Speed up UI reads on disposable Android emulators
+
+By default the runner uses the stock `uiautomator dump` command. For repeated tests, build the small [instrumentation APK](android-ui/Reader.java) once. A JDK 17, Android platform 35 and Build Tools 35.0.1 are sufficient. Set the environment variable **before** launching Studio, the CLI or the MCP server.
+
+Windows PowerShell
+
+```powershell
+& .\android-ui\build.ps1
+$env:MOBILE_ANDROID_UI_APK = (Resolve-Path artifacts/mobile-runner-ui.apk).Path
+```
+
+Linux and macOS
+
+```bash
+bash android-ui/build.sh
+export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
+```
+
+Use `start_pair` (disposable by default) or `start_android` with `"read_only":true`. Look for `"ui_reader":"instrumentation"` in the Android device info. The runner installs this APK only in its own temporary AVDs with local ADB, on API 26 or newer. It ignores the setting on persistent and attached devices. Use a clean test AVD and only an APK you trust. The reader can see UI content across apps. Avoid running another UI automation service on the same guest.
+
+The APK stays in the disposable guest until shutdown. Each build uses a fresh test signing key. If startup fails, check the guest and the reader build. Unset the variable or set it to `0` to return to stock UI reads on the next launch. See [measurements and limitations](PERFORMANCE.md).
 
 ## Exercise three public Android applications
 

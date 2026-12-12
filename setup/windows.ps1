@@ -77,10 +77,23 @@ switch ($Runtime) {
             elseif ($env:ANDROID_USER_HOME) { Join-Path $env:ANDROID_USER_HOME 'avd' }
             elseif ($env:HOME) { Join-Path $env:HOME '.android\avd' }
             else { Join-Path $env:USERPROFILE '.android\avd' }
+        $meta=Join-Path $avdDir ($name+'.ini')
+        $target=$image.Split(';')[1]
+        if ($target -match '^android-[0-9]+\.[0-9]+$' -and (Test-Path -LiteralPath $meta)) {
+            # Command-line Tools 12.0 can misidentify decimal API levels.
+            $lines=[IO.File]::ReadAllLines($meta)
+            if ($lines -contains 'target=android-0') {
+                [IO.File]::WriteAllLines($meta,[string[]]($lines -replace '^target=android-0$',"target=$target"))
+            }
+        }
         $cfg=Join-Path $avdDir ($name+'.avd\config.ini')
         if (Test-Path -LiteralPath $cfg) {
+            $ram=if ($image -like 'system-images;android-37.*') {'4096M'} else {'1024M'}
+            $config=@([IO.File]::ReadAllLines($cfg) | Where-Object {$_ -notmatch '^(disk\.dataPartition\.size|hw\.ramSize)\s*='})
+            [IO.File]::WriteAllLines($cfg,[string[]]$config)
             Add-Content -LiteralPath $cfg -Value @(
-                'hw.ramSize = 1024M',
+                'disk.dataPartition.size = 6442450944',
+                "hw.ramSize = $ram",
                 'hw.cpu.ncore = 2',
                 'vm.heapSize = 256M',
                 'showDeviceFrame = no',

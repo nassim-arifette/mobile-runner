@@ -27,6 +27,7 @@ params!(NewAvd {
     name: String,
     device: String,
     api: u32,
+    api_minor: Option<u32>,
     variant: Option<String>,
     download: Option<bool>
 });
@@ -211,7 +212,7 @@ catalog! {
     devices(Empty)=>"Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
     list_x86sim(Empty)=>"List phones in the configured local x86Sim installation on Linux or Windows with WSL2. Does not boot a device.",
     device_catalog(Empty)=>"List available Android phone/tablet hardware profiles, installed/downloadable Android versions, and iPhone vphone presets.",
-    create_android_avd(NewAvd)=>"Create a new Android AVD with a chosen phone model, Android API level, and image variant (auto-downloading if requested).",
+    create_android_avd(NewAvd)=>"Create an Android AVD. Use api 37 for Android 17 (4 GiB minimum), api 36 for Android 16, or api 36 with api_minor 1 for API 36.1. Only downloads if requested.",
     delete_android_avd(AvdName)=>"Delete an Android AVD by name.",
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
@@ -367,7 +368,7 @@ impl Runner {
             "use printable ASCII without literal %s"
         );
         let quoted = format!("'{}'", a.text.replace('\'', "'\\''").replace(' ', "%s"));
-        d.text(&["shell", "input", "text", &quoted])?;
+        d.input_text(&quoted)?;
         Ok(done())
     }
     fn press_key(&mut self, a: Key) -> Result<Reply> {
@@ -702,6 +703,7 @@ impl Runner {
             &a.name,
             &a.device,
             a.api,
+            a.api_minor.unwrap_or(0),
             a.variant.as_deref().unwrap_or("default"),
             a.download.unwrap_or(false),
         )?;

@@ -40,10 +40,26 @@ android)
   "$tools/sdkmanager" --sdk_root="$sdk" "platform-tools" "emulator" "$image"
   if ! "$sdk/emulator/emulator" -list-avds | grep -Fx "$name" >/dev/null; then
     echo no | "$tools/avdmanager" create avd --name "$name" --package "$image" --device pixel
+    target="${image#system-images;}"
+    target="${target%%;*}"
+    meta="$ANDROID_AVD_HOME/$name.ini"
+    if [[ "$target" =~ ^android-[0-9]+\.[0-9]+$ && -f "$meta" ]] && grep -qx 'target=android-0' "$meta"; then
+      # Command-line Tools 12.0 can misidentify decimal API levels.
+      sed "s/^target=android-0$/target=$target/" "$meta" > "$meta.new"
+      mv "$meta.new" "$meta"
+    fi
     cfg="$ANDROID_AVD_HOME/$name.avd/config.ini"
     if [[ -f "$cfg" ]]; then
+      # Some Pixel profiles still default to only 800 MiB of app data.
+      awk -F= '$1 !~ /^(disk\.dataPartition\.size|hw\.ramSize)[[:space:]]*$/' "$cfg" > "$cfg.new"
+      mv "$cfg.new" "$cfg"
       {
-        echo "hw.ramSize = 1024M"
+        echo "disk.dataPartition.size = 6442450944"
+        if [[ "$image" == 'system-images;android-37.'* ]]; then
+          echo "hw.ramSize = 4096M"
+        else
+          echo "hw.ramSize = 1024M"
+        fi
         echo "hw.cpu.ncore = 2"
         echo "vm.heapSize = 256M"
         echo "showDeviceFrame = no"

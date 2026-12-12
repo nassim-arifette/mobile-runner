@@ -28,6 +28,19 @@ Build the counter APK and use `MOBILE_ANDROID_ACCEL=on`, `MOBILE_ANDROID_GPU=hos
 python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunner artifacts/counter.apk
 ```
 
+### Keeping Android UI automation active
+
+Inspired by [Appium's UIAutomator2 server](https://github.com/appium/appium-uiautomator2-server), the optional [reader](android-ui/Reader.java) keeps Android's [UiAutomation](https://developer.android.com/reference/android/app/UiAutomation) open between reads. Rust drives a single ADB socket per disposable guest. The reader has no input commands. It checks the peer UID, omits password text and requests the active window for every observation. An incomplete frame invalidates the connection. Stop the guest and restart if the reader disconnects.
+
+On the Windows Intel PC, the same Rust executable and Pixel API 35 template gave the following medians. Each configuration used a fresh disposable guest, one warm-up per mode and six timed samples per mode. All 28 increments were verified.
+
+| Observation method | Four MCP calls | One matrix |
+|---|---:|---:|
+| Stock UIAutomator dump | 10,531.3 ms | 5,272.0 ms |
+| Resident test instrumentation | 286.0 ms | 178.3 ms |
+
+Run the benchmark above twice, first with `MOBILE_ANDROID_UI_APK=0`, then with [the reader enabled](README.md#speed-up-ui-reads-on-disposable-android-emulators). Both runs used a small foreground counter. The timed interval excludes boot, installation of the helper and APK, and app launch. Long, animated or frequently changing hierarchies can take longer. The reader waits briefly for accessibility events to settle. Use explicit assertions for the outcome of an interaction.
+
 ### Android and isim together on Windows
 
 On the Windows PC above, the Android 15 AVD and isim 0.36.0 in Debian under WSL2 ran the [paired counter test](tests/isim.py). In one run, `start_pair` took 28.313 s including Android boot and the isim session initialization. Installation, launch, a single button press and the two state checks on both platforms together took 10.656 s. Both counters reached 1 and both PNGs passed integrity checks. The app process starts during `launch` for isim. Its independent UIKit implementation ran our Objective-C source compiled with LLVM 21. This result excludes Apple iOS, vphone and x86Sim.

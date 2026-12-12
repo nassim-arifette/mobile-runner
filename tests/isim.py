@@ -46,8 +46,14 @@ def exercise(call, args):
     if args.pair:
         scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
         start, run, *_ = json.loads(scenario.read_text(encoding="utf-8"))
+        if args.avd:
+            start["arguments"]["avd"] = args.avd
         pair = call(start["name"], **start["arguments"], ios=ios)
         assert pair["ok"], pair
+        android = next(r["session"] for r in pair["results"] if r["target"] == "android")
+        print("Android guest", android["info"], flush=True)
+        if args.expected_api is not None:
+            assert android["info"]["api"] == args.expected_api, android
         targets = {"android": "android", "ios": "isim"}
         sessions = call("sessions")
         assert {s["target"] for s in sessions} == set(targets), sessions
@@ -85,6 +91,8 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("--pair", action="store_true")
     parser.add_argument("--apk", type=Path)
+    parser.add_argument("--avd", help="Android AVD to start with --pair")
+    parser.add_argument("--expected-api", type=int, help="Assert Android API level with --pair")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if not args.app.is_dir() or args.app.suffix.lower() != ".app":

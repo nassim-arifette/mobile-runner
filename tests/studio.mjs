@@ -118,6 +118,82 @@ const prepared = {
 const submit = { preventDefault() {} };
 const pairResult = () => Response.json({ results: [{ ok: true }, { ok: true }] });
 
+async function openAndroidCatalog(images, variant = "default") {
+  const android = {
+    profiles: [{ id: "pixel_7_pro", name: "Pixel 7 Pro" }],
+    available_apis: images,
+  };
+  const ui = await studio(0, () => Response.json({ android }));
+  const $ = ui.document.getElementById;
+  $("cVariant").value = variant;
+  $("cAutoStart").checked = false;
+  await $("emptyAdd").onclick();
+  return { $, requests: ui.requests };
+}
+
+test("Android chooses the newest installed variant and preserves manual API and device names", async () => {
+  const { $, requests } = await openAndroidCatalog([
+    { api: 37, api_minor: 0, label: "Android 17 (API 37.0)", installed_variants: ["google_apis"] },
+    { api: 36, label: "Android 16 (API 36)", installed_variants: ["default"] },
+    { api: 36, api_minor: 1, label: "Android 16 (API 36.1)", installed_variants: ["default"] },
+    { api: 35, label: "Android 15 (API 35)", installed_variants: ["default", "google_apis"] },
+  ]);
+  assert.equal($("cApi").value, "36.1");
+  assert.equal($("cName").value, "pixel_7_pro_API36.1");
+  assert.equal($("cDownload").disabled, true);
+  assert.equal($("cApi").children[0].value, "37");
+  assert.match($("cApi").children[0].textContent, /Android 17 \(API 37\.0\)/);
+  $("cVariant").value = "google_apis";
+  $("cVariant").onchange();
+  assert.equal($("cApi").value, "37");
+  assert.match($("cAndroidHint").textContent, /4 GiB/);
+  assert.doesNotMatch($("cAndroidHint").textContent, /download/i);
+  $("cName").value = "Regression";
+  $("cApi").value = "36.1";
+  $("cApi").onchange();
+  $("cVariant").value = "default";
+  $("cVariant").onchange();
+  assert.equal($("cApi").value, "36.1");
+  $("cVariant").value = "google_apis";
+  $("cVariant").onchange();
+  assert.equal($("cApi").value, "36.1");
+  assert.equal($("cName").value, "Regression");
+  $("cVariant").value = "default";
+  $("cVariant").onchange();
+  await $("createAndroidForm").onsubmit(submit);
+  assert.deepEqual(requests.at(-1).arguments, {
+    name: "Regression", device: "pixel_7_pro", api: 36, api_minor: 1, variant: "default", download: false,
+  });
+});
+
+test("Android falls back to the newest installed API and requires opt-in per missing image", async () => {
+  const images = [
+    { api: 37, api_minor: 0, label: "Android 17 (API 37.0)", installed_variants: [] },
+    { api: 36, label: "Android 16 (API 36)", installed_variants: ["default"] },
+    { api: 35, label: "Android 15 (API 35)", installed_variants: ["google_apis"] },
+  ];
+  const fallback = await openAndroidCatalog(images, "google_apis_playstore");
+  assert.equal(fallback.$("cApi").value, "36");
+  const { $, requests } = await openAndroidCatalog(
+    images.map((image) => ({ ...image, installed_variants: [] })), "google_apis");
+  assert.equal($("cApi").value, "37");
+  assert.equal($("cDownload").checked, false);
+  assert.equal($("cDownload").required, true);
+  assert.match($("cAndroidHint").textContent, /license.*4 GiB.*2\.14 GB/);
+  $("cDownload").checked = true;
+  $("cApi").value = "35";
+  $("cApi").onchange();
+  assert.equal($("cDownload").checked, false);
+  assert.doesNotMatch($("cAndroidHint").textContent, /4 GiB|2\.14 GB/);
+  $("cApi").value = "37";
+  $("cApi").onchange();
+  $("cDownload").checked = true;
+  await $("createAndroidForm").onsubmit(submit);
+  assert.deepEqual(requests.at(-1).arguments, {
+    name: "pixel_7_pro_API37", device: "pixel_7_pro", api: 37, variant: "google_apis", download: true,
+  });
+});
+
 test("Appium sends preinstalled WDA settings only with a UDID and both strings", async () => {
   const ui = await studio(0, () => Response.json({}), prepared);
   const $ = ui.document.getElementById;

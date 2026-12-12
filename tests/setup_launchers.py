@@ -127,6 +127,7 @@ echo %answer%>>"%MOBILE_RUNNER_HOME%\answers"
 """)
             (tools / "avdmanager.bat").write_text(r"""@echo off
 mkdir "%ANDROID_AVD_HOME%\%~4.avd"
+>"%ANDROID_AVD_HOME%\%~4.ini" echo target=android-0
 echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
 """)
             command = PS_FILE + [wrapper, SETUP / "windows.ps1"]
@@ -137,6 +138,7 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
                 tools / "sdkmanager": 'read -r answer\necho "$answer" >> "$MOBILE_RUNNER_HOME/answers"',
                 tools / "avdmanager": """
                     mkdir -p "$ANDROID_AVD_HOME/$4.avd"
+                    echo target=android-0 > "$ANDROID_AVD_HOME/$4.ini"
                     echo hw.device.name=pixel > "$ANDROID_AVD_HOME/$4.avd/config.ini"
                 """,
             }
@@ -151,6 +153,14 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
         self.assertEqual((self.root / "answers").read_text().splitlines(), ["user-choice"])
         config = avds / "TestPixel.avd/config.ini"
         self.assertIn("showDeviceFrame = no", config.read_text())
+        self.assertIn("hw.ramSize = 1024M", config.read_text())
+        env.update(MOBILE_AVD="TestPixel17", MOBILE_ANDROID_IMAGE="system-images;android-37.0;google_apis;x86_64")
+        subprocess.run(command + ["android"], input="user-choice\n", text=True, env=env,
+                       check=True, timeout=15)
+        modern = (avds / "TestPixel17.avd/config.ini").read_text()
+        self.assertIn("hw.ramSize = 4096M", modern)
+        self.assertIn("disk.dataPartition.size = 6442450944", modern)
+        self.assertEqual((avds / "TestPixel17.ini").read_text().strip(), "target=android-37.0")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_reports_incompatible_qemu(self):

@@ -59,6 +59,25 @@ class Fixture(BaseHTTPRequestHandler):
         if self.command == "DELETE":
             return self.reply(None)
         if route.endswith("/execute/sync"):
+            if "/registration/" in route and self.body["script"] == "mobile: launchApp":
+                bundle = self.body["args"][0]["bundleId"]
+                if bundle == "app.ready":
+                    if getattr(self.server, "registered", False):
+                        return self.reply(None)
+                    self.server.registered = True
+                if bundle == "app.wrong":
+                    bundle = "app.other"
+                message = (
+                    'Error Domain=FBSOpenApplicationServiceErrorDomain Code=1 '
+                    'UserInfo={BSErrorCodeDescription=RequestDenied, NSUnderlyingError=0x123 '
+                    '{Error Domain=FBSOpenApplicationErrorDomain Code=4 '
+                    f'"Application "{bundle}" is unknown to FrontBoard." '
+                    'UserInfo={BSErrorCodeDescription=NotFound}}}'
+                )
+                if bundle == "app.ambiguous":
+                    message = "App launch timed out"
+                return self.reply({"error": "invalid argument", "message": message},
+                                  500 if bundle == "app.server" else 400)
             return self.reply({"scale": 2} if self.body["script"] == "mobile: deviceScreenInfo" else None)
         if route.endswith("/elements"):
             if "/legacy/" in route:
@@ -104,6 +123,7 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
         # process or shell is needed, even on Windows.
         root = Path(folder)
         (root / "server").write_bytes(Path(__file__).read_bytes())
+        (root / "counter.app").mkdir()
         env = dict(os.environ, MOBILE_RUNNER_HOME=folder, MOBILE_APPIUM_BIN=sys.executable,
                    MOBILE_IOS_HEADLESS=str(int(headless)),
                    MOBILE_APPIUM_URL="http://127.0.0.1:1", MOBILE_MCP_WORKERS="2" if parallel else "1",
@@ -125,6 +145,23 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
 
 
 class AppiumTests(unittest.TestCase):
+    def test_only_retry_explicit_frontboard_refusal_after_simulator_install(self):
+        install = ("install", {"path": "counter.app"})
+        launch = lambda name: ("launch", {"id": "app." + name})
+        replies, events = run_calls(
+            ("start_ios", {"device": "registration"}), launch("before"),
+            install, launch("ready"), launch("later"),
+            install, launch("ambiguous"), install, launch("wrong"),
+            install, launch("server"), install, launch("missing"), ("stop", {}))
+        self.assertEqual([i for i, r in enumerate(replies) if r.get("isError")],
+                         [1, 4, 6, 8, 10, 12], replies)
+        calls = [e["body"] for e in events if e["route"].endswith("/execute/sync")]
+        self.assertEqual(sum(c["script"] == "mobile: installApp" for c in calls), 5)
+        self.assertEqual([c["args"][0]["bundleId"] for c in calls if c["script"] == "mobile: launchApp"],
+                         ["app.before", "app.ready", "app.ready", "app.later", "app.ambiguous",
+                          "app.wrong", "app.server"] + ["app.missing"] * 4)
+        self.assertIn("is unknown to FrontBoard", replies[12]["content"][0]["text"])
+
     def test_two_simulators_share_one_local_server(self):
         replies, events = run_calls(
             ("start_ios", {"target": "one", "device": "sim1"}),

@@ -26,6 +26,8 @@ pub struct DeviceInfo {
     pub screen: Option<String>,
     pub abi: Option<String>,
     pub avd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_reader: Option<&'static str>,
 }
 
 impl DeviceInfo {
@@ -57,8 +59,35 @@ fn api_to_android(api: u32) -> Option<&'static str> {
         34 => "14",
         35 => "15",
         36 => "16",
+        37 => "17",
         _ => return None,
     })
+}
+
+// sdkmanager names the base API 36 image android-36, while API 37
+// uses android-37.0. Preserve the minor release when selecting an image.
+fn image_version(api: u32, minor: u32) -> Result<String> {
+    match (api, minor) {
+        (29..=36, 0) => Ok(api.to_string()),
+        (36, 1) | (37, 0) => Ok(format!("{api}.{minor}")),
+        _ => bail!("supported Android APIs: 29 through 36, 36.1 and 37.0"),
+    }
+}
+
+fn image_api(dir: &str) -> Option<(u32, u32)> {
+    let version = dir.strip_prefix("android-")?.split('-').next()?;
+    let (api, minor) = version.split_once('.').unwrap_or((version, "0"));
+    Some((api.parse().ok()?, minor.parse().ok()?))
+}
+
+fn guest_memory(api: Option<u32>, requested: Option<&str>) -> Result<String> {
+    let mb: u32 = requested
+        .unwrap_or("1024")
+        .parse()
+        .context("invalid MOBILE_ANDROID_RAM_MB")?;
+    ensure!(mb > 0, "MOBILE_ANDROID_RAM_MB must be positive");
+    // Android Emulator 37.1.11+ enforces a 4 GiB floor for API 37 phones.
+    Ok(if api >= Some(37) { mb.max(4096) } else { mb }.to_string())
 }
 
 fn pretty_device_name(manufacturer: &str, name: &str) -> String {
@@ -124,12 +153,7 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
             "hw.lcd.height" => h = Some(v.to_string()),
             "abi.type" if !v.is_empty() => info.abi = Some(v.to_string()),
             "image.sysdir.1" => {
-                if let Some(api) = v
-                    .split(['/', '\\'])
-                    .find_map(|seg| seg.strip_prefix("android-"))
-                    .and_then(|n| n.split('-').next())
-                    .and_then(|n| n.parse::<u32>().ok())
-                {
+                if let Some((api, _)) = v.split(['/', '\\']).find_map(image_api) {
                     info.api = Some(api);
                     info.android_version = api_to_android(api).map(str::to_string);
                 }
@@ -307,11 +331,7 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
         };
         for api_dir in apis.flatten() {
             let api_name = api_dir.file_name().to_string_lossy().to_string();
-            let Some(api) = api_name
-                .strip_prefix("android-")
-                .and_then(|s| s.split('-').next())
-                .and_then(|s| s.parse::<u32>().ok())
-            else {
+            let Some((api, minor)) = image_api(&api_name) else {
                 continue;
             };
             let Ok(variants) = std::fs::read_dir(api_dir.path()) else {
@@ -324,7 +344,7 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
                 };
                 for abi_dir in abis.flatten() {
                     let abi = abi_dir.file_name().to_string_lossy().to_string();
-                    if !abi_dir.path().is_dir() {
+                    if !abi_dir.path().join("system.img").is_file() {
                         continue;
                     }
                     let pkg = format!("system-images;{api_name};{variant};{abi}");
@@ -332,6 +352,7 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
                         out.push(serde_json::json!({
                             "package": pkg,
                             "api": api,
+                            "api_minor": minor,
                             "android_version": api_to_android(api).unwrap_or(""),
                             "variant": variant,
                             "abi": abi
@@ -345,28 +366,49 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
     out
 }
 
+fn available_apis(installed: &[serde_json::Value], abi: &str) -> Vec<serde_json::Value> {
+    [
+        (37, 0),
+        (36, 1),
+        (36, 0),
+        (35, 0),
+        (34, 0),
+        (33, 0),
+        (32, 0),
+        (31, 0),
+        (30, 0),
+        (29, 0),
+    ]
+    .into_iter()
+    .map(|(api, minor)| {
+        let ver = api_to_android(api).unwrap_or("");
+        let version = image_version(api, minor).expect("supported catalog version");
+        let prefix = format!("system-images;android-{version};");
+        let installed_variants: Vec<String> = installed
+            .iter()
+            .filter(|img| {
+                img["package"]
+                    .as_str()
+                    .is_some_and(|p| p.starts_with(&prefix))
+                    && img["abi"].as_str() == Some(abi)
+            })
+            .filter_map(|img| img["variant"].as_str().map(str::to_string))
+            .collect();
+        serde_json::json!({
+            "api": api,
+            "api_minor": minor,
+            "android_version": ver,
+            "label": format!("Android {ver} (API {version})"),
+            "installed_variants": installed_variants
+        })
+    })
+    .collect()
+}
+
 pub fn catalog() -> serde_json::Value {
     let abi = host_abi();
     let installed = installed_system_images();
-    let available_apis: Vec<serde_json::Value> = [35u32, 34, 33, 32, 31, 30, 29]
-        .into_iter()
-        .map(|api| {
-            let ver = api_to_android(api).unwrap_or("");
-            let installed_variants: Vec<String> = installed
-                .iter()
-                .filter(|img| {
-                    img["api"].as_u64() == Some(api as u64) && img["abi"].as_str() == Some(abi)
-                })
-                .filter_map(|img| img["variant"].as_str().map(str::to_string))
-                .collect();
-            serde_json::json!({
-                "api": api,
-                "android_version": ver,
-                "label": format!("Android {ver} (API {api})"),
-                "installed_variants": installed_variants
-            })
-        })
-        .collect();
+    let available_apis = available_apis(&installed, abi);
     serde_json::json!({
         "abi": abi,
         "has_avdmanager": cmdline_tool("avdmanager").is_file() || which_exists("avdmanager"),
@@ -400,6 +442,7 @@ pub fn create_avd(
     name: &str,
     device: &str,
     api: u32,
+    minor: u32,
     variant: &str,
     download: bool,
 ) -> Result<DeviceInfo> {
@@ -411,16 +454,13 @@ pub fn create_avd(
         !device.is_empty() && !device.starts_with('-'),
         "invalid device profile"
     );
-    ensure!(
-        (29..=36).contains(&api),
-        "supported Android API levels: 29..=36"
-    );
+    let version = image_version(api, minor)?;
     ensure!(
         matches!(variant, "default" | "google_apis" | "google_apis_playstore"),
         "variant must be default, google_apis, or google_apis_playstore"
     );
     let abi = host_abi();
-    let pkg = format!("system-images;android-{api};{variant};{abi}");
+    let pkg = format!("system-images;android-{version};{variant};{abi}");
     let is_installed = installed_system_images()
         .iter()
         .any(|img| img["package"].as_str() == Some(pkg.as_str()));
@@ -446,12 +486,58 @@ pub fn create_avd(
         );
     }
     let mut avd = sdk_command("avdmanager");
-    avd.args([
-        "create", "avd", "--force", "-n", name, "-k", &pkg, "-d", device,
-    ]);
+    avd.args(["create", "avd", "-n", name, "-k", &pkg, "-d", device]);
     output_with_input(&mut avd, Duration::from_secs(60), b"no\n")
         .with_context(|| format!("failed to create AVD {name}"))?;
+    if api >= 35 {
+        // Only edit a newly created template, before the first boot. The
+        // SDK's 800 MiB Pixel default can fill up during Android 17 setup.
+        let home = avd_home_dir().context("missing AVD home")?;
+        if version.contains('.') {
+            fix_new_target(&home.join(format!("{name}.ini")), &version)?;
+        }
+        let cfg = home.join(format!("{name}.avd")).join("config.ini");
+        let original = std::fs::read_to_string(&cfg).context("read new AVD config")?;
+        std::fs::write(&cfg, new_profile(&original, api)).context("size new AVD")?;
+    }
     Ok(avd_info(name))
+}
+
+// Older SDK tools can write android-0 for decimal API levels. On API 37
+// this can put SurfaceFlinger in a restart loop, even with working graphics.
+// Only correct the exact placeholder on a template we have just created.
+fn fix_new_target(path: &Path, version: &str) -> Result<()> {
+    let text = std::fs::read_to_string(path).context("read new AVD target")?;
+    let expected = format!("target=android-{version}");
+    let mut lines: Vec<_> = text.lines().collect();
+    if lines.contains(&expected.as_str()) {
+        return Ok(());
+    }
+    let target = lines
+        .iter_mut()
+        .find(|line| **line == "target=android-0")
+        .context("unexpected AVD target. Use Android SDK Command-line Tools 22.0 or later")?;
+    *target = &expected;
+    std::fs::write(path, lines.join("\n") + "\n").context("write new AVD target")
+}
+
+fn new_profile(text: &str, api: u32) -> String {
+    let mut result = String::new();
+    for line in text.lines() {
+        if let Some((key, _)) = line.split_once('=') {
+            if key.trim() == "disk.dataPartition.size" || (api >= 37 && key.trim() == "hw.ramSize")
+            {
+                continue;
+            }
+        }
+        result.push_str(line);
+        result.push('\n');
+    }
+    result.push_str("disk.dataPartition.size=6442450944\n");
+    if api >= 37 {
+        result.push_str("hw.ramSize=4096M\n");
+    }
+    result
 }
 
 pub fn delete_avd(name: &str) -> Result<()> {
@@ -763,10 +849,67 @@ impl AdbSocket {
     }
 }
 
+// A read-only instrumentation channel on an owned disposable AVD. Reuse
+// the same UiAutomation object while asking for a fresh root on every read.
+struct UiReader {
+    data: Option<AdbSocket>,
+    // Keep 'am instrument -w' alive until after closing its UI socket.
+    _instrument: AdbSocket,
+}
+
+impl UiReader {
+    fn connect(port: u16, serial: &str) -> Result<Self> {
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let name = format!("mr-ui-{:032x}", u128::from_be_bytes(random));
+        let mut instrument = AdbSocket::transport(port, serial, Duration::from_secs(20))?;
+        instrument.request(&format!(
+            "shell,v2,raw:am instrument -w -e socket {name} org.mobilerunner.ui/.Reader"
+        ))?;
+        loop {
+            let mut data = AdbSocket::transport(port, serial, instrument.remaining()?)?;
+            if data.request(&format!("localabstract:{name}")).is_ok() {
+                let mut hello = [0; 4];
+                data.receive(&mut hello)?;
+                ensure!(&hello == b"MUI1", "unexpected UI reader protocol");
+                return Ok(Self {
+                    data: Some(data),
+                    _instrument: instrument,
+                });
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn read(&mut self, timeout: Duration) -> Result<Option<String>> {
+        // Discard the connection on a truncated frame or a timeout. The
+        // next read must never consume the answer to an earlier request.
+        let mut data = self
+            .data
+            .take()
+            .context("Android UI reader disconnected. Restart the disposable AVD")?;
+        data.deadline = Instant::now() + timeout;
+        data.socket.set_write_timeout(Some(data.remaining()?))?;
+        data.socket.write_all(&[1])?;
+        let mut header = [0; 4];
+        data.receive(&mut header)?;
+        let size = u32::from_be_bytes(header) as usize;
+        ensure!(size <= crate::proc::LIMIT, "UI hierarchy too large");
+        let mut bytes = vec![0; size];
+        data.receive(&mut bytes)?;
+        self.data = Some(data);
+        if size == 0 {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8(bytes)?))
+    }
+}
+
 pub struct Android {
     pub serial: String,
     pub info: DeviceInfo,
     pub paused: bool,
+    ui_reader: Option<UiReader>,
     owned: Option<OwnedChild>,
     // Drop the child before removing its private SDK overlays.
     _sdk_tmp: Option<tempfile::TempDir>,
@@ -775,13 +918,14 @@ pub struct Android {
     console: Option<Console>,
     console_touch: bool,
     console_capture: bool,
-    last_tap: Option<Instant>,
+    last_input: Option<Instant>,
 }
 impl Android {
     pub fn attach(serial: String) -> Result<Self> {
         ensure!(!serial.is_empty(), "select an adb serial from devices");
         let mut device = Self {
             serial,
+            ui_reader: None,
             info: DeviceInfo::default(),
             paused: false,
             owned: None,
@@ -791,7 +935,7 @@ impl Android {
             console: None,
             console_touch: false,
             console_capture: false,
-            last_tap: None,
+            last_input: None,
         };
         let state = match local_adb_port()
             .and_then(|port| AdbSocket::get_state(port, &device.serial).ok())
@@ -815,10 +959,15 @@ impl Android {
             .serial
             .strip_prefix("emulator-")
             .and_then(|port| port.parse::<u16>().ok());
+        // On WHPX, API 37 can return the splash frame from the console
+        // after the app has handled input. Prefer Android's own input and
+        // capture on those guests unless explicitly overridden.
+        let prefer_adb = cfg!(windows) && self.owned.is_some() && info.api >= Some(37);
+        let use_console = std::env::var("MOBILE_ANDROID_CONSOLE").map_or(!prefer_adb, |v| v != "0");
         if let Some(port) = port.filter(|_| {
             std::env::var_os("ADB_SERVER_SOCKET").is_none()
                 && std::env::var_os("ANDROID_ADB_SERVER_ADDRESS").is_none()
-                && std::env::var("MOBILE_ANDROID_CONSOLE").as_deref() != Ok("0")
+                && use_console
         }) {
             if self.owned.is_some() {
                 self.console = Console::connect(port).ok();
@@ -881,6 +1030,18 @@ impl Android {
         self.info = info;
     }
     pub fn start(avd: &str, window: bool, read_only: bool) -> Result<Self> {
+        let reader = if read_only {
+            std::env::var_os("MOBILE_ANDROID_UI_APK")
+                .filter(|s| !s.is_empty() && s != "0")
+                .map(|s| {
+                    Path::new(&s)
+                        .canonicalize()
+                        .context("MOBILE_ANDROID_UI_APK")
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let gpu = std::env::var("MOBILE_ANDROID_GPU").unwrap_or_else(|_| "auto".into());
         ensure!(
             matches!(
@@ -896,7 +1057,14 @@ impl Android {
         listener.set_nonblocking(true)?;
         let report = format!("tcp:{}", listener.local_addr()?.port());
         let mut cmd = emulator();
-        let ram_mb = std::env::var("MOBILE_ANDROID_RAM_MB").unwrap_or_else(|_| "1024".to_string());
+        let profile = avd_info(avd);
+        let ram_mb = guest_memory(
+            profile.api,
+            std::env::var("MOBILE_ANDROID_RAM_MB").ok().as_deref(),
+        )?;
+        if profile.api >= Some(37) {
+            cmd.args(["-memory", &ram_mb]);
+        }
         let cores = std::env::var("MOBILE_ANDROID_CORES").unwrap_or_else(|_| "2".to_string());
         cmd.args([
             "-avd",
@@ -938,8 +1106,7 @@ impl Android {
             None
         };
         let scale = std::env::var("MOBILE_ANDROID_LCD_SCALE").ok();
-        let native = scale.as_ref().and_then(|_| avd_info(avd).screen);
-        configure_display(&mut cmd, scale.as_deref(), native.as_deref())?;
+        configure_display(&mut cmd, scale.as_deref(), profile.screen.as_deref())?;
         let timeout = configure_acceleration(
             &mut cmd,
             std::env::var("MOBILE_ANDROID_ACCEL").ok().as_deref(),
@@ -974,6 +1141,7 @@ impl Android {
         drop(listener);
         let mut device = Self {
             serial: format!("emulator-{port}"),
+            ui_reader: None,
             info: DeviceInfo::default(),
             paused: false,
             owned: Some(child),
@@ -983,7 +1151,7 @@ impl Android {
             console: None,
             console_touch: false,
             console_capture: false,
-            last_tap: None,
+            last_input: None,
         };
         loop {
             device.check()?;
@@ -1002,6 +1170,20 @@ impl Android {
             .is_ok_and(|v| v.trim_ascii() == b"1")
             {
                 device.probe_info(Some(avd));
+                if let Some(path) = reader {
+                    let port = device
+                        .adb_direct
+                        .context("MOBILE_ANDROID_UI_APK needs local ADB shell v2")?;
+                    ensure!(
+                        device.info.api.is_some_and(|api| api >= 26),
+                        "UI reader requires Android API 26+"
+                    );
+                    device.install(&path).context("install Android UI reader")?;
+                    device.ui_reader = Some(UiReader::connect(port, &device.serial).context(
+                        "start Android UI reader. Unset MOBILE_ANDROID_UI_APK for uiautomator dump",
+                    )?);
+                    device.info.ui_reader = Some("instrumentation");
+                }
                 return Ok(device);
             }
             thread::sleep(
@@ -1140,11 +1322,11 @@ impl Android {
         ensure!(text.contains("Events injected: 1"), "launch failed: {text}");
         Ok(())
     }
-    pub fn source(&self) -> Result<String> {
+    pub fn source(&mut self) -> Result<String> {
         self.source_until(None)
     }
 
-    pub fn source_until(&self, until: Option<Instant>) -> Result<String> {
+    fn dump_ui(&self, timeout: Duration) -> Result<Option<String>> {
         // Unique device-side path avoids collisions with other test clients.
         static DUMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let counter = DUMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1156,6 +1338,23 @@ impl Android {
         // this script. The caller parses the XML once for validation or lookup.
         let script =
             format!("trap 'rm -f {path}' EXIT; uiautomator dump {path} >/dev/null && cat {path}");
+        match self.execute(&["shell", &script], timeout) {
+            Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
+            Err(error)
+                if error
+                    .to_string()
+                    .contains("null root node returned by UiTestAutomationBridge") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn source_until(&mut self, until: Option<Instant>) -> Result<String> {
+        if self.ui_reader.is_some() {
+            self.settle_input();
+        }
         // Starting UIAutomator on a cold guest under software translation can
         // already exhaust the normal 15-second ADB deadline.
         let seconds = if std::env::var("MOBILE_ANDROID_ACCEL").as_deref() == Ok("off") {
@@ -1172,27 +1371,43 @@ impl Android {
         let mut pause = Duration::from_millis(100);
         let mut retried = false;
         loop {
-            let error = match self.execute(&["shell", &script], timeout) {
-                Ok(bytes) => return Ok(String::from_utf8(bytes)?),
-                Err(error) => error,
+            let xml = if let Some(reader) = self.ui_reader.as_mut() {
+                reader.read(timeout)?
+            } else {
+                self.dump_ui(timeout)?
             };
+            if let Some(xml) = xml {
+                return Ok(xml);
+            }
             if (retried && until.is_none())
-                || !error
-                    .to_string()
-                    .contains("null root node returned by UiTestAutomationBridge")
                 || deadline.saturating_duration_since(Instant::now()) <= pause
             {
-                return Err(error);
+                bail!("Android UI unavailable: null root node");
             }
             thread::sleep(pause);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(error);
+                bail!("Android UI unavailable: null root node");
             }
             timeout = remaining.min(budget);
             pause = (pause * 2).min(Duration::from_millis(500));
             retried = true;
         }
+    }
+    // Input returns before the guest has drawn the result. Wait only
+    // for the remaining frames before reading the UI or typing.
+    fn settle_input(&mut self) {
+        if let Some(tap) = self.last_input.take() {
+            if let Some(delay) = Duration::from_millis(55).checked_sub(tap.elapsed()) {
+                thread::sleep(delay);
+            }
+        }
+    }
+    pub fn input_text(&mut self, quoted: &str) -> Result<()> {
+        self.settle_input();
+        self.text(&["shell", "input", "text", quoted])?;
+        self.last_input = Some(Instant::now());
+        Ok(())
     }
     fn touch(&mut self, x: i32, y: i32, down: bool) -> Result<()> {
         let state = if down { "1" } else { "0" };
@@ -1208,10 +1423,11 @@ impl Android {
             #[cfg(windows)]
             thread::sleep(Duration::from_millis(17));
             self.touch(x, y, false)?;
-            self.last_tap = Some(Instant::now());
+            self.last_input = Some(Instant::now());
             return Ok(());
         }
         self.text(&["shell", "input", "tap", &x.to_string(), &y.to_string()])?;
+        self.last_input = Some(Instant::now());
         Ok(())
     }
     pub fn swipe(&mut self, x: i32, y: i32, x2: i32, y2: i32, ms: u32) -> Result<()> {
@@ -1224,7 +1440,9 @@ impl Android {
                 Ok(())
             });
             // Release even if an intermediate event failed. Never replay a partial swipe.
-            return moves.and(self.touch(last.0, last.1, false));
+            moves.and(self.touch(last.0, last.1, false))?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
         }
         self.text(&[
             "shell",
@@ -1236,6 +1454,7 @@ impl Android {
             &y2.to_string(),
             &ms.to_string(),
         ])?;
+        self.last_input = Some(Instant::now());
         Ok(())
     }
     fn emulator_png(&mut self) -> Result<Vec<u8>> {
@@ -1255,14 +1474,8 @@ impl Android {
         Ok(image)
     }
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
+        self.settle_input();
         if self.console_capture {
-            // Console input returns before the guest has drawn the result. Give
-            // Android a few vsyncs before paying for a full-resolution PNG.
-            if let Some(tap) = self.last_tap.take() {
-                if let Some(delay) = Duration::from_millis(55).checked_sub(tap.elapsed()) {
-                    thread::sleep(delay);
-                }
-            }
             if let Ok(image) = self.emulator_png() {
                 return Ok(image);
             }
@@ -1270,7 +1483,7 @@ impl Android {
         }
         self.execute(&["exec-out", "screencap", "-p"], Duration::from_secs(15))
     }
-    pub fn key(&self, key: &str) -> Result<()> {
+    pub fn key(&mut self, key: &str) -> Result<()> {
         let code = match key {
             "home" => "KEYCODE_HOME",
             "back" => "KEYCODE_BACK",
@@ -1283,6 +1496,7 @@ impl Android {
             _ => bail!("unsupported key: {key}"),
         };
         self.text(&["shell", "input", "keyevent", code])?;
+        self.last_input = Some(Instant::now());
         Ok(())
     }
     pub fn pause(&mut self) -> Result<()> {
@@ -1304,6 +1518,7 @@ impl Android {
         Ok(())
     }
     pub fn stop(&mut self) -> Result<()> {
+        self.ui_reader = None;
         if let Some(c) = &mut self.owned {
             if c.0.try_wait()?.is_some() {
                 return Ok(());
@@ -1355,6 +1570,56 @@ pub fn center(xml: &str, label: &str) -> Result<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_android_17_target_repairs_only_the_sdk_placeholder() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Created.ini");
+        std::fs::write(&path, "path=android-0.avd\r\ntarget=android-0\r\n")?;
+        fix_new_target(&path, "37.0")?;
+        fix_new_target(&path, "37.0")?;
+        assert_eq!(
+            std::fs::read_to_string(&path)?,
+            "path=android-0.avd\ntarget=android-37.0\n"
+        );
+        assert!(fix_new_target(&path, "36.1").is_err());
+        assert!(std::fs::read_to_string(path)?.contains("target=android-37.0"));
+        Ok(())
+    }
+
+    #[test]
+    fn android_17_and_minor_sdk_versions_are_distinct() -> Result<()> {
+        assert_eq!(image_api("android-37.0"), Some((37, 0)));
+        assert_eq!(image_api("android-36.1"), Some((36, 1)));
+        assert_eq!(image_api("android-36-ext19"), Some((36, 0)));
+        assert_eq!(image_api("android-35"), Some((35, 0)));
+        assert_eq!(image_api("android-37.bad"), None);
+        assert_eq!(image_version(37, 0)?, "37.0");
+        assert_eq!(image_version(36, 0)?, "36");
+        assert!(image_version(37, 2).is_err());
+        let images = [
+            serde_json::json!({"package":"system-images;android-37.0;google_apis;x86_64","abi":"x86_64","variant":"google_apis"}),
+            serde_json::json!({"package":"system-images;android-36.1;default;x86_64","abi":"x86_64","variant":"default"}),
+            serde_json::json!({"package":"system-images;android-36;default;arm64-v8a","abi":"arm64-v8a","variant":"default"}),
+        ];
+        let catalog = available_apis(&images, "x86_64");
+        assert_eq!(catalog[0]["label"], "Android 17 (API 37.0)");
+        assert_eq!(catalog[0]["installed_variants"][0], "google_apis");
+        assert_eq!(catalog[1]["label"], "Android 16 (API 36.1)");
+        assert_eq!(catalog[1]["installed_variants"][0], "default");
+        assert_eq!(catalog[2]["installed_variants"], serde_json::json!([]));
+        assert_eq!(guest_memory(Some(37), None)?, "4096");
+        assert_eq!(guest_memory(Some(37), Some("2048"))?, "4096");
+        assert_eq!(guest_memory(Some(37), Some("6144"))?, "6144");
+        assert_eq!(guest_memory(Some(35), Some("2048"))?, "2048");
+        let old = "hw.ramSize = 1536M\ndisk.dataPartition.size=800M\nhw.device.name=pixel\n";
+        assert_eq!(
+            new_profile(old, 37),
+            "hw.device.name=pixel\ndisk.dataPartition.size=6442450944\nhw.ramSize=4096M\n"
+        );
+        assert!(new_profile(old, 35).contains("hw.ramSize = 1536M"));
+        Ok(())
+    }
 
     #[test]
     fn software_translation_requires_explicit_opt_in() -> Result<()> {
@@ -1425,6 +1690,55 @@ mod tests {
         Ok((client, listener.accept()?.0))
     }
 
+    fn reader_pair() -> Result<(UiReader, TcpStream)> {
+        let (socket, server) = sockets()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        server.set_read_timeout(Some(Duration::from_secs(2)))?;
+        Ok((
+            UiReader {
+                _instrument: AdbSocket {
+                    socket: socket.try_clone()?,
+                    deadline,
+                },
+                data: Some(AdbSocket { socket, deadline }),
+            },
+            server,
+        ))
+    }
+
+    #[test]
+    fn ui_reader_fetches_new_frames_across_window_changes() -> Result<()> {
+        let (mut reader, mut server) = reader_pair()?;
+        let timeout = Duration::from_secs(2);
+        for expected in [Some("<node/>"), None, Some("<node text=\"Écran 📱\"/>")] {
+            let xml = expected.unwrap_or_default().as_bytes();
+            server.write_all(&(xml.len() as u32).to_be_bytes())?;
+            server.write_all(xml)?;
+            assert_eq!(reader.read(timeout)?.as_deref(), expected);
+            let mut request = [0];
+            server.read_exact(&mut request)?;
+            assert_eq!(request, [1]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ui_reader_rejects_bad_frames_without_reusing_the_stream() -> Result<()> {
+        for bad in [b"\0\0".as_slice(), b"\0\0\0\x06abc", b"\xff\xff\xff\xff"] {
+            let (mut reader, mut server) = reader_pair()?;
+            server.write_all(bad)?;
+            server.shutdown(std::net::Shutdown::Write)?;
+            let timeout = Duration::from_secs(2);
+            assert!(reader.read(timeout).is_err());
+            assert!(reader
+                .read(timeout)
+                .unwrap_err()
+                .to_string()
+                .contains("disconnected"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn unexpected_greetings_do_not_request_authentication() -> Result<()> {
         for greeting in [
@@ -1461,6 +1775,7 @@ mod tests {
         let console = Console::handshake(client, || panic!("unexpected token read"))?;
         let mut device = Android {
             serial: "mock".into(),
+            ui_reader: None,
             info: DeviceInfo::default(),
             paused: false,
             owned: None,
@@ -1470,7 +1785,7 @@ mod tests {
             console: Some(console),
             console_touch: true,
             console_capture: true,
-            last_tap: None,
+            last_input: None,
         };
         let error = device.tap(10, 20).unwrap_err();
         assert_eq!(error.to_string(), "incomplete console response");

@@ -35,6 +35,7 @@ struct LocalSession {
     server: Arc<LocalServer>,
     _locks: [File; 3],
     _prebuilt: Option<File>,
+    installed_at: Option<Instant>,
 }
 
 impl LocalServer {
@@ -210,6 +211,19 @@ fn value(status: u16, bytes: &[u8]) -> Result<Value> {
     checked(status, payload(bytes)?)
 }
 
+fn frontboard_not_found(status: u16, v: &Value, id: &str) -> bool {
+    status == 400
+        && v["error"] == "invalid argument"
+        && v["message"].as_str().is_some_and(|message| {
+            message.contains("FBSOpenApplicationServiceErrorDomain Code=1 ")
+                && message.contains("BSErrorCodeDescription=RequestDenied")
+                && message.contains("BSErrorCodeDescription=NotFound")
+                && message.contains(&format!(
+                    "FBSOpenApplicationErrorDomain Code=4 \"Application \"{id}\" is unknown to FrontBoard.\""
+                ))
+        })
+}
+
 fn element_id(element: &Value) -> Result<&str> {
     let id = element["element-6066-11e4-a52e-4f735466cecf"]
         .as_str()
@@ -336,6 +350,7 @@ impl Appium {
             server,
             _locks: [device_lock, wda_lock, mjpeg_lock],
             _prebuilt: prebuilt,
+            installed_at: None,
         }));
         Ok(session)
     }
@@ -483,14 +498,33 @@ impl Appium {
         )?;
         value(status, &bytes)
     }
-    pub fn mobile(&self, command: &str, args: Value) -> Result<Value> {
+    pub fn mobile(&mut self, command: &str, args: Value) -> Result<Value> {
+        let installed = self.local.as_mut().and_then(|s| s.installed_at.take());
+        if let ("launchApp", Some(at), Some(id)) = (command, installed, args["bundleId"].as_str()) {
+            // Simulator installation may finish before FrontBoard registers the
+            // bundle. Retry only an explicit refusal, never an ambiguous POST.
+            let url = format!("{}/execute/sync", self.url);
+            let deadline = at + Duration::from_secs(2);
+            for delay in [60, 120, 240].map(Duration::from_millis) {
+                let body = json!({"script":"mobile: launchApp","args":[args]});
+                let (status, bytes) = response(self.http.post(&url), Some(body))?;
+                let v = payload(&bytes)?;
+                if !frontboard_not_found(status, &v, id) || Instant::now() + delay >= deadline {
+                    return checked(status, v);
+                }
+                thread::sleep(delay);
+            }
+        }
         self.call(
             "POST",
             "/execute/sync",
             Some(json!({"script":format!("mobile: {command}"),"args":[args]})),
         )
     }
-    pub fn install(&self, app: &str) -> Result<()> {
+    pub fn install(&mut self, app: &str) -> Result<()> {
+        if let Some(local) = &mut self.local {
+            local.installed_at = None;
+        }
         let path = if self.local.is_some() && !app.contains("://") {
             ensure!(!app.trim().is_empty(), "empty simulator app path");
             json!(Path::new(app)
@@ -500,6 +534,9 @@ impl Appium {
             json!(app)
         };
         self.mobile("installApp", json!({"app":path}))?;
+        if let Some(local) = &mut self.local {
+            local.installed_at = Some(Instant::now());
+        }
         Ok(())
     }
     pub fn screenshot(&self) -> Result<Vec<u8>> {

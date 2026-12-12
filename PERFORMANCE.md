@@ -26,6 +26,10 @@ Build the counter APK and use `MOBILE_ANDROID_ACCEL=on`, `MOBILE_ANDROID_GPU=hos
 python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunner artifacts/counter.apk
 ```
 
+### Android and isim together on Windows
+
+On the Windows PC above, the Android 15 AVD and isim 0.36.0 in Debian under WSL2 ran the [paired counter test](tests/isim.py). In one run, `start_pair` took 28.313 s including Android boot and the isim session initialization. Installation, launch, a single button press and the two state checks on both platforms together took 10.656 s. Both counters reached 1 and both PNGs passed integrity checks. The app process starts during `launch` for isim. Its independent UIKit implementation ran our Objective-C source compiled with LLVM 21. This result excludes Apple iOS, vphone and x86Sim.
+
 ### x86Sim discovery on WSL2
 
 On one Windows host running x86Sim 0.13.2 in Debian under WSL2, an empty device inventory took a median 157.62 ms including process startup and shutdown with `sim_devices`. The corresponding `phones_list` operation took 1,201.63 ms. On an existing connection the respective medians were 1.73 and 1,045.98 ms. Each measurement used seven calls after a warmup. [The live report samples CPU for one second](https://github.com/x86sim/x86sim/blob/v0.13.2/tools/launcher/core/src/instance.rs#L424-L429). Studio uses the lighter inventory operation for selection. Startup still requests live state to determine who owns the phone. This measures the real server without an iOS runtime.

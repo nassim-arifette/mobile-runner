@@ -53,6 +53,24 @@ Set `ios.udid` in the first step to pick a specific Xcode device. For x86Sim, se
 
 Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
 
+## Test from source without an Apple image
+
+The [isim project](https://github.com/kolabs-dev/isim/tree/v0.36.0) implements part of UIKit and SwiftUI on Linux x86-64. Mobile Runner supports isim **0.36.0** on Linux and Windows via WSL2. It runs trusted apps compiled against the independent isim SDK. It cannot validate an Apple device IPA, signing, a real iOS installation or exact rendering. It runs code with your Linux user permissions. Use your own trusted builds.
+
+1. Install the [Linux x86-64 release](https://github.com/kolabs-dev/isim/releases/tag/v0.36.0) and its prerequisites, including Python 3, in Linux or your WSL2 distribution. Put `isim` on PATH on Linux or set `MOBILE_ISIM_BIN` to its absolute Linux path. On Windows set `MOBILE_ISIM_DISTRO` to the distribution name as well. The bridge runs inside the distribution.
+2. For the Objective-C sample, run `bash tests/counter-ios/build-isim.sh` with LLVM 21 or later inside Linux. On Windows run it from your mounted project directory inside WSL2. Use the resulting Windows directory path when calling the Windows runner.
+3. In Studio select **isim** and a device preset. Stage the `artifacts/isim/counter.app` directory and launch `org.example.mobilercounter`. The app appears once launched. Each target has private temporary data and runs one app at a time. Stop the target to discard its data. Animations are disabled for automation.
+
+For MCP send `{"ios":{"isim":"iphone15"}}` to `start_pair`, or `{"isim":"iphone15"}` to `start_ios`. The `install` call registers a path for the session. Keep the directory available until launch. Use `wait_for`, `snapshot`, `tap_element`, `tap_and_observe`, gestures, `screenshot` and `stop` as usual. The adapter rejects command separators in typed text. For CLI tests select this engine in the paired counter example and set the iOS build path to the isim output.
+
+Reproduce the two-target test after building the APK and the isim app:
+
+```bash
+python3 -B tests/isim.py target/release/mobile-runner artifacts/isim/counter.app --pair --apk artifacts/counter.apk --out artifacts/pair
+```
+
+Omit `--pair --apk artifacts/counter.apk` to exercise just the isim app. The same UIKit source builds with Xcode for the separate Apple Simulator test.
+
 ## Using x86Sim
 
 The adapter targets [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2). It needs a named, prepared phone for app tests. You can check the server connection before preparing any phone. On Linux, place `x86sim` on PATH or set `MOBILE_X86SIM_BIN` to your executable or AppImage. On Windows, point to an executable **inside WSL2**. Example for PowerShell, with your own distribution and path:

@@ -3,6 +3,8 @@ mod android;
 mod appium;
 mod capture;
 mod fleet;
+mod isim;
+mod local_rpc;
 mod mcp;
 mod proc;
 mod snapshot;

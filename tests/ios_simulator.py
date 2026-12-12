@@ -118,9 +118,8 @@ def main(binary, app=None):
         udid = phone["udid"]
         print(f"Testing {phone['device']} on iOS {phone['version']}", flush=True)
         try:
-            # Keep first-boot setup outside the Appium session creation deadline.
-            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=600)
-            print("Simulator ready. Starting the MCP session.", flush=True)
+            # Start Appium before boot. CoreSimulator can be unresponsive to
+            # new discovery calls during first-boot system migrations.
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:
@@ -135,11 +134,10 @@ def main(binary, app=None):
                 raise
         finally:
             # Only shut down the simulator that was stopped when this test began.
-            states = json.loads(subprocess.check_output(
-                ["xcrun", "simctl", "list", "devices", "--json"], timeout=30))["devices"]
-            if any(d["udid"] == udid and d["state"] != "Shutdown"
-                   for runtime in states.values() for d in runtime):
-                subprocess.run(["xcrun", "simctl", "shutdown", udid], check=True, timeout=60)
+            stopped = subprocess.run(["xcrun", "simctl", "shutdown", udid],
+                                     capture_output=True, text=True, timeout=150)
+            if stopped.returncode and "current state: Shutdown" not in stopped.stderr:
+                raise RuntimeError(f"simulator shutdown failed: {stopped.stderr[:400]}")
 
 
 if __name__ == "__main__":

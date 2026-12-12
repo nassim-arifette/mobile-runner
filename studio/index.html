@@ -686,6 +686,18 @@
         content: "Waiting for display…";
         color: var(--muted);
       }
+      .viewport:has(.isim-start:not([hidden]))::before {
+        content: none;
+      }
+      .isim-start {
+        max-width: 290px;
+        text-align: center;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      .isim-start .btn {
+        margin: 3px;
+      }
       .card.paused .bezel {
         opacity: 0.7;
       }
@@ -1209,6 +1221,7 @@
       <form id="pairForm">
         <label class="field">Android virtual device<select required id="pairAvd"></select></label>
         <label class="field">Local iPhone or iPad<select required id="pairIos"></select></label>
+        <label class="field" id="pairIsimField" hidden>isim device preset<select id="pairIsim"></select></label>
         <div id="pairPhoneField" hidden>
           <label class="field">Prepared x86Sim phone name
             <input id="pairPhone" placeholder="qa" required disabled />
@@ -1228,6 +1241,7 @@
         Local iPhone setup · vphone
       </button>
       <button class="tools-link" id="setupX86sim" hidden>Local iPhone · x86Sim</button>
+      <button class="tools-link" id="setupIsim" hidden>isim · Source compatibility</button>
       <button class="tools-link" id="setupRemote">
         Remote iPhone · Appium
       </button>
@@ -1248,6 +1262,7 @@
             <option value="attach_android">Android · Attach via ADB</option>
             <option value="boot_vphone">iPhone · Boot vphone VM</option>
             <option value="start_ios" id="x86simBackend" hidden disabled>iPhone · x86Sim</option>
+            <option value="isim" id="isimBackend" hidden disabled>isim · Source compatibility</option>
             <option value="attach_vphone">
               iPhone · Attach to vphone (QMP)
             </option>
@@ -1256,6 +1271,10 @@
           </select></label
         >
         <div id="fFields"></div>
+        <div id="fIsimField" hidden>
+          <label class="field">isim device preset<select id="fIsim"></select></label>
+          <div class="hint-box" id="fIsimHint"></div>
+        </div>
         <div class="modal-foot">
           <button type="button" class="btn" id="createPhoneBtn">
             Create phone
@@ -1422,6 +1441,7 @@
         vms: [],
         x86sim: false,
         x86simPhone: "",
+        isim: false,
         simulators: [],
         appium: false,
       };
@@ -1470,6 +1490,7 @@
         ],
         attach_android: [["serial", "ADB serial", "emulator-5554"]],
         start_ios: [["x86sim", "Prepared x86Sim phone name", ""]],
+        isim: [],
         boot_vphone: [
           ["path", "VM folder (containing Disk.img)", ""],
           ["port", "Local QMP port (blank for automatic)", ""],
@@ -1581,11 +1602,22 @@
         };
         return picker;
       }
+      const isimHint = "isim tests source compatibility using its own frameworks. It does not run iOS. After starting, install a local .app directory built with isim, then launch it by bundle ID.";
+      $("fIsimHint").textContent = isimHint;
+      for (const id of ["fIsim", "pairIsim"]) {
+        for (const name of ["iPhone 15", "iPhone SE", "iPhone 13 mini", "iPhone 15 Pro Max", "iPhone 16 Pro"]) {
+          const option = document.createElement("option");
+          option.textContent = name;
+          option.value = name.toLowerCase().replaceAll(" ", "");
+          $(id).append(option);
+        }
+      }
       function renderBackendFields() {
         const wrap = $("fFields");
         wrap.replaceChildren();
         const backend = $("fBackend").value;
-        $("createPhoneBtn").hidden = backend === "start_ios";
+        $("createPhoneBtn").hidden = backend === "start_ios" || backend === "isim";
+        $("fIsimField").hidden = backend !== "isim";
         for (const [k, label, def] of BACKEND_FIELDS[backend]) {
           if (typeof def === "boolean") {
             const l = document.createElement("label");
@@ -1629,7 +1661,7 @@
       function nextName(base) {
         const prefix = base.includes("android")
           ? "pixel"
-          : base.includes("vphone") || base.endsWith("_ios")
+          : base.includes("vphone") || base.endsWith("_ios") || base === "isim"
             ? "iphone"
             : "device";
         for (let i = 1; i < 64; i++) {
@@ -1811,6 +1843,10 @@
         if (discovered.x86sim) return openAddModal("start_ios");
         notify("Set MOBILE_X86SIM_BIN to the x86Sim executable in Linux or WSL 2 and restart Studio. Set MOBILE_X86SIM_PHONE to show a prepared phone in Saved devices.");
       };
+      $("setupIsim").onclick = () => {
+        if (discovered.isim) return openAddModal("isim");
+        notify("Set MOBILE_ISIM_BIN to the isim executable in Linux or WSL 2 and restart Studio. " + isimHint);
+      };
       $("setupAdb").onclick = () => openAddModal("attach_android");
       $("openAdd").onclick = () => openAddModal("attach_android");
       $("newInst").onclick = () => openAddModal();
@@ -1838,7 +1874,8 @@
           }
           $("addDialog").close();
           notify("Starting " + args.target + "…");
-          await call(backend, args);
+          if (backend === "isim") args.isim = $("fIsim").value;
+          await call(backend === "isim" ? "start_ios" : backend, args);
           notify(args.target + " ready.");
           await refresh(false);
         } catch (err) {
@@ -1935,6 +1972,7 @@
             phones.push([vm.name + " · vphone", JSON.stringify({ path: vm.path })]);
         }
         if (discovered.x86sim) phones.push([$("x86simBackend").textContent, "x86sim"]);
+        if (discovered.isim) phones.push([$("isimBackend").textContent, "isim"]);
         options("pairAvd", discovered.avds.map((name) => [name, name]));
         options("pairIos", phones);
         $("pairPhone").value = discovered.x86simPhone;
@@ -1943,15 +1981,18 @@
       }
       function updatePair() {
         const x86sim = $("pairIos").value === "x86sim";
+        const isim = $("pairIos").value === "isim";
+        $("pairIsimField").hidden = !isim;
         $("pairPhoneField").hidden = $("pairPhone").disabled = !x86sim;
         const issues = [];
         if (!discovered.avds.length) issues.push("Create an AVD with mobile-runner setup android.");
         if (!$("pairIos").value)
           issues.push(discovered.localIos === "simulator"
             ? "Install an iOS Simulator in Xcode and run mobile-runner setup ios."
-            : "Prepare a local vphone VM with mobile-runner setup ios or set MOBILE_X86SIM_BIN for x86Sim.");
+            : "Prepare a local vphone VM or configure x86Sim or isim in Setup & connections.");
         if (x86sim && !$("pairPhone").value.trim()) issues.push("Enter a prepared x86Sim phone name.");
-        $("pairHint").textContent = issues.join(" ") || "Android uses a disposable copy. Changes on iOS persist. Use separate target names in your agent.";
+        $("pairHint").textContent = issues.join(" ") || (isim ? isimHint
+          : "Android uses a disposable copy. Changes on iOS persist. Use separate target names in your agent.");
         $("submitPair").disabled = !!issues.length;
       }
       $("pairIos").onchange = updatePair;
@@ -1970,7 +2011,8 @@
         const android_target = nextName("android");
         const ios_target = nextName("start_ios");
         const phone = $("pairIos").value;
-        const ios = phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
+        const ios = phone === "isim" ? { isim: $("pairIsim").value }
+          : phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
         const args = { android_target, ios_target, avd: $("pairAvd").value, ios };
         pendingTargets.add(android_target);
         pendingTargets.add(ios_target);
@@ -1981,7 +2023,8 @@
           const result = JSON.parse(await call("start_pair", args));
           const failures = result.results.filter((r) => !r.ok).map((r) => r.target + " · " + r.error);
           await refresh(false);
-          notify(failures.join(" / ") || "Both sessions connected. iOS may still be starting.", !!failures.length);
+          notify(failures.join(" / ") || (ios.isim ? "Both sessions connected. Install your isim build."
+            : "Both sessions connected. iOS may still be starting."), !!failures.length);
         } catch (error) {
           notify(error, true);
         } finally {
@@ -2057,7 +2100,7 @@
               if (info && info.name) avdDetails[info.name] = info;
             }
           }
-          const supportsX86sim = ["linux", "windows"].includes(d.host?.os);
+          const linuxOrWindows = ["linux", "windows"].includes(d.host?.os);
           discovered = {
             avds,
             avdDetails,
@@ -2065,14 +2108,18 @@
             vphone: !!d.vphone_launcher,
             vphonePath: d.vphone_launcher_path || null,
             vms: Array.isArray(d.vphone_vms) ? d.vphone_vms : [],
-            x86sim: supportsX86sim && !!d.x86sim_configured,
+            x86sim: linuxOrWindows && !!d.x86sim_configured,
+            isim: linuxOrWindows && !!d.isim_configured,
             x86simPhone: d.x86sim_phone?.trim() || "",
             localIos: d.local_ios,
             simulators: Array.isArray(d.ios_simulators) ? d.ios_simulators : [],
             appium: !!d.appium_configured,
           };
           if (d.local_ios === "simulator") $("setupIphone").textContent = "Local iPhone setup · Xcode";
-          $("setupX86sim").hidden = !supportsX86sim;
+          $("setupX86sim").hidden = $("setupIsim").hidden = !linuxOrWindows;
+          $("isimBackend").hidden = $("isimBackend").disabled = !discovered.isim;
+          $("isimBackend").textContent = d.host?.os === "windows"
+            ? "isim · Source compatibility (WSL 2)" : "isim · Source compatibility";
           $("x86simBackend").hidden = $("x86simBackend").disabled = !discovered.x86sim;
           $("x86simBackend").textContent = d.host?.os === "windows"
             ? "iPhone · x86Sim (WSL 2)" : "iPhone · x86Sim";
@@ -2400,11 +2447,12 @@
           });
         }
       }
-      function createCard({ target, engine, detail, serial, profile, paused }) {
+      function createCard({ target, engine, detail, serial, profile, paused, screen_ready }) {
         const el = document.createElement("article");
         el.className = "card";
         el.tabIndex = 0;
         const isAndroid = engine === "Android";
+        const isIsim = engine === "isim";
         const isX86sim = engine === "x86Sim";
         const isModernIos = engine === "vphone" || engine === "Appium" || isX86sim;
         el.innerHTML = `
@@ -2449,6 +2497,7 @@
           engine,
           detail: detail || "",
           profile,
+          screenReady: !isIsim || !!screen_ready,
           paused: !!paused,
           serial: serial || null,
           el,
@@ -2464,7 +2513,7 @@
           specs.find((s) => /^(Android|iOS)/.test(s)) ||
           (isAndroid ? "Android" : "iOS")
         ).split(" (")[0];
-        c.label = [model, os].join(" · ");
+        c.label = isIsim ? (profile || target) + " · isim" : [model, os].join(" · ");
         function updateHeading() {
           el.classList.toggle("paused", c.paused);
           el.querySelector(".model").textContent = c.label;
@@ -2475,7 +2524,7 @@
           tag.textContent = [
             c.paused ? "Paused" : "",
             isX86sim ? "x86Sim" : "",
-            model !== target || isX86sim ? target : engine,
+            model !== target || isX86sim || isIsim ? target : engine,
             resolution,
           ]
             .filter(Boolean)
@@ -2533,7 +2582,7 @@
         observer.observe(viewport);
         c.schedule = () => {
           previews.delete(capture);
-          if (disposed || c.busy || commands) return;
+          if (disposed || c.busy || commands || !c.screenReady) return;
           const ms = Number($("fps").value);
           if (
             !manual &&
@@ -2570,6 +2619,7 @@
           if (await cmd(name, args)) redraw();
         }
         c.shot = () => {
+          if (!c.screenReady) return refresh(false);
           manual = true;
           c.schedule();
         };
@@ -2628,7 +2678,7 @@
                 renderCatalog();
               }
             }
-            if (disposed) return;
+            if (disposed || !c.screenReady) return;
             delay = Math.max(
               isAndroid ? 220 : 160,
               performance.now() - lastRequest + 60,
@@ -2751,6 +2801,7 @@
         el.ondragleave = () => el.classList.remove("drop-hover");
         el.ondrop = async (e) => {
           e.preventDefault();
+          if (isIsim) return;
           el.classList.remove("drop-hover");
           const file =
             e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
@@ -2851,31 +2902,46 @@
           c.framed ? "on" : "",
         );
         bezelBtn.setAttribute("aria-pressed", c.framed);
-        if (isAndroid || isModernIos) {
+        if (isAndroid || isModernIos || isIsim) {
           const installLabel = {
             Android: "Local APK path",
             vphone: "Local IPA path",
             x86Sim: "Local .app or .ipa path",
+            isim: "Local .app directory built with isim",
             Appium: "Path on Appium server",
           };
-          addAction("install", "Install app", () =>
+          const install = addAction("install", "Install app", () =>
             ask(
               "Install app",
               installLabel[engine],
               async (path) => {
+                if (isIsim && !/\.app[\\/]*$/i.test(path)) {
+                  setNote("Choose a local .app directory built with isim.", true);
+                  return;
+                }
                 setNote("Installing…");
-                if (await cmd("install", { path })) setNote("App installed.");
+                if (await cmd("install", { path })) {
+                  if (isIsim) c.setScreenReady(false);
+                  setNote(isIsim ? "Installed. Launch by bundle ID." : "App installed.");
+                }
               },
             ),
           );
-          addAction("launch", "Launch app", () =>
+          const launch = addAction("launch", "Launch app", () =>
             ask(
               "Launch app",
-              isAndroid ? "Android package" : "iOS bundle ID",
-              (id) => interact("launch", { id }),
+              isAndroid ? "Android package" : isIsim ? "isim app bundle ID" : "iOS bundle ID",
+              async (id) => {
+                if (!isIsim) return interact("launch", { id });
+                if (await cmd("launch", { id })) {
+                  setNote("");
+                  c.setScreenReady(true);
+                  redraw();
+                }
+              },
             ),
           );
-          addAction("tree", "Inspect visible elements", async () => {
+          const inspect = addAction("tree", "Inspect visible elements", async () => {
             if (!drawer.hidden) {
               drawer.hidden = true;
               drawer.textContent = "";
@@ -2887,6 +2953,32 @@
               drawer.hidden = false;
             }
           });
+          if (isIsim) {
+            const guide = document.createElement("div");
+            guide.className = "isim-start";
+            const help = document.createElement("p");
+            help.textContent = "Install a local .app built with isim, then launch it by bundle ID to see the screen.";
+            guide.append(help);
+            for (const action of [install, launch]) {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = "btn";
+              button.textContent = action.title;
+              button.onclick = action.onclick;
+              guide.append(button);
+            }
+            viewport.append(guide);
+            c.setScreenReady = (ready) => {
+              guide.hidden = c.screenReady = ready;
+              inspect.disabled = !ready;
+              if (!ready) {
+                img.hidden = true;
+                previous = null;
+              }
+              c.requestPreview();
+            };
+            c.setScreenReady(c.screenReady);
+          }
           if (isAndroid || engine === "Appium") {
             addAction("tree", "UI tree", async () => {
               if (!drawer.hidden) {
@@ -2960,7 +3052,7 @@
               c &&
               (c.engine !== s.engine ||
                 c.profile !== s.profile ||
-                c.serial !== s.serial ||
+                c.serial !== (s.serial || null) ||
                 c.detail !== (s.detail || ""))
             ) {
               c.dispose();
@@ -2976,6 +3068,8 @@
               stateChanged = true;
               if (!c.paused) c.requestPreview();
             }
+            if (c.setScreenReady && c.screenReady !== !!s.screen_ready)
+              c.setScreenReady(!!s.screen_ready);
             if (!c.paused && frames) c.shot();
           }
           if (changed) applyLayout();

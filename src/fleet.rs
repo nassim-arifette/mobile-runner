@@ -41,7 +41,7 @@ struct Pair {
     avd: Option<String>,
     /// Defaults to true for a disposable worker.
     read_only: Option<bool>,
-    /// vphone path, x86sim phone name, or Xcode Simulator selector on macOS.
+    /// vphone path, x86Sim phone, Xcode Simulator selector, or isim compatibility preset.
     ios: Option<actions::LocalIos>,
     android_target: Option<String>,
     ios_target: Option<String>,
@@ -82,7 +82,7 @@ pub fn catalog() -> Value {
         tool["inputSchema"]["properties"]["target"] = json!({"type":"string","description":"Session name, default main. Use distinct names for concurrent devices."});
     }
     tools.push(json!({"name":"sessions","description":"List live and busy sessions by target name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
-    tools.push(json!({"name":"start_pair","description":"Boot Android and iOS in parallel on this computer. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
+    tools.push(json!({"name":"start_pair","description":"Boot Android and iOS in parallel on this computer. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
     tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Steps: wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use only on a step for platform-specific arguments. Stops each target at its first failure. Add snapshot: {} for a compact view of each successful target.","inputSchema":schemars::schema_for!(Matrix)}));
     json!(tools)
 }
@@ -254,13 +254,15 @@ impl Fleet {
             slots
                 .iter()
                 .filter_map(|(name, r)| {
-                    let (engine, detail, serial, paused, profile) = match r.try_lock() {
+                    let (engine, detail, serial, paused, profile, ready) = match r.try_lock() {
                         Ok(r) => {
-                            (r.engine()?, r.detail(), r.serial(), r.is_paused(), r.profile_id().map(str::to_owned))
+                            (r.engine()?, r.detail(), r.serial(), r.is_paused(), r.profile_id().map(str::to_owned), r.screen_ready())
                         }
-                        Err(_) => ("Busy", None, None, false, None),
+                        Err(_) => ("Busy", None, None, false, None, None),
                     };
-                    Some(json!({"target":name,"engine":engine,"detail":detail,"serial":serial,"paused":paused,"profile":profile}))
+                    let mut row=json!({"target":name,"engine":engine,"detail":detail,"serial":serial,"paused":paused,"profile":profile});
+                    if let Some(ready)=ready { row["screen_ready"]=json!(ready); }
+                    Some(row)
                 })
                 .collect(),
         )

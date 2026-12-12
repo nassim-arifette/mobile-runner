@@ -2,7 +2,8 @@
 //! See tools/launcher/core/src/bin/mcp_parts/mod.rs and docs/JSON.md upstream.
 
 use crate::{
-    proc::{self, OwnedChild},
+    local_rpc::{diagnostic, Rpc},
+    proc,
     snapshot::{self, Snapshot},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -12,34 +13,14 @@ use std::{
     env,
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, SyncSender},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
-use wait_timeout::ChildExt;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_REQUEST: usize = 128 * 1024;
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
-
-#[cfg(windows)]
-fn wsl() -> Result<Command> {
-    let mut cmd = Command::new("wsl.exe");
-    if let Ok(distro) = env::var("MOBILE_X86SIM_DISTRO") {
-        ensure!(
-            !distro.trim().is_empty()
-                && !distro.starts_with('-')
-                && !distro.contains(char::is_control),
-            "invalid MOBILE_X86SIM_DISTRO"
-        );
-        cmd.arg("--distribution").arg(distro);
-    }
-    cmd.arg("--exec");
-    Ok(cmd)
-}
 
 fn launcher() -> Result<Command> {
     ensure!(
@@ -53,7 +34,7 @@ fn launcher() -> Result<Command> {
             bin.starts_with('/') && !bin.contains(char::is_control),
             "set MOBILE_X86SIM_BIN to the absolute Linux path of x86sim inside WSL2"
         );
-        let mut cmd = wsl()?;
+        let mut cmd = crate::local_rpc::wsl("MOBILE_X86SIM_DISTRO")?;
         cmd.arg(bin);
         cmd
     };
@@ -73,120 +54,14 @@ fn app_path(path: &Path) -> Result<String> {
             || (ext.eq_ignore_ascii_case("ipa") && path.is_file()),
         "x86Sim expects a local .app directory or .ipa file"
     );
-    let path = path.canonicalize()?;
-    let path = path.to_str().context("app path must be UTF-8")?;
-    #[cfg(windows)]
-    {
-        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-        ensure!(
-            path.as_bytes().get(1) == Some(&b':'),
-            "use an app on a local Windows drive"
-        );
-        let mut cmd = wsl()?;
-        cmd.args(["wslpath", "-a", "-u", "--", path]);
-        let output = String::from_utf8(proc::output(&mut cmd, RPC_TIMEOUT)?)?;
-        let linux = output.trim_end_matches(['\r', '\n']);
-        ensure!(
-            linux.starts_with('/') && !linux.contains(char::is_control),
-            "invalid wslpath response"
-        );
-        Ok(linux.to_owned())
-    }
-    #[cfg(not(windows))]
-    Ok(path.to_owned())
+    crate::local_rpc::app_path(path, "MOBILE_X86SIM_DISTRO")
 }
 
-// Each worker has at most one outstanding request. Both writing stdin and
-// reading stdout can block, so keep both on the same deadline-bound worker.
-struct Request {
-    bytes: Vec<u8>,
-    id: Option<u64>,
-}
-
-fn exchange(input: &mut impl Write, output: &mut impl BufRead, req: Request) -> Result<Value> {
-    input.write_all(&req.bytes)?;
-    input.flush()?;
-    let Some(id) = req.id else {
-        return Ok(Value::Null);
-    };
-    let mut bytes = Vec::new();
-    for _ in 0..64 {
-        bytes.clear();
-        output
-            .by_ref()
-            .take(proc::LIMIT as u64 + 1)
-            .read_until(b'\n', &mut bytes)?;
-        ensure!(bytes.len() <= proc::LIMIT, "x86Sim response exceeds 32 MiB");
-        ensure!(
-            bytes.last() == Some(&b'\n'),
-            "x86Sim disconnected during request {id}"
-        );
-        let mut frame: Value =
-            serde_json::from_slice(&bytes).context("invalid x86Sim MCP frame")?;
-        ensure!(frame["jsonrpc"] == "2.0", "invalid x86Sim JSON-RPC version");
-        if frame.get("id").is_none()
-            && frame["method"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("notifications/"))
-        {
-            continue;
-        }
-        ensure!(frame["id"] == id, "unexpected x86Sim response id");
-        if let Some(err) = frame.get("error") {
-            bail!("x86Sim RPC error: {}", diagnostic(&err["message"]));
-        }
-        ensure!(frame["result"].is_object(), "invalid x86Sim response");
-        return Ok(frame["result"].take());
-    }
-    bail!("excessive x86Sim notifications")
-}
-
-fn diagnostic(text: &Value) -> String {
-    text.as_str()
-        .unwrap_or("missing error details")
-        .chars()
-        .take(1024)
-        .collect()
-}
-
-struct Mcp {
-    child: OwnedChild,
-    send: Option<SyncSender<Request>>,
-    receive: Receiver<Result<Value>>,
-    sequence: u64,
-}
-
+struct Mcp(Rpc);
 impl Mcp {
     fn open() -> Result<Self> {
-        let mut child = OwnedChild(
-            launcher()?
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?,
-        );
-        let mut input = child.0.stdin.take().context("x86Sim stdin")?;
-        let mut output = BufReader::new(child.0.stdout.take().context("x86Sim stdout")?);
-        let (send, requests) = mpsc::sync_channel(1);
-        let (replies, receive) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("x86sim-mcp".into())
-            .spawn(move || {
-                for req in requests {
-                    let reply = exchange(&mut input, &mut output, req);
-                    let failed = reply.is_err();
-                    if replies.send(reply).is_err() || failed {
-                        break;
-                    }
-                }
-            })?;
-        let mut client = Self {
-            child,
-            send: Some(send),
-            receive,
-            sequence: 0,
-        };
+        let mut client =
+            Rpc::spawn(launcher()?).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
         let hello = client.request(
             "initialize",
             json!({
@@ -200,43 +75,12 @@ impl Mcp {
             "x86Sim MCP tools unavailable"
         );
         client.request("notifications/initialized", json!({}), RPC_TIMEOUT)?;
-        Ok(client)
-    }
-
-    fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        let send = self
-            .send
-            .as_ref()
-            .context("x86Sim disconnected, start a new session")?;
-        let mut frame = json!({"jsonrpc":"2.0","method":method,"params":params});
-        let id = if method.starts_with("notifications/") {
-            None
-        } else {
-            self.sequence += 1;
-            frame["id"] = json!(self.sequence);
-            Some(self.sequence)
-        };
-        let mut bytes = serde_json::to_vec(&frame)?;
-        ensure!(bytes.len() < MAX_REQUEST, "x86Sim request exceeds 128 KiB");
-        bytes.push(b'\n');
-        send.try_send(Request { bytes, id })
-            .map_err(|_| anyhow::anyhow!("x86Sim MCP worker disconnected"))?;
-        let result = self
-            .receive
-            .recv_timeout(timeout)
-            .context("x86Sim MCP deadline exceeded or disconnected")
-            .and_then(|r| r);
-        if result.is_err() {
-            // A gesture or install may already have run. Never re-send it, or
-            // let a late response belong to the next command on this session.
-            self.send.take();
-            let _ = self.child.0.kill();
-        }
-        result
+        Ok(Self(client))
     }
 
     fn call(&mut self, name: &str, args: Value, timeout: Duration) -> Result<Value> {
         let result = self
+            .0
             .request("tools/call", json!({"name":name,"arguments":args}), timeout)
             .with_context(|| format!("x86Sim {name}"))?;
         if result["isError"] == true {
@@ -260,14 +104,6 @@ impl Mcp {
             "x86Sim phones_list did not return a phones array"
         );
         Ok(data)
-    }
-}
-
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        // EOF lets the server release its leases. OwnedChild reaps it if stuck.
-        self.send.take();
-        let _ = self.child.0.wait_timeout(Duration::from_millis(750));
     }
 }
 
@@ -649,35 +485,6 @@ mod tests {
         let _other = lock_phone(temp.path(), "Test")?;
         drop(first);
         lock_phone(temp.path(), "busy")?;
-        Ok(())
-    }
-
-    #[test]
-    fn one_write_per_exchange_even_with_unrelated_or_partial_frames() -> Result<()> {
-        let packet = || Request {
-            bytes: b"gesture\n".to_vec(),
-            id: Some(3),
-        };
-        let mut output = Vec::new();
-        let frames = concat!(
-            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"ok\":true}}\r\n",
-        );
-        assert_eq!(
-            exchange(&mut output, &mut frames.as_bytes(), packet())?["ok"],
-            true
-        );
-        assert_eq!(output, b"gesture\n");
-        for invalid in [
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"message\":\"failed\"}}\n",
-            "",
-        ] {
-            output.clear();
-            assert!(exchange(&mut output, &mut invalid.as_bytes(), packet()).is_err());
-            assert_eq!(output, b"gesture\n");
-        }
         Ok(())
     }
 

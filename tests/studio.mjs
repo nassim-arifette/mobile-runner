@@ -80,7 +80,7 @@ async function studio(rate, reply, devices = {}, sessions = []) {
       return reply(data);
     },
   });
-  const api = vm.runInContext(source + "\n({cards, createCard, setPolling})", ctx);
+  const api = vm.runInContext(source + "\n({cards, createCard, setPolling, refresh})", ctx);
   await setImmediate();
   function add(target) {
     const c = api.createCard({ target, engine: "Android" });
@@ -252,21 +252,98 @@ test("Unconfigured x86Sim offers setup guidance on Windows and leaves Xcode unch
   const win = await studio(0, pairResult, { ...prepared, x86sim_configured: false });
   const $ = win.document.getElementById;
   assert.equal($("x86simBackend").disabled, true);
+  assert.equal($("isimBackend").disabled, true);
   $("setupX86sim").onclick();
   assert.match($("toast").textContent, /MOBILE_X86SIM_BIN/);
   await $("pairBtn").onclick();
   assert.equal($("submitPair").disabled, true);
   const mac = await studio(0, pairResult, {
-    ...prepared, host: { os: "macos" }, local_ios: "simulator",
+    ...prepared, host: { os: "macos" }, local_ios: "simulator", isim_configured: true,
     ios_simulators: [{ device: "iPhone", version: "18.5", udid: "abc" }],
   });
   const get = mac.document.getElementById;
   assert.equal(get("setupX86sim").hidden, true);
   assert.equal(get("x86simBackend").hidden, true);
+  assert.equal(get("setupIsim").hidden, true);
+  assert.equal(get("isimBackend").hidden, true);
   await get("pairBtn").onclick();
   assert.equal(get("pairIos").children.length, 1);
   await get("pairForm").onsubmit(submit);
   assert.deepEqual(mac.requests[0].arguments.ios, { udid: "abc" });
+});
+
+test("isim presets send only the selected source compatibility engine on Windows and Linux", async () => {
+  for (const os of ["windows", "linux"]) {
+    const ui = await studio(0, pairResult, { ...prepared, host: { os }, isim_configured: true });
+    const $ = ui.document.getElementById;
+    $("setupIsim").onclick();
+    assert.equal($("fIsimField").hidden, false);
+    assert.equal($("fIsim").value, "iphone15");
+    for (const id of ["fIsim", "pairIsim"])
+      assert.deepEqual($(id).children.map((option) => option.value),
+        ["iphone15", "iphonese", "iphone13mini", "iphone15promax", "iphone16pro"]);
+    assert.match($("fIsimHint").textContent, /does not run iOS/);
+    await $("addForm").onsubmit(submit);
+    assert.equal(ui.requests[0].name, "start_ios");
+    assert.deepEqual(ui.requests[0].arguments, { target: "iphone-1", isim: "iphone15" });
+    await $("pairBtn").onclick();
+    assert.equal($("pairIos").value, "x86sim");
+    $("pairIos").value = $("pairIos").children.find((o) => o.value === "isim").value;
+    $("pairIos").onchange();
+    assert.equal($("pairPhoneField").hidden, true);
+    assert.equal($("pairIsimField").hidden, false);
+    $("pairIsim").value = $("pairIsim").children.find((o) => o.textContent === "iPhone 15 Pro Max").value;
+    await $("pairForm").onsubmit(submit);
+    assert.equal(ui.requests[1].name, "start_pair");
+    assert.deepEqual(ui.requests[1].arguments.ios, { isim: "iphone15promax" });
+  }
+});
+
+test("isim waits for a successful .app install and launch before previewing", async () => {
+  const session = { target: "demo", engine: "isim", profile: "iphone15", screen_ready: false };
+  const ui = await studio(250, (req) => {
+    if (req.name === "launch") {
+      if (req.arguments.id !== "test.demo") return new Response("No app", { status: 400 });
+      session.screen_ready = true;
+    }
+    return req.name ? Response.json({}) : thumbnail();
+  }, {}, [session]);
+  const $ = ui.document.getElementById;
+  const c = ui.cards.get("demo");
+  const viewport = c.el[".viewport"];
+  const guide = viewport.children[0];
+  const [, install, launch] = guide.children;
+  const enter = async (button, value) => {
+    button.onclick();
+    $("promptInput").value = value;
+    await $("promptForm").onsubmit(submit);
+  };
+  viewport.show(true);
+  await c.shot();
+  await ui.tick(10000);
+  assert.equal(guide.hidden, false);
+  assert.equal(ui.requests.length, 0);
+  await enter(install, "C:/build/demo.ipa");
+  assert.equal(ui.requests.length, 0);
+  await enter(install, "C:/build/demo.app");
+  assert.deepEqual(ui.requests[0].arguments, { target: "demo", path: "C:/build/demo.app" });
+  await enter(launch, "unknown");
+  await ui.tick(10000);
+  assert.deepEqual(ui.requests.map((req) => req.name), ["install", "launch"]);
+  await enter(launch, "test.demo");
+  await ui.tick();
+  assert.equal(guide.hidden, true);
+  assert.equal(ui.requests[3].url, "/preview");
+  session.screen_ready = false;
+  await ui.refresh(false);
+  await ui.tick(10000);
+  assert.equal(ui.requests.length, 4);
+  assert.equal(guide.hidden, false);
+  session.screen_ready = true;
+  await ui.refresh(false);
+  await ui.tick();
+  assert.equal(ui.requests[4].url, "/preview");
+  assert.equal(ui.requests[4].previous, null);
 });
 
 test("Adaptive shares an 8 fps budget, skips hidden/paused cards and releases frames", async () => {

@@ -20,6 +20,7 @@ const GUEST_PORT: u32 = 1339;
 const GUEST_UI_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const UPLOAD_CHUNK: usize = 256 * 1024;
 
 trait Transport: Read + Write + Send {}
 impl<T: Read + Write + Send> Transport for T {}
@@ -237,6 +238,10 @@ fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
+                ensure!(
+                    content_length.is_none(),
+                    "duplicate Content-Length from vphoned"
+                );
                 content_length = Some(v.trim().parse().context("invalid Content-Length")?);
             }
         }
@@ -256,6 +261,21 @@ fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
         );
     }
     Ok((status, body))
+}
+
+// The vphoned bridge needs Content-Length up front. Keep disk and socket I/O in
+// large chunks even behind a trait object, without buffering entire IPAs.
+fn stream_upload(mut file: impl Read, mut socket: impl Write, mut left: u64) -> Result<()> {
+    let mut buffer = vec![0; left.min(UPLOAD_CHUNK as u64) as usize];
+    while left != 0 {
+        let n = left.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..n])
+            .context("IPA truncated or unreadable during upload")?;
+        socket.write_all(&buffer[..n])?;
+        left -= n as u64;
+    }
+    socket.flush()?;
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -298,15 +318,13 @@ impl Client {
         let size = file.metadata()?.len();
         let uri = format!("/v1/files/content?path={}", percent_encode(guest_path));
         let mut s = self.endpoint.connect(timeout)?;
-        write!(
-            s,
+        let head = format!(
             "PUT {uri} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\n\r\n"
-        )?;
-        let sent = std::io::copy(&mut file.take(size), &mut s)?;
-        ensure!(sent == size, "IPA file truncated during upload");
-        s.flush()?;
+        );
+        s.write_all(head.as_bytes())?;
+        stream_upload(file, &mut s, size)?;
         let (_, body) = read_http_response(&mut *s)?;
-        Ok(serde_json::from_slice(&body).unwrap_or(json!({"uploaded": sent})))
+        Ok(serde_json::from_slice(&body).unwrap_or_else(|_| json!({"uploaded": size})))
     }
 
     pub fn install_ipa(&self, local: &Path) -> Result<Value> {
@@ -353,6 +371,74 @@ impl Client {
 
     pub fn list_apps(&self) -> Result<Value> {
         self.rpc("apps.list", json!({}), GUEST_UI_TIMEOUT)
+    }
+
+    // Recent vphoned builds expose accessibility and Unicode input directly.
+    // Issue a single guest RPC per operation. In particular, never turn a
+    // missing or ambiguous acknowledgement into a second tap via QMP.
+    fn ui(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        self.rpc(method, params, timeout)
+            .with_context(|| format!("vphone requires a running vphoned with support for {method}"))
+    }
+
+    pub fn ui_tree(&self) -> Result<Value> {
+        let tree = self.ui(
+            "ui.tree",
+            json!({"visible_only": true, "max_elements": 500}),
+            GUEST_UI_TIMEOUT,
+        )?;
+        ensure!(
+            tree["elements"].is_array(),
+            "vphoned ui.tree returned no elements array"
+        );
+        Ok(tree)
+    }
+
+    pub fn tap_label(&self, label: &str) -> Result<()> {
+        ensure!(!label.is_empty(), "label cannot be empty");
+        let result = self.ui(
+            "ui.tap_element",
+            json!({"text": label, "match": "exact"}),
+            GUEST_UI_TIMEOUT,
+        )?;
+        ensure!(
+            result["tapped"] == true,
+            "vphoned did not confirm ui.tap_element"
+        );
+        Ok(())
+    }
+
+    pub fn wait_for(&self, label: &str, timeout: Duration) -> Result<()> {
+        ensure!(!label.is_empty(), "label cannot be empty");
+        ensure!(
+            timeout <= Duration::from_secs(60),
+            "vphoned ui.wait supports timeout_ms up to 60000"
+        );
+        // The guest polls its own accessibility tree. Allow extra time for the
+        // transport and a final AX query even for a zero-duration probe.
+        let result = self.ui(
+            "ui.wait",
+            json!({"text": label, "match": "exact", "timeout_ms": timeout.as_millis() as u64}),
+            timeout + Duration::from_secs(5),
+        )?;
+        ensure!(
+            result["found"] == true,
+            "vphoned ui.wait did not find {label:?}"
+        );
+        Ok(())
+    }
+
+    pub fn paste(&self, text: &str) -> Result<()> {
+        ensure!(
+            (1..=65536).contains(&text.len()),
+            "vphoned input.paste requires 1–65536 UTF-8 bytes"
+        );
+        let result = self.ui("input.paste", json!({"text": text}), GUEST_UI_TIMEOUT)?;
+        ensure!(
+            result["sent"].as_u64().is_some_and(|sent| sent > 0),
+            "vphoned did not confirm input.paste"
+        );
+        Ok(())
     }
 
     pub fn trim_services(&self, enable_trim: bool) -> Result<Value> {
@@ -487,6 +573,41 @@ mod tests {
     use std::thread;
 
     #[test]
+    fn uploads_stream_in_large_bounded_writes() -> Result<()> {
+        #[derive(Default)]
+        struct Sink {
+            writes: usize,
+            bytes: usize,
+        }
+        impl Write for Sink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                self.bytes += data.len();
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let size = 8 * 1024 * 1024;
+        let mut before = Sink::default();
+        let mut after = Sink::default();
+        let file = tempfile::tempfile()?;
+        file.set_len(size + 1)?;
+        std::io::copy(&mut (&file).take(size), &mut before)?;
+        std::io::Seek::rewind(&mut &file)?;
+        stream_upload(file, &mut after, size)?;
+        assert_eq!(after.bytes as u64, size);
+        assert_eq!(after.writes, size as usize / UPLOAD_CHUNK);
+        eprintln!(
+            "8 MiB upload writes without short writes: {} -> {}",
+            before.writes, after.writes
+        );
+        assert!(stream_upload(&b"bad"[..], std::io::sink(), 4).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn bounded_http_parser_preserves_body_after_buffered_headers() -> Result<()> {
         let mut response = &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1234"[..];
         assert_eq!(read_http_response(&mut response)?.1, b"1234");
@@ -494,6 +615,9 @@ mod tests {
         assert!(read_http_response(&mut too_big).is_err());
         let mut incomplete = &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n123"[..];
         assert!(read_http_response(&mut incomplete).is_err());
+        let mut duplicate =
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\ncontent-length: 4\r\n\r\n1234"[..];
+        assert!(read_http_response(&mut duplicate).is_err());
         Ok(())
     }
 

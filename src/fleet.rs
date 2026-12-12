@@ -1,4 +1,7 @@
-use crate::actions::{self, Reply, Runner};
+use crate::{
+    actions::{self, Reply, Runner},
+    snapshot::Snapshot,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -19,12 +22,39 @@ pub struct Fleet(
 struct Matrix {
     targets: Vec<String>,
     steps: Vec<MatrixStep>,
+    /// Include a fresh compact UI snapshot after the last successful step.
+    snapshot: Option<Snapshot>,
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MatrixStep {
     name: String,
     arguments: Value,
+    /// Run only on these members of the matrix, e.g. for platform-specific installs.
+    only: Option<Vec<String>>,
+}
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    /// Local Android profile. Defaults to MobileRunner.
+    avd: Option<String>,
+    /// Defaults to true for a disposable worker.
+    read_only: Option<bool>,
+    /// Local vphone path on Linux/Windows or Xcode Simulator selector on macOS.
+    ios: Option<actions::LocalIos>,
+    android_target: Option<String>,
+    ios_target: Option<String>,
+}
+
+pub fn pair_names(args: &Value) -> Vec<String> {
+    [("android_target", "android"), ("ios_target", "ios")]
+        .into_iter()
+        .map(|(key, fallback)| args[key].as_str().unwrap_or(fallback).to_owned())
+        .collect()
+}
+
+fn valid_target(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 80 && !key.chars().any(char::is_control)
 }
 pub fn catalog() -> Value {
     let mut tools = actions::catalog();
@@ -44,10 +74,35 @@ pub fn catalog() -> Value {
         tool["inputSchema"]["properties"]["target"] = json!({"type":"string","description":"Session name, default main. Use distinct names for concurrent devices."});
     }
     tools.push(json!({"name":"sessions","description":"List live and busy sessions by target name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
-    tools.push(json!({"name":"run_matrix","description":"Run an ordered sequence in parallel on 1–8 active targets. Supported steps: install, launch, tap, swipe, tap_element, wait_for and type_text. Stops each target at its first failure; returns per-target results.","inputSchema":schemars::schema_for!(Matrix)}));
+    tools.push(json!({"name":"start_pair","description":"Boot a local Android AVD and local iOS in parallel on this computer. Targets default to android and ios. Pass ios.path for vphone or ios.udid for Xcode. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
+    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Steps: install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use only on a step for platform-specific arguments. Stops each target at its first failure. Add snapshot: {} for a compact view of each successful target.","inputSchema":schemars::schema_for!(Matrix)}));
     json!(tools)
 }
 impl Fleet {
+    fn pair(&self, p: Pair) -> Result<Reply> {
+        let android = p.android_target.unwrap_or_else(|| "android".into());
+        let ios = p.ios_target.unwrap_or_else(|| "ios".into());
+        ensure!(
+            valid_target(&android) && valid_target(&ios) && android != ios,
+            "choose two distinct valid target names"
+        );
+        let mut ios_args = serde_json::to_value(p.ios.unwrap_or_default())?;
+        ios_args["target"] = json!(ios);
+        let args = json!({"target":android,"avd":p.avd.unwrap_or_else(||"MobileRunner".into()),"read_only":p.read_only.unwrap_or(true)});
+        let start = |name: &str, params: Value, target: &str| match self.call(name, params) {
+            Ok(Reply::Text(s)) => {
+                json!({"target":target,"ok":true,"session":serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s))})
+            }
+            Ok(Reply::Image(_)) => unreachable!(),
+            Err(e) => json!({"target":target,"ok":false,"error":format!("{e:#}")}),
+        };
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| start("start_android", args, &android));
+            let second = start("start_ios", ios_args, &ios);
+            [first.join().unwrap(), second]
+        });
+        Ok(json!({"ok":results.iter().all(|r|r["ok"]==true),"results":results}).into())
+    }
     fn matrix(&self, m: Matrix) -> Result<Reply> {
         ensure!(
             (1..=8).contains(&m.targets.len()) && (1..=100).contains(&m.steps.len()),
@@ -61,7 +116,20 @@ impl Fleet {
                 == m.targets.len(),
             "duplicate target"
         );
+        if let Some(snapshot) = &m.snapshot {
+            snapshot.validate()?;
+        }
         for step in &m.steps {
+            ensure!(
+                step.arguments.is_object() && step.arguments.get("target").is_none(),
+                "put target selection in only, outside arguments"
+            );
+            if let Some(only) = &step.only {
+                ensure!(
+                    !only.is_empty() && only.iter().all(|t| m.targets.contains(t)),
+                    "only must be a non-empty subset of targets"
+                );
+            }
             ensure!(
                 matches!(
                     step.name.as_str(),
@@ -94,13 +162,26 @@ impl Fleet {
                 .collect::<Result<Vec<_>>>()?
         };
         let results = std::thread::scope(|scope| {
-            let jobs=targets.into_iter().map(|(name,slot)|{let steps=&m.steps;scope.spawn(move||{
+            let matrix = &m;
+            let jobs=targets.into_iter().map(|(name,slot)|scope.spawn(move||{
                 let mut r=slot.lock().unwrap();
-                for (i,s) in steps.iter().enumerate(){if let Err(e)=r.call(&s.name,s.arguments.clone()){
-                    return json!({"target":name,"ok":false,"failed_step":i+1,"tool":s.name,"error":format!("{e:#}")});
-                }}
-                json!({"target":name,"ok":true,"completed":steps.len()})
-            })}).collect::<Vec<_>>();
+                let mut completed=0;
+                for (i,s) in matrix.steps.iter().enumerate(){
+                    if s.only.as_ref().is_some_and(|targets|!targets.contains(name)) {continue}
+                    if let Err(e)=r.call(&s.name,s.arguments.clone()){
+                        return json!({"target":name,"ok":false,"failed_step":i+1,"tool":s.name,"error":format!("{e:#}")});
+                    }
+                    completed+=1;
+                }
+                let mut row=json!({"target":name,"ok":true,"completed":completed});
+                if let Some(options)=&matrix.snapshot {
+                    match r.inspect(options) {
+                        Ok(page)=>row["snapshot"]=page,
+                        Err(e)=>return json!({"target":name,"ok":false,"completed":completed,"tool":"snapshot","error":format!("{e:#}")}),
+                    }
+                }
+                row
+            })).collect::<Vec<_>>();
             jobs.into_iter()
                 .map(|j| j.join().unwrap())
                 .collect::<Vec<_>>()
@@ -177,6 +258,9 @@ impl Fleet {
         if name == "run_matrix" {
             return self.matrix(serde_json::from_value(args)?);
         }
+        if name == "start_pair" {
+            return self.pair(serde_json::from_value(args)?);
+        }
         let obj = args
             .as_object_mut()
             .context("arguments must be an object")?;
@@ -196,10 +280,7 @@ impl Fleet {
         }
         let target = obj.remove("target").unwrap_or(json!("main"));
         let key = target.as_str().context("target must be a name")?;
-        ensure!(
-            !key.is_empty() && key.len() <= 80 && !key.chars().any(char::is_control),
-            "invalid target name"
-        );
+        ensure!(valid_target(key), "invalid target name");
         let slot = {
             let mut slots = self.0.lock().unwrap();
             ensure!(!self.1.load(Ordering::Acquire), "runner is shutting down");
@@ -210,6 +291,7 @@ impl Fleet {
                     matches!(
                         name,
                         "start_android"
+                            | "start_ios"
                             | "attach_android"
                             | "attach_vphone"
                             | "boot_vphone"

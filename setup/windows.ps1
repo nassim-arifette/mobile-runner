@@ -69,18 +69,54 @@ switch ($Runtime) {
 'ios' {
     $dst=Join-Path $root 'vphone'
     $vms=Join-Path $dst 'vms'
-    if (!(Test-Path (Join-Path $dst '.git'))) {
-        if (!(Get-Command git -ErrorAction SilentlyContinue)) {throw 'Install Git for Windows first.'}
-        git clone --depth 1 https://github.com/atomsprout/vphone-windows.git $dst
-        if ($LASTEXITCODE) {exit $LASTEXITCODE}
+    $app=Join-Path $dst 'app'
+    $managedLauncher=Join-Path $app 'mobile-runner.ps1'
+    $package=$env:MOBILE_VPHONE_WINDOWS_DIR
+    if (!$package -and $env:LOCALAPPDATA) {
+        $default=Join-Path $env:LOCALAPPDATA 'Programs\vphone-windows'
+        if (Test-Path -LiteralPath $default -PathType Container) { $package=$default }
+    }
+    Write-Host 'vphone-windows requires Windows x64, at least 16 GB of RAM and a Vulkan GPU with VK_EXT_external_memory_host. Creating a new iOS image uses WSL2.'
+    $install='Install vphone-windows from https://github.com/atomsprout/vphone-windows/releases/latest and rerun setup ios. For a custom installation, set MOBILE_VPHONE_WINDOWS_DIR to its directory.'
+    if ($package) {
+        $package=(Resolve-Path -LiteralPath $package).Path
+        foreach ($file in 'vphone.ps1','vphone-ctl.ps1','vphone-devices.ps1','vphone-transfer-ui.ps1','bin\qemu-system-aarch64.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) {
+                throw "Missing $file under $package. $install"
+            }
+        }
+        $launcher=Join-Path $package 'vphone.ps1'
+        $qemu=Join-Path $package 'bin\qemu-system-aarch64.exe'
+    } else {
+        $launcher=Join-Path $app 'vphone.ps1'
+        if (!(Test-Path -LiteralPath (Join-Path $dst '.git')) -and !(Test-Path -LiteralPath $launcher)) {
+            throw $install
+        }
+        $qemu=$null
+        foreach ($relative in 'app\bin','_work\out\qemu-release','_work\qemu-vphone\build-opt','_work\qemu-vphone\build') {
+            $candidate=Join-Path (Join-Path $dst $relative) 'qemu-system-aarch64.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $qemu=$candidate; break }
+        }
+        if (!$qemu) {
+            throw "This checkout has no qemu-system-aarch64.exe. Build the vphone fork as described in $dst\README.md. $install"
+        }
     }
     # The upstream launcher reads resource limits from -Smp, -Mem and VPHONE_TB_SIZE.
     # Forward the Studio display settings where the launcher builds its QEMU arguments.
-    $launcher = Join-Path (Join-Path $dst 'app') 'vphone.ps1'
-    if (Test-Path -LiteralPath $launcher) {
+    if (Test-Path -LiteralPath $launcher -PathType Leaf) {
         $original = [IO.File]::ReadAllText($launcher)
         # The upstream RAM-based calculation ends with a 1 GiB floor on explicit overrides.
         $scriptText = $original.Replace('[Math]::Max(1024, [int]$env:VPHONE_TB_SIZE)', '[Math]::Max(512, [int]$env:VPHONE_TB_SIZE)')
+        if ($package) {
+            # Keep the installed helpers, DLLs and BIOS next to their original launcher.
+            # The runner owns only a patched copy in its own app directory.
+            $scriptText = $scriptText.Replace('Join-Path $PSScriptRoot ', "Join-Path '" + $package.Replace("'", "''") + "' ")
+            if ($scriptText.Contains('$PSScriptRoot') -or !$scriptText.Contains('bin\qemu-system-aarch64.exe')) {
+                throw 'Unsupported vphone-windows package layout.'
+            }
+            # A managed VM must not update the standalone UI's shared last-phone file.
+            $scriptText = $scriptText.Replace('if (Test-PhoneFolder $VM) {', 'if ($env:MOBILE_VPHONE_MANAGED -ne ''1'' -and (Test-PhoneFolder $VM)) {')
+        }
         $settings = @'
 if ($env:GFX_RES -match '^[0-9]{3,5}x[0-9]{3,5}$') { $res = $env:GFX_RES }
 $refresh = if ($env:GFX_FPS -match '^[1-9][0-9]{0,2}$') { $env:GFX_FPS } else { '30' }
@@ -122,28 +158,29 @@ if ($mobileManaged) {
 }
 '@
         }
-        if ($scriptText -cne $original) {
+        New-Item -ItemType Directory -Force $app | Out-Null
+        if (!(Test-Path -LiteralPath $managedLauncher) -or [IO.File]::ReadAllText($managedLauncher) -cne $scriptText) {
             $parseErrors = $null
             [void][Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$null, [ref]$parseErrors)
             if ($parseErrors) { throw "Cannot update vphone-windows launcher: $parseErrors" }
-            $stage = $launcher + '.' + [guid]::NewGuid().ToString()
+            $stage = $managedLauncher + '.' + [guid]::NewGuid().ToString()
             try {
                 [IO.File]::WriteAllText($stage, $scriptText, [Text.UTF8Encoding]::new($true))
-                [IO.File]::Replace($stage, $launcher, [Management.Automation.Language.NullString]::Value)
+                if (Test-Path -LiteralPath $managedLauncher) {
+                    [IO.File]::Replace($stage, $managedLauncher, [Management.Automation.Language.NullString]::Value)
+                } else {
+                    [IO.File]::Move($stage, $managedLauncher)
+                }
             } finally { Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue }
         }
     } else {
         throw "Missing vphone-windows launcher: $launcher"
     }
     New-Item -ItemType Directory -Force $vms | Out-Null
-    $readme=Join-Path $dst 'README.md'
-    $vmExample=Join-Path $vms '<iphone-name>'
-    Write-Host "vphone-windows installed & Eco-tuned in: $dst"
-    Write-Host ""
-    Write-Host "Next steps for your local Windows iPhone VM (no Mac or Xcode required):"
-    Write-Host "  1. Follow $readme to prepare the iOS VM folder (Disk.img, nvram.bin, config.plist)."
-    Write-Host "  2. Copy the VM folder to: $vmExample"
-    Write-Host "  3. Run 'mobile-runner.exe studio': the VM will be auto-detected in the sidebar."
+    Write-Host "Configured $managedLauncher with $qemu"
+    Write-Host 'iOS is not bundled. Follow https://github.com/atomsprout/vphone-windows#readme to prepare a VM with Disk.img, nvram.bin, ecid, config.plist and the boot ROMs.'
+    Write-Host "Stop the VM before launching it in Studio. Use the standard vphone-windows phone directory, a folder under $vms or set MOBILE_VPHONE_VMS to your VM directory."
+    Write-Host 'Rerun setup ios after updating vphone-windows.'
 }
 default {exit 2}
 }

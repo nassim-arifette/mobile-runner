@@ -60,7 +60,7 @@ impl Client {
             .agent
             .post(&self.url)
             .set("X-Mobile-Token", &self.token);
-        if name == "start_android" {
+        if matches!(name, "start_android" | "start_pair") {
             // A joined client may wait behind the entire Studio boot queue.
             // The timeout per boot is set on Studio, not this process.
             let seconds = (BOOT_QUEUE as u64 + 1) * 1800 + 60;
@@ -197,7 +197,7 @@ fn route(
     let call = read_limited(req.as_reader(), 1024 * 1024)
         .and_then(|bytes| Ok(serde_json::from_slice::<Call>(&bytes)?));
     match call {
-        Ok(call) if call.name == "start_android" => {
+        Ok(call) if matches!(call.name.as_str(), "start_android" | "start_pair") => {
             if let Err(
                 mpsc::TrySendError::Full((req, _)) | mpsc::TrySendError::Disconnected((req, _)),
             ) = boots.try_send((req, call))

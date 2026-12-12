@@ -97,13 +97,17 @@ struct Job {
 
 impl Job {
     fn boots_android(&self) -> bool {
-        self.request["params"]["name"] == "start_android"
+        matches!(
+            self.request["params"]["name"].as_str(),
+            Some("start_android" | "start_pair")
+        )
     }
 
     fn new(request: Value) -> Self {
         let params = &request["params"];
         let args = &params["arguments"];
         let targets = match params["name"].as_str() {
+            Some("start_pair") => crate::fleet::pair_names(args),
             Some("run_matrix") => args["targets"]
                 .as_array()
                 .into_iter()

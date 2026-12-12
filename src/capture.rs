@@ -85,7 +85,7 @@ fn resize_rgb(rgb: &[u8], w: u32, h: u32, width: u32, height: u32) -> Vec<u8> {
         let next = (row + 1).min(h as usize - 1);
         let a = &rgb[row * stride..][..stride];
         let b = &rgb[next * stride..][..stride];
-        for (pixel, &(offset, dx)) in line.chunks_exact_mut(3).zip(&columns) {
+        for (pixel, &(offset, dx)) in line.as_chunks_mut::<3>().0.iter_mut().zip(&columns) {
             // width < w guarantees the right-hand sample lies inside the row.
             let a = &a[offset..offset + 6];
             let b = &b[offset..offset + 6];

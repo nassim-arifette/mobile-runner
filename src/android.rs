@@ -630,6 +630,135 @@ impl Console {
     }
 }
 
+// ADB's smart socket runs on the host. A shell v2 request consumes one
+// connection, but avoids spawning adb and its two pipe readers for each poll,
+// gesture and screenshot. Keep the SDK client for non-local transports.
+fn local_adb_port() -> Option<u16> {
+    if std::env::var("MOBILE_ANDROID_ADB_DIRECT").as_deref() == Ok("0")
+        || std::env::var_os("ANDROID_ADB_SERVER_ADDRESS").is_some()
+    {
+        return None;
+    }
+    if let Some(socket) = std::env::var_os("ADB_SERVER_SOCKET") {
+        return socket
+            .to_str()?
+            .strip_prefix("tcp:127.0.0.1:")?
+            .parse()
+            .ok();
+    }
+    match std::env::var_os("ANDROID_ADB_SERVER_PORT") {
+        Some(port) => port.to_str()?.parse().ok(),
+        None => Some(5037),
+    }
+}
+
+struct AdbSocket {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl AdbSocket {
+    fn connect(port: u16, timeout: Duration) -> Result<Self> {
+        let deadline = Instant::now() + timeout;
+        let socket = TcpStream::connect_timeout(
+            &([127, 0, 0, 1], port).into(),
+            timeout.min(Duration::from_millis(250)),
+        )?;
+        socket.set_nodelay(true)?;
+        Ok(Self { socket, deadline })
+    }
+
+    fn remaining(&self) -> Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .context("ADB command timed out")
+    }
+
+    fn receive(&mut self, mut bytes: &mut [u8]) -> Result<()> {
+        // A stream of partial frames must not extend the command deadline.
+        while !bytes.is_empty() {
+            self.socket.set_read_timeout(Some(self.remaining()?))?;
+            let n = self.socket.read(bytes)?;
+            ensure!(n != 0, "incomplete ADB response");
+            bytes = &mut bytes[n..];
+        }
+        Ok(())
+    }
+
+    fn message(&mut self) -> Result<String> {
+        let mut size = [0; 4];
+        self.receive(&mut size)?;
+        let len = u16::from_str_radix(std::str::from_utf8(&size)?, 16)?;
+        let mut bytes = vec![0; usize::from(len)];
+        self.receive(&mut bytes)?;
+        Ok(String::from_utf8(bytes)?)
+    }
+
+    fn request(&mut self, service: &str) -> Result<()> {
+        let len = u16::try_from(service.len()).context("ADB request too long")?;
+        ensure!(!service.contains('\0'), "invalid ADB request");
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket
+            .write_all(format!("{len:04x}{service}").as_bytes())?;
+        let mut status = [0; 4];
+        self.receive(&mut status)?;
+        match &status {
+            b"OKAY" => Ok(()),
+            b"FAIL" => bail!("ADB rejected request: {}", self.message()?),
+            _ => bail!("invalid ADB status"),
+        }
+    }
+
+    fn get_state(port: u16, serial: &str) -> Result<String> {
+        // More complex serials (e.g. IPv6 addresses) are parsed by adb itself.
+        ensure!(valid_name(serial), "use SDK serial parser");
+        let mut conn = Self::connect(port, Duration::from_secs(2))?;
+        conn.request(&format!("host-serial:{serial}:get-state"))?;
+        conn.message()
+    }
+
+    fn transport(port: u16, serial: &str, timeout: Duration) -> Result<Self> {
+        let mut conn = Self::connect(port, timeout)?;
+        conn.request(&format!("host:transport:{serial}"))?;
+        Ok(conn)
+    }
+
+    fn shell(mut self, command: &str) -> Result<Vec<u8>> {
+        self.request(&format!("shell,v2,raw:{command}"))?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        loop {
+            // AOSP shell_protocol.h: stream ID, little-endian u32 size, data.
+            let mut header = [0; 5];
+            self.receive(&mut header)?;
+            let len = u32::from_le_bytes(header[1..].try_into().unwrap()) as usize;
+            let (out, limit) = match header[0] {
+                1 => (&mut stdout, crate::proc::LIMIT),
+                2 => (&mut stderr, 1024 * 1024),
+                3 if len == 1 => {
+                    let mut code = [0];
+                    self.receive(&mut code)?;
+                    if code[0] != 0 {
+                        let detail = if stderr.is_empty() { &stdout } else { &stderr };
+                        bail!(
+                            "ADB shell exited with {}: {}",
+                            code[0],
+                            String::from_utf8_lossy(&detail[..detail.len().min(2048)]).trim()
+                        );
+                    }
+                    return Ok(stdout);
+                }
+                _ => bail!("invalid ADB shell frame"),
+            };
+            let start = out.len();
+            ensure!(len <= limit - start, "ADB response exceeds {limit} bytes");
+            out.resize(start + len, 0);
+            self.receive(&mut out[start..])?;
+        }
+    }
+}
+
 pub struct Android {
     pub serial: String,
     pub info: DeviceInfo,
@@ -638,6 +767,7 @@ pub struct Android {
     // Drop the child before removing its private SDK overlays.
     _sdk_tmp: Option<tempfile::TempDir>,
     save_snapshot: bool,
+    adb_direct: Option<u16>,
     console: Option<Console>,
     console_touch: bool,
     console_capture: bool,
@@ -653,15 +783,20 @@ impl Android {
             owned: None,
             _sdk_tmp: None,
             save_snapshot: false,
+            adb_direct: None,
             console: None,
             console_touch: false,
             console_capture: false,
             last_tap: None,
         };
-        ensure!(
-            device.text(&["get-state"])?.trim() == "device",
-            "device unavailable"
-        );
+        let state = match local_adb_port()
+            .and_then(|port| AdbSocket::get_state(port, &device.serial).ok())
+        {
+            Some(state) => state,
+            // The SDK starts the local server if it is not already running.
+            None => device.text(&["get-state"])?,
+        };
+        ensure!(state.trim() == "device", "device unavailable");
         device.probe_info(None);
         Ok(device)
     }
@@ -699,10 +834,22 @@ impl Android {
                 return;
             }
         }
-        if let Ok(raw) = self.text(&[
+        let probe = [
             "shell",
             "echo M=$(getprop ro.product.model); echo F=$(getprop ro.product.manufacturer); echo R=$(getprop ro.build.version.release); echo S=$(getprop ro.build.version.sdk); echo A=$(getprop ro.product.cpu.abi); wm size",
-        ]) {
+        ];
+        // Only this read-only probe can be retried after sending. It verifies
+        // shell v2 support before enabling the direct path for other actions.
+        let raw = local_adb_port()
+            .and_then(|port| {
+                let conn =
+                    AdbSocket::transport(port, &self.serial, Duration::from_secs(15)).ok()?;
+                let raw = String::from_utf8(conn.shell(probe[1]).ok()?).ok()?;
+                self.adb_direct = Some(port);
+                Some(raw)
+            })
+            .or_else(|| self.text(&probe).ok());
+        if let Some(raw) = raw {
             let mut prop_model = String::new();
             let mut prop_mfr = String::new();
             for line in raw.lines().map(str::trim) {
@@ -712,7 +859,10 @@ impl Android {
                     prop_mfr = v.trim().to_string();
                 } else if let Some(v) = line.strip_prefix("R=").filter(|v| !v.is_empty()) {
                     info.android_version = Some(v.trim().to_string());
-                } else if let Some(v) = line.strip_prefix("S=").and_then(|v| v.trim().parse::<u32>().ok()) {
+                } else if let Some(v) = line
+                    .strip_prefix("S=")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                {
                     info.api = Some(v);
                 } else if let Some(v) = line.strip_prefix("A=").filter(|v| !v.is_empty()) {
                     info.abi = Some(v.trim().to_string());
@@ -825,6 +975,7 @@ impl Android {
             owned: Some(child),
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
+            adb_direct: None,
             console: None,
             console_touch: false,
             console_capture: false,
@@ -868,10 +1019,23 @@ impl Android {
         c
     }
     pub fn text(&self, args: &[&str]) -> Result<String> {
-        Ok(String::from_utf8(output(
-            self.cmd().args(args),
-            Duration::from_secs(15),
-        )?)?)
+        Ok(String::from_utf8(
+            self.execute(args, Duration::from_secs(15))?,
+        )?)
+    }
+    fn execute(&self, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
+        if let (Some(port), ["shell" | "exec-out", command @ ..]) = (self.adb_direct, args) {
+            let start = Instant::now();
+            if let Ok(conn) = AdbSocket::transport(port, &self.serial, timeout) {
+                // Never replay gestures after an ambiguous error or a lost exit frame.
+                return conn.shell(&command.join(" "));
+            }
+            let remaining = timeout
+                .checked_sub(start.elapsed())
+                .context("ADB connection timed out")?;
+            return output(self.cmd().args(args), remaining);
+        }
+        output(self.cmd().args(args), timeout)
     }
     fn emu(&mut self, args: &[&str]) -> Result<String> {
         if let Some(console) = &mut self.console {
@@ -986,8 +1150,8 @@ impl Android {
         } else {
             15
         };
-        Ok(String::from_utf8(output(
-            self.cmd().args(["shell", &script]),
+        Ok(String::from_utf8(self.execute(
+            &["shell", &script],
             Duration::from_secs(seconds),
         )?)?)
     }
@@ -1061,10 +1225,7 @@ impl Android {
             }
             self.console_capture = false;
         }
-        output(
-            self.cmd().args(["exec-out", "screencap", "-p"]),
-            Duration::from_secs(15),
-        )
+        self.execute(&["exec-out", "screencap", "-p"], Duration::from_secs(15))
     }
     pub fn key(&self, key: &str) -> Result<()> {
         let code = match key {
@@ -1257,6 +1418,7 @@ mod tests {
             owned: None,
             _sdk_tmp: None,
             save_snapshot: false,
+            adb_direct: None,
             console: Some(console),
             console_touch: true,
             console_capture: true,

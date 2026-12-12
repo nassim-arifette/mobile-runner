@@ -10,6 +10,7 @@ import unittest
 
 SETUP = Path(__file__).resolve().parents[1] / "setup"
 PS = shutil.which("powershell.exe") or shutil.which("pwsh")
+PS_FILE = [PS, "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File"]
 LINUX = """#!/bin/bash
 set -euo pipefail
 VM=${1:?usage: run-vphone.sh <vm-dir>}
@@ -42,26 +43,32 @@ class LauncherTest(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "vphone/.git").mkdir(parents=True)
         self.env = dict(os.environ, MOBILE_RUNNER_HOME=tmp.name, MOBILE_VPHONE_MANAGED="1",
-                        MOBILE_VPHONE_HEADLESS="1", READY=str(self.root / "ready"))
+                        MOBILE_VPHONE_HEADLESS="1", READY=str(self.root / "ready"),
+                        LOCALAPPDATA=tmp.name)
+        self.env.pop("MOBILE_VPHONE_WINDOWS_DIR", None)
+        self.env.pop("QEMU", None)
         for vm in ("one", "two"):
             (self.root / vm).mkdir()
             (self.root / vm / "Disk.img").touch()
 
     def patch(self, command, path, source):
         launcher = self.root / "vphone" / path
+        managed = launcher.with_name("mobile-runner" + launcher.suffix)
         launcher.parent.mkdir(exist_ok=True)
         launcher.write_text("# unknown launcher")
         failed = subprocess.run(command + ["ios"], env=self.env, capture_output=True, timeout=15)
         self.assertNotEqual(failed.returncode, 0)
         self.assertEqual(launcher.read_text(), "# unknown launcher")
+        self.assertFalse(managed.exists())
         launcher.write_text(source)
         for attempt in range(2):
             subprocess.run(command + ["ios"], env=self.env, stdout=subprocess.DEVNULL,
                            check=True, timeout=15)
             if attempt == 0:
-                first = launcher.read_bytes()
-        self.assertEqual(launcher.read_bytes(), first, "setup must be idempotent")
-        return launcher
+                first = managed.read_bytes()
+        self.assertEqual(launcher.read_text(), source)
+        self.assertEqual(managed.read_bytes(), first, "setup must be idempotent")
+        return managed
 
     def hold(self, vm):
         ready = Path(self.env["READY"])
@@ -93,7 +100,23 @@ class LauncherTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 7, "managed boot used global guard")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
+    def test_linux_reports_incompatible_qemu(self):
+        (self.root / "vphone/run-vphone.sh").write_text(LINUX)
+        qemu = self.root / "ordinary-qemu"
+        qemu.write_text("#!/bin/sh\necho 'virt Ordinary ARM virtual machine'\n")
+        qemu.chmod(0o700)
+        result = subprocess.run(["bash", SETUP / "linux.sh", "ios"], capture_output=True,
+                                env={**self.env, "QEMU": str(qemu)}, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"./setup/setup.sh", result.stderr)
+        self.assertEqual((self.root / "vphone/run-vphone.sh").read_text(), LINUX)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_raw_and_overlay(self):
+        qemu = self.root / "vphone/qemu/build/qemu-system-aarch64"
+        qemu.parent.mkdir(parents=True)
+        qemu.write_text("#!/bin/sh\necho 'vresearch101 Test machine'\n")
+        qemu.chmod(0o700)
         launcher = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh", LINUX)
         self.run_vm, self.expected = ["bash", launcher], "2 4G"
         first = self.hold("one")
@@ -112,7 +135,10 @@ class LauncherTest(unittest.TestCase):
 
     @unittest.skipUnless(PS, "requires PowerShell")
     def test_managed_windows_vm(self):
-        command = [PS, "-NoProfile", "-File"]
+        command = PS_FILE
+        qemu = self.root / "vphone/_work/out/qemu-release/qemu-system-aarch64.exe"
+        qemu.parent.mkdir(parents=True)
+        qemu.touch()
         launcher = self.patch(command + [SETUP / "windows.ps1"], "app/vphone.ps1", WINDOWS)
         self.run_vm, self.expected = command + [launcher, "-VM"], "0"
         first = self.hold("one")
@@ -123,6 +149,30 @@ class LauncherTest(unittest.TestCase):
         self.env["MOBILE_VPHONE_MANAGED"] = "0"
         self.assertEqual(subprocess.run(self.run_vm + [self.root / "one"], env=self.env,
                                         timeout=8).returncode, 7)
+
+    @unittest.skipUnless(PS, "requires PowerShell")
+    def test_installed_windows_package(self):
+        package = self.root / "runner's Windows installation"
+        self.env["MOBILE_VPHONE_WINDOWS_DIR"] = str(package)
+        (package / "bin").mkdir(parents=True)
+        for helper in ("vphone-ctl.ps1", "vphone-devices.ps1", "vphone-transfer-ui.ps1"):
+            (package / helper).touch()
+        source = WINDOWS.replace("function Get-Process", r"""
+$Qemu = Join-Path $PSScriptRoot 'bin\qemu-system-aarch64.exe'
+if (!(Test-Path -LiteralPath $Qemu)) { throw 'Package path was lost' }
+function Get-Process""")
+        launcher = package / "vphone.ps1"
+        launcher.write_text(source)
+        command = PS_FILE + [SETUP / "windows.ps1", "ios"]
+        failed = subprocess.run(command, env=self.env, capture_output=True, timeout=15)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"qemu-system-aarch64.exe", failed.stderr)
+        (package / "bin/qemu-system-aarch64.exe").touch()
+        subprocess.run(command, env=self.env, stdout=subprocess.DEVNULL, check=True, timeout=15)
+        self.assertEqual(launcher.read_text(), source)
+        managed = self.root / "vphone/app/mobile-runner.ps1"
+        self.run_vm, self.expected = PS_FILE + [managed, "-VM"], "0"
+        self.release(self.hold("one"))
 
 
 if __name__ == "__main__":

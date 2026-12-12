@@ -1,0 +1,195 @@
+"""MCP tests with a simulated local Appium child. No SDK, Xcode or phone needed.
+
+Run python3 tests/appium.py PATH_TO_BINARY.
+"""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+ELEMENT = {"element-6066-11e4-a52e-4f735466cecf": "field_1"}
+XML = '<App>' + '<Button name="other" visible="true"/>' * 1000 + (
+    '<Text label="Ready" visible="true"/><Text label="100%"/><Text label="Hidden" visible="false"/></App>')
+LOG = threading.Lock()
+
+
+def record(**entry):
+    with LOG, open("calls.jsonl", "a", encoding="utf-8") as log:
+        print(json.dumps(entry), file=log)
+
+
+class Fixture(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, value, status=200):
+        data = json.dumps({"value": value}).encode()
+        record(route=self.route, body=self.body, size=len(data), client=self.client_address[1])
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def dispatch(self):
+        assert self.path.startswith(self.server.prefix + "/")
+        self.route = route = self.path[len(self.server.prefix):]
+        self.body = None
+        if self.command == "POST":
+            self.body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if route == "/status":
+            return self.reply({"ready": True})
+        if route == "/session":
+            device = self.body["capabilities"]["alwaysMatch"]["appium:deviceName"]
+            if self.server.barrier:
+                self.server.barrier.wait(timeout=8)
+            caps = {} if device == "legacy" else {"pixelRatio": 3}
+            return self.reply({"sessionId": device, "capabilities": caps})
+        if self.command == "DELETE":
+            return self.reply(None)
+        if route.endswith("/execute/sync"):
+            return self.reply({"scale": 2} if self.body["script"] == "mobile: deviceScreenInfo" else None)
+        if route.endswith("/elements"):
+            if "/legacy/" in route:
+                return self.reply({"error": "invalid selector", "message": "unsupported"}, 400)
+            if "/lost/" in route:
+                return self.reply({"error": "invalid session id", "message": "session lost"}, 404)
+            return self.reply([] if "Hidden" in self.body["value"] else [ELEMENT])
+        if route.endswith("/source"):
+            return self.reply(XML)
+        if route.endswith("/element/active"):
+            return self.reply({"ELEMENT": "../bad"} if "/bad/" in route else ELEMENT)
+        if route.endswith("/element/field_1/value"):
+            return self.reply(None)
+        self.send_error(404)
+
+    do_GET = do_POST = do_DELETE = dispatch
+
+
+def serve():
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    assert args["--address"] == "127.0.0.1" and args["--use-drivers"] == "xcuitest"
+    assert args["--base-path"].startswith("/mr-")
+    with ThreadingHTTPServer(("127.0.0.1", int(args["--port"])), Fixture) as server:
+        record(route="server", port=server.server_port)
+        server.prefix = args["--base-path"]
+        server.barrier = threading.Barrier(2) if os.environ["TEST_PARALLEL"] == "1" else None
+        server.serve_forever()
+
+
+def run_calls(*steps, parallel=False, predicates=True):
+    frames = [{"jsonrpc": "2.0", "id": index, "method": "tools/call",
+               "params": {"name": name, "arguments": args}}
+              for index, (name, args) in enumerate(steps)]
+    with tempfile.TemporaryDirectory() as folder:
+        # Python runs this file as "python server --address ...". No shim
+        # process or shell is needed, even on Windows.
+        root = Path(folder)
+        (root / "server").write_bytes(Path(__file__).read_bytes())
+        env = dict(os.environ, MOBILE_RUNNER_HOME=folder, MOBILE_APPIUM_BIN=sys.executable,
+                   MOBILE_APPIUM_URL="http://127.0.0.1:1", MOBILE_MCP_WORKERS="2" if parallel else "1",
+                   MOBILE_APPIUM_PREDICATES=str(int(predicates)), TEST_PARALLEL=str(int(parallel)))
+        proc = subprocess.run([BINARY, "mcp"], env=env, cwd=folder, capture_output=True,
+                              input=b"".join(json.dumps(f).encode()+b"\n" for f in frames), timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        replies = {item["id"]: item["result"] for item in map(json.loads, proc.stdout.splitlines())}
+        log = root / "calls.jsonl"
+        events = [json.loads(s) for s in log.read_text().splitlines()] if log.exists() else []
+        return [replies[i] for i in range(len(steps))], events
+
+
+class AppiumTests(unittest.TestCase):
+    def test_two_simulators_share_one_local_server(self):
+        replies, events = run_calls(
+            ("start_ios", {"target": "one", "device": "sim1"}),
+            ("start_ios", {"target": "two", "device": "sim2"}), parallel=True)
+        self.assertTrue(all(not r.get("isError") for r in replies), replies)
+        servers = [e for e in events if e["route"] == "server"]
+        self.assertEqual(len(servers), 1)
+        port = servers[0]["port"]
+        caps = [e["body"]["capabilities"]["alwaysMatch"] for e in events if e["route"] == "/session"]
+        self.assertEqual(len({c["appium:derivedDataPath"] for c in caps}), 2)
+        self.assertEqual(len({port} | {c[key] for c in caps for key in
+                                      ("appium:wdaLocalPort", "appium:mjpegServerPort")}), 5)
+        self.assertTrue(all(c["appium:wdaBindingIP"] == "127.0.0.1" for c in caps))
+        self.assertCountEqual([e["route"] for e in events], [
+            "server", "/status", "/session", "/session", "/session/sim1", "/session/sim2"])
+        with socket.socket() as sock:
+            sock.settimeout(1)
+            self.assertNotEqual(sock.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_reject_duplicate_and_release_for_reuse(self):
+        sim = "12345678-2222-3333-4444-ABCDEF012345"
+        start = ("start_ios", {"device": "phone", "udid": sim})
+        replies, events = run_calls(start, ("start_ios", {"target": "same", "device": "other",
+                                                          "udid": sim.lower()}), ("stop", {}), start)
+        self.assertEqual([bool(r.get("isError")) for r in replies], [False, True, False, False])
+        paths = [e["body"]["capabilities"]["alwaysMatch"]["appium:derivedDataPath"]
+                 for e in events if e["route"] == "/session"]
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(paths[0], paths[1])
+
+    def test_invalid_identifier_and_port(self):
+        replies, events = run_calls(
+            ("start_ios", {"device": "phone", "udid": "auto"}),
+            ("start_ios", {"device": "phone", "wda_local_port": 9000, "mjpeg_server_port": 9000}))
+        self.assertTrue(all(r["isError"] for r in replies))
+        self.assertFalse(events)
+
+    def test_wait_payload_and_unicode_text(self):
+        wait = ("wait_for", {"label": "Ready", "timeout_ms": 0})
+        sizes = {}
+        for enabled in (False, True):
+            replies, events = run_calls(
+                ("start_ios", {"device": "sim"}), wait,
+                ("wait_for", {"label": "Hidden", "timeout_ms": 0}),
+                ("type_text", {"text": "écran %s ☃"}), ("tap", {"x": 90, "y": 120}),
+                predicates=enabled)
+            self.assertEqual([bool(r.get("isError")) for r in replies], [False, False, True, False, False])
+            self.assertEqual(len({e["client"] for e in events if e["route"].startswith("/session")}), 1)
+            first = events[3]
+            self.assertEqual(first["route"], "/session/sim/" + ("elements" if enabled else "source"))
+            if enabled:
+                self.assertEqual(first["body"]["using"], "-ios predicate string")
+                self.assertIn("visible == 1", first["body"]["value"])
+            sizes[enabled] = first["size"]
+            self.assertEqual(events[6]["body"], {"text": "écran %s ☃"})
+            self.assertEqual(events[7]["body"]["args"], [{"x": 30, "y": 40}])
+        self.assertLess(sizes[True] * 100, sizes[False])
+        print(f"Simulated wait, HTTP response body bytes: XML {sizes[False]}, predicate {sizes[True]}")
+
+    def test_unsupported_predicate_falls_back_once(self):
+        wait = ("wait_for", {"label": "Ready", "timeout_ms": 0})
+        replies, events = run_calls(("start_ios", {"device": "legacy"}), wait, wait)
+        self.assertTrue(all(not r.get("isError") for r in replies), replies)
+        self.assertEqual([e["route"].split("/")[-1] for e in events[3:-1]],
+                         ["sync", "elements", "source", "source"])
+
+    def test_only_ambiguous_label_uses_xml_and_errors_are_preserved(self):
+        replies, events = run_calls(("start_ios", {"device": "lost"}),
+                                   ("wait_for", {"label": "100%"}),
+                                   ("wait_for", {"label": "Ready"}),
+                                   ("stop", {}), ("start_ios", {"device": "bad"}),
+                                   ("type_text", {"text": "hello"}))
+        self.assertEqual([bool(r.get("isError")) for r in replies], [False, False, True, False, False, True])
+        self.assertIn("session lost", replies[2]["content"][0]["text"])
+        self.assertEqual(sum(e["route"].endswith("/source") for e in events), 1)
+        self.assertFalse(any(e["route"].endswith("/value") for e in events))
+
+
+if __name__ == "__main__":
+    if Path(sys.argv[0]).name == "server":
+        serve()
+    else:
+        BINARY = str(Path(sys.argv.pop(1)).resolve())
+        unittest.main()

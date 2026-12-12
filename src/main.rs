@@ -5,6 +5,7 @@ mod capture;
 mod fleet;
 mod mcp;
 mod proc;
+mod snapshot;
 mod studio;
 mod vphone;
 mod vphoned;
@@ -42,8 +43,8 @@ fn run_scenario(f: &Fleet, path: String, dir: PathBuf) -> Result<()> {
             }
         };
         println!("{}", json!({"step":n,"tool":step.name,"result":value}));
-        if step.name == "run_matrix" && value["ok"] == false {
-            bail!("matrix failed at step {n}");
+        if matches!(step.name.as_str(),"run_matrix"|"start_pair") && value["ok"] == false {
+            bail!("{} failed at step {n}",step.name);
         }
     }
     Ok(())

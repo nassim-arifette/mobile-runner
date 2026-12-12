@@ -61,7 +61,7 @@ ios)
   if [[ ! -d "$dst/.git" ]]; then
     git clone --depth 1 https://github.com/YahiaAngelo/vphone-linux.git "$dst"
   fi
-  # Apply Eco defaults directly to run-vphone.sh (4G RAM, 2 vCPUs, 512 MiB TCG cache, 30 Hz)
+  # Keep the upstream launcher intact for its own setup and VM creation tools.
   if [[ -f "$dst/run-vphone.sh" ]]; then
     command -v flock >/dev/null || { echo "Install util-linux (flock) first." >&2; exit 1; }
     launcher="$dst/run-vphone.sh"
@@ -93,22 +93,25 @@ LOCK
     grep -Fqx '# Mobile Runner: VM disk locks' "$staged"
     bash -n "$staged"
     chmod --reference="$launcher" "$staged"
-    mv "$staged" "$launcher"
+    mv "$staged" "$dst/mobile-runner.sh"
   else
     echo "Missing vphone-linux launcher in $dst." >&2
     exit 1
   fi
   mkdir -p "$dst/vms"
-  echo "vphone-linux installed & Eco-tuned in: $dst"
   if [[ -x "$dst/tools/check-host.sh" ]]; then
-    echo "--- Checking host requirements (Vulkan, RAM, vsock) ---"
-    "$dst/tools/check-host.sh" || true
+    echo "Checking Vulkan, RAM and vsock with vphone-linux's host check."
+    "$dst/tools/check-host.sh" || echo "Review the host warnings before building or booting." >&2
   fi
-  echo ""
-  echo "Next steps to create your local iPhone VM:"
-  echo "  1. Follow $dst/SETUP.md to build qemu-vphone + reims-vgpu and create your iOS VM (Disk.img)."
-  echo "  2. Place your VM folder in: $dst/vms/<iphone-name>/ (containing Disk.img)."
-  echo "  3. Run 'mobile-runner studio': the VM will be auto-detected in the sidebar."
+  qemu=${QEMU:-"$dst/qemu/build/qemu-system-aarch64"}
+  echo "See $dst/docs/SETUP.md for memory, Vulkan and vsock requirements."
+  if ! command -v "$qemu" >/dev/null || ! "$qemu" -machine help 2>/dev/null | grep -w vresearch101 >/dev/null; then
+    echo "Missing or incompatible vphone QEMU at $qemu. From $dst run ./setup/setup.sh to build it, then rerun setup ios. You can also set QEMU to a compatible binary." >&2
+    exit 1
+  fi
+  echo "Configured $dst/mobile-runner.sh with $qemu"
+  echo "iOS is not bundled. Follow docs/SETUP.md and use ./setup/create-vm.sh from $dst to prepare your VM with Disk.img, nvram.bin, ecid, config.plist and the boot ROMs."
+  echo "Stop the VM before launching it in Studio. Put the VM directory under $dst/vms or set MOBILE_VPHONE_VMS to its path."
   ;;
 *) exit 2 ;;
 esac

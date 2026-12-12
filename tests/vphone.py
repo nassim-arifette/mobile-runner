@@ -1,0 +1,176 @@
+"""MCP vphone smoke test and loopback QMP benchmark. No iOS VM needed.
+
+python -B tests/vphone.py target/release/mobile-runner [--baseline OLD_BINARY]
+
+The delay is synthetic per input command. Report includes the real 90 ms
+touch hold, MCP and loopback overhead. It does not measure guest rendering.
+"""
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import socketserver
+import statistics
+import subprocess
+import threading
+import time
+
+from benchmark import Agent
+
+
+class Qmp(socketserver.StreamRequestHandler):
+    disable_nagle_algorithm = True
+    timeout = 15
+
+    def handle(self):
+        self.wfile.write(b'{"QMP":{}}\r\n')
+        for line in self.rfile:
+            packet = json.loads(line)
+            name, args = packet["execute"], packet["arguments"]
+            result = {}
+            if name == "query-status":
+                result = {"status": "running"}
+            elif name == "screendump":
+                Path(args["filename"]).write_bytes(b"P6\n100 200\n255\n" + bytes(60000))
+            elif name == "input-send-event":
+                self.server.calls.append(args["events"])
+                time.sleep(self.server.delay)
+                self.wfile.write(b'{"event":"TEST"}\r\n')
+            elif name != "qmp_capabilities":
+                raise AssertionError(f"Unexpected QMP command: {name}")
+            self.wfile.write(json.dumps({"return": result}).encode() + b"\r\n")
+
+
+class Guest(socketserver.StreamRequestHandler):
+    disable_nagle_algorithm = True
+    timeout = 5
+
+    def handle(self):
+        assert self.rfile.readline() == b"CONNECT 1339\n"
+        self.wfile.write(b"OK 1339\n")
+        assert self.rfile.readline() == b"POST /v1/rpc HTTP/1.1\r\n"
+        headers = dict(line.split(b": ", 1) for line in iter(self.rfile.readline, b"\r\n"))
+        request = json.loads(self.rfile.read(int(headers[b"Content-Length"])))
+        method, params = request["method"], request["params"]
+        self.server.calls.append((method, params))
+        element = {"label": "Valider", "identifier": "submit", "role": "button",
+                   "visible": True, "clickable": True, "x": 17, "y": 45}
+        results = {
+            "ui.tree": {"elements": [element], "count": 1},
+            "input.paste": {"sent": 1, "method": "unicode"},
+            "ui.tap_element": {"tapped": True, "element": element},
+            "ui.wait": {"found": True, "element": element, "waited_ms": 300},
+        }
+        if method == "input.button" or params.get("text") == "lost":
+            return  # The guest received the request but its reply was lost.
+        if params.get("text") == "absent":
+            reply = {"error": {"message": "element wait timed out"}}
+        elif params.get("text") == "legacy":
+            reply = {"error": {"message": "unknown method"}}
+        else:
+            reply = {"result": results[method]}
+        body = json.dumps({"id": request["id"], **reply}).encode()
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+
+@contextlib.contextmanager
+def serve(handler):
+    with socketserver.TCPServer(("127.0.0.1", 0), handler) as server:
+        server.calls = []
+        server.endpoint = f"tcp:127.0.0.1:{server.server_address[1]}"
+        threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+
+
+def verify(call, qmp, guest):
+    def reject(why, tool, **args):
+        try:
+            call(tool, **args)
+        except RuntimeError as err:
+            assert why in str(err), err
+        else:
+            raise AssertionError(f"{tool} should have failed")
+
+    qmp.calls.clear()
+    reject("outside", "swipe", x=1, y=2, to_x=100, to_y=4)
+    reject("60000", "wait_for", label="invalid", timeout_ms=60001)
+    reject("65536", "type_text", text="é" * 32769)
+    assert not guest.calls and not qmp.calls
+    call("snapshot")
+    call("wait_for", label="Valider", timeout_ms=755)
+    call("tap_element", label="submit")
+    call("type_text", text="n°1 🎉")
+    reject("timed out", "wait_for", label="absent", timeout_ms=0)
+    reject("unknown method", "tap_element", label="legacy")
+    reject("waiting for vphoned", "tap_element", label="lost")
+    reject("waiting for vphoned", "press_key", key="lock")
+    assert guest.calls == [
+        ("ui.tree", {"visible_only": True, "max_elements": 500}),
+        ("ui.wait", {"text": "Valider", "match": "exact", "timeout_ms": 755}),
+        ("ui.tap_element", {"text": "submit", "match": "exact"}),
+        ("input.paste", {"text": "n°1 🎉"}),
+        ("ui.wait", {"text": "absent", "match": "exact", "timeout_ms": 0}),
+        ("ui.tap_element", {"text": "legacy", "match": "exact"}),
+        ("ui.tap_element", {"text": "lost", "match": "exact"}),
+        ("input.button", {"name": "power"}),
+    ], guest.calls
+    assert not qmp.calls, "A guest RPC must never be replayed via QMP"
+    call("swipe", x=1, y=2, to_x=99, to_y=199, duration_ms=20)
+    assert [len(events) for events in qmp.calls] == [3, 2, 1]
+    assert [e["data"]["value"] for e in qmp.calls[1]] == [99*32767//100, 199*32767//200]
+    assert qmp.calls[2][0]["data"] == {"button": "left", "down": False}
+
+
+def run(binary, args, baseline=False):
+    env = dict(os.environ, MOBILE_IDLE_PAUSE_SECS="0")
+    with serve(Qmp) as qmp, serve(Guest) as guest, subprocess.Popen(
+            [str(binary.resolve()), "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            qmp.delay = args.delay_ms / 1000
+            agent = Agent(proc, ["phone"])
+            agent.initialize(10)
+
+            def call(tool, **kw):
+                start = time.perf_counter()
+                agent.batch(tool, lambda _: kw, 10)
+                return (time.perf_counter() - start) * 1000
+
+            call("attach_vphone", endpoint=qmp.endpoint, control=guest.endpoint)
+            call("tap", x=1, y=1)
+            qmp.calls.clear()
+            timings = [call("tap", x=50, y=100) for _ in range(args.rounds)]
+            count = 3 if baseline else 2
+            assert len(qmp.calls) == args.rounds * count
+            for i in range(0, len(qmp.calls), count):
+                events = [event for batch in qmp.calls[i:i+count] for event in batch]
+                assert [e["type"] for e in events] == ["abs", "abs", "btn", "btn"]
+                assert [e["data"]["value"] for e in events[:2]] == [16383, 16383]
+                assert [e["data"]["down"] for e in events[2:]] == [True, False]
+            if not baseline:
+                verify(call, qmp, guest)
+            call("stop")
+            proc.stdin.close()
+            assert proc.wait(timeout=10) == 0
+            return {"taps": args.rounds, "commands_per_tap": count,
+                    "median_ms": round(statistics.median(timings), 2)}
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--delay-ms", type=int, default=20)
+    parser.add_argument("--rounds", type=int, default=20)
+    options = parser.parse_args()
+    report = {"delay_ms": options.delay_ms}
+    if options.baseline:
+        report["baseline"] = run(options.baseline, options, baseline=True)
+    report["current"] = run(options.binary, options)
+    print(json.dumps(report, indent=2))

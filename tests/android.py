@@ -22,17 +22,17 @@ def record(*event):
 
 
 def fake_emulator(args):
-    with socket.socket() as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        for port in range(5554, 5586, 2):
-            try:
-                listener.bind(("127.0.0.1", port))
-                break
-            except OSError:
-                continue
-        else:
-            raise RuntimeError("No free Android console port")
-        listener.listen()
+    # Concurrent workers with SO_REUSEADDR can both bind before either calls
+    # listen. Retry the whole bind/listen pair with a fresh socket.
+    for port in range(5554, 5586, 2):
+        try:
+            listener = socket.create_server(("127.0.0.1", port))
+            break
+        except OSError:
+            continue
+    else:
+        raise RuntimeError("No free Android console port")
+    with listener:
         serial = f"emulator-{port}"
         record("start", serial, args)
         report = args[args.index("-report-console") + 1]
@@ -105,8 +105,8 @@ class AndroidTest(unittest.TestCase):
         import base64
         import concurrent.futures
         import contextlib
-        import shutil
         import tempfile
+        import urllib.error
         import urllib.request
         from unittest.mock import patch
 
@@ -115,16 +115,18 @@ class AndroidTest(unittest.TestCase):
             for tool in ["emulator/emulator", "platform-tools/adb"]:
                 dst = home / tool
                 dst.parent.mkdir()
-                shutil.copyfile(__file__, dst)
+                dst.write_text(Path(__file__).read_text())  # Normalize CRLF for the shebang.
                 dst.chmod(0o700)
             (home / ".emulator_console_auth_token").write_text("demo-token\n")
             stack.enter_context(patch.dict(os.environ))
             for key in ["ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS"]:
                 os.environ.pop(key, None)
             owner = Agent("--studio", {
-                "ANDROID_HOME": str(home), "ANDROID_AVD_HOME": str(home), "HOME": str(home),
+                "ANDROID_HOME": str(home), "ANDROID_SDK_ROOT": str(home),
+                "ANDROID_AVD_HOME": str(home), "HOME": str(home),
                 "MOBILE_ANDROID_QUICKBOOT": "1", "MOBILE_ANDROID_BOOT_PARALLELISM": "2",
                 "MOBILE_ANDROID_CONSOLE": "1", "MOBILE_IDLE_PAUSE_SECS": "0",
+                "MOBILE_ANDROID_ADB_DIRECT": "0",  # Exercise the subprocess fallback only.
             })
             stack.callback(owner.close)
             origin, token = owner.proc.stderr.readline().strip().split()[-1].split("/#")
@@ -135,8 +137,11 @@ class AndroidTest(unittest.TestCase):
                 }}
                 req = urllib.request.Request(origin + "/call", data=json.dumps(body).encode(),
                                              headers={"X-Mobile-Token": token})
-                with urllib.request.urlopen(req, timeout=20) as response:
-                    return json.load(response)["serial"]
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as response:
+                        return json.load(response)["serial"]
+                except urllib.error.HTTPError as error:
+                    self.fail(f"Boot {target} failed ({error.code}): {error.read().decode()}")
 
             targets = ["a", "b", "c", "d"]
             with concurrent.futures.ThreadPoolExecutor(4) as pool:

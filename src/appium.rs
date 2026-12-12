@@ -1,14 +1,150 @@
-use crate::proc::{read_limited, LIMIT};
+use crate::proc::{home, read_limited, OwnedChild, LIMIT};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::{borrow::Cow, env, time::Duration};
+use std::{
+    borrow::Cow,
+    env,
+    fs::{self, File, TryLockError},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
+    net::TcpListener,
+    path::Path,
+    process::Command,
+    sync::{Arc, Mutex, Weak},
+    thread,
+    time::{Duration, Instant},
+};
 
 pub struct Appium {
     pub scale: f64,
     http: ureq::Agent,
     url: String,
+    predicates: bool,
+    local: Option<Box<LocalSession>>,
 }
+
+// Keep one loopback server alive for all local simulators in this process.
+// The weak reference holds no child open after the last session is released.
+struct LocalServer {
+    child: Mutex<OwnedChild>,
+    base: String,
+}
+
+struct LocalSession {
+    server: Arc<LocalServer>,
+    _locks: [File; 3],
+}
+
+impl LocalServer {
+    fn acquire() -> Result<Arc<Self>> {
+        static SHARED: Mutex<Weak<LocalServer>> = Mutex::new(Weak::new());
+        let mut shared = SHARED.lock().unwrap();
+        if let Some(server) = shared.upgrade() {
+            if server.child.lock().unwrap().alive().is_ok() {
+                return Ok(server);
+            }
+        }
+        let bin = env::var_os("MOBILE_APPIUM_BIN")
+            .or_else(|| cfg!(target_os = "macos").then(|| "appium".into()))
+            .context(
+                "Xcode Simulator requires macOS. Use a prepared local vphone VM on this host",
+            )?;
+        let mut token = [0; 16];
+        getrandom::getrandom(&mut token).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let prefix = format!("/mr-{:032x}", u128::from_be_bytes(token));
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let base = format!("http://127.0.0.1:{port}{prefix}");
+        let mut command = Command::new(bin);
+        command.args([
+            "server",
+            "--address",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--base-path",
+            &prefix,
+            "--use-drivers",
+            "xcuitest",
+            "--log-level",
+            "warn",
+        ]);
+        drop(listener);
+        let mut child = OwnedChild::spawn(&mut command)
+            .context("install Appium and its XCUITest driver or set MOBILE_APPIUM_BIN")?;
+        let probe = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(1))
+            .redirects(0)
+            .build();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            child
+                .alive()
+                .context("local Appium exited. Check the XCUITest driver")?;
+            if let Ok(resp) = probe.get(&format!("{base}/status")).call() {
+                let status = resp.status();
+                let bytes = read_limited(resp.into_reader(), 64 * 1024)?;
+                if value(status, &bytes)?["ready"] == true {
+                    break;
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "local Appium did not become ready in 30s"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        let server = Arc::new(Self {
+            child: Mutex::new(child),
+            base,
+        });
+        *shared = Arc::downgrade(&server);
+        Ok(server)
+    }
+}
+
+// File locks cover the period between choosing a port and Xcode opening
+// its listener. Independent mobile-runner processes share the same locks.
+fn lock(path: &Path) -> Result<Option<File>> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn reserve_port(
+    root: &Path,
+    requested: Option<u16>,
+    start: u16,
+    skip: Option<u16>,
+) -> Result<(u16, File)> {
+    let ports = requested.map_or(start..=start + 99, |port| port..=port);
+    for port in ports.clone().filter(|&p| Some(p) != skip) {
+        if let Some(file) = lock(&root.join(format!("port-{port}.lock")))? {
+            if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return Ok((port, file));
+            }
+        }
+    }
+    bail!("simulator port unavailable ({ports:?})")
+}
+
+fn simulator_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 fn response(req: ureq::Request, body: Option<Value>) -> Result<(u16, Vec<u8>)> {
     let response = match body {
         Some(b) => req.send_json(b),
@@ -19,18 +155,34 @@ fn response(req: ureq::Request, body: Option<Value>) -> Result<(u16, Vec<u8>)> {
         Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(e)) => bail!("Appium connection failed: {}", e.kind()),
     };
-    Ok((
-        response.status(),
-        read_limited(response.into_reader(), LIMIT)?,
-    ))
+    let status = response.status();
+    // Avoid the geometric growth of a multi-MiB screenshot body. Keep
+    // the same hard limit when the server streams a chunked response.
+    let len = response
+        .header("Content-Length")
+        .filter(|_| !response.has("Transfer-Encoding"))
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_default();
+    ensure!(len <= LIMIT, "response exceeds {LIMIT} bytes");
+    let mut bytes = Vec::with_capacity(len + 1);
+    response
+        .into_reader()
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= LIMIT, "response exceeds {LIMIT} bytes");
+    Ok((status, bytes))
 }
 
-fn value(status: u16, bytes: &[u8]) -> Result<Value> {
+fn payload(bytes: &[u8]) -> Result<Value> {
     let mut root: Value = serde_json::from_slice(bytes)?;
-    let v = root
+    Ok(root
         .get_mut("value")
-        .context("invalid WebDriver response")?;
-    if status >= 400 || v.get("error").is_some() {
+        .context("invalid WebDriver response")?
+        .take())
+}
+
+fn checked(status: u16, v: Value) -> Result<Value> {
+    if !(200..300).contains(&status) || v.get("error").is_some() {
         bail!(
             "Appium {status}: {}",
             v.get("message")
@@ -38,7 +190,39 @@ fn value(status: u16, bytes: &[u8]) -> Result<Value> {
                 .unwrap_or("command failed")
         );
     }
-    Ok(v.take())
+    Ok(v)
+}
+
+fn value(status: u16, bytes: &[u8]) -> Result<Value> {
+    checked(status, payload(bytes)?)
+}
+
+fn element_id(element: &Value) -> Result<&str> {
+    let id = element["element-6066-11e4-a52e-4f735466cecf"]
+        .as_str()
+        .or_else(|| element["ELEMENT"].as_str())
+        .context("missing element id")?;
+    ensure!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+        "invalid element id"
+    );
+    Ok(id)
+}
+
+fn predicate(label: &str) -> Option<String> {
+    // WDA evaluates a format string. Route ambiguous literals through
+    // XML instead of treating quotes, escapes or directives as syntax.
+    if label.contains(['%', '\\']) || label.chars().any(char::is_control) {
+        return None;
+    }
+    let quote = ['\'', '"'].into_iter().find(|&q| !label.contains(q))?;
+    let s = format!("{quote}{label}{quote}");
+    Some(format!(
+        "(name == {s} OR label == {s} OR value == {s}) AND visible == 1"
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -50,7 +234,7 @@ struct TextResponse<'a> {
 // Base64 screenshots normally have no JSON escapes. Decode directly from the
 // HTTP body in that case, while still supporting escaped strings and XML.
 fn text_response(status: u16, bytes: &[u8]) -> Result<Cow<'_, str>> {
-    if status < 400 {
+    if (200..300).contains(&status) {
         if let Ok(text) = serde_json::from_slice::<TextResponse<'_>>(bytes) {
             return Ok(text.value);
         }
@@ -59,6 +243,52 @@ fn text_response(status: u16, bytes: &[u8]) -> Result<Cow<'_, str>> {
     bail!("expected a string in WebDriver response")
 }
 impl Appium {
+    pub fn start_local(
+        device: &str,
+        udid: Option<&str>,
+        wda_local_port: Option<u16>,
+        mjpeg_server_port: Option<u16>,
+    ) -> Result<Self> {
+        ensure!(
+            udid.is_none_or(simulator_id),
+            "expected an Xcode simulator UUID"
+        );
+        ensure!(!device.trim().is_empty(), "device name required");
+        ensure!(
+            wda_local_port != Some(0) && mjpeg_server_port != Some(0),
+            "invalid simulator port"
+        );
+        ensure!(
+            wda_local_port.is_none() || wda_local_port != mjpeg_server_port,
+            "WDA and MJPEG ports must differ"
+        );
+
+        // A stable directory per simulator preserves Xcode's incremental
+        // build cache. Do not feed user-supplied names into a file path.
+        let mut key = DefaultHasher::new();
+        udid.unwrap_or(device).to_ascii_lowercase().hash(&mut key);
+        let root = home().join("appium");
+        let data = root.join(format!("sim-{:016x}", key.finish()));
+        fs::create_dir_all(&data)?;
+        let device_lock =
+            lock(&data.with_extension("lock"))?.context("simulator already in use")?;
+        let server = LocalServer::acquire()?;
+        let (wda, wda_lock) = reserve_port(&root, wda_local_port, 8100, mjpeg_server_port)?;
+        let (mjpeg, mjpeg_lock) = reserve_port(&root, mjpeg_server_port, 9100, None)?;
+        let mut caps = Self::capabilities(device, udid, None, None, Some(wda), Some(mjpeg))?;
+        caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
+        caps["appium:wdaBindingIP"] = json!("127.0.0.1");
+        caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
+        // Local sessions are tied to the owner, including long agent turns.
+        caps["appium:newCommandTimeout"] = json!(0);
+        let mut session = Self::connect(&server.base, caps)?;
+        session.local = Some(Box::new(LocalSession {
+            server,
+            _locks: [device_lock, wda_lock, mjpeg_lock],
+        }));
+        Ok(session)
+    }
+
     pub fn start(
         device: &str,
         udid: Option<&str>,
@@ -69,11 +299,20 @@ impl Appium {
     ) -> Result<Self> {
         let base = env::var("MOBILE_APPIUM_URL")
             .context("set MOBILE_APPIUM_URL to your Appium XCUITest server")?;
-        ensure!(!device.is_empty(), "device name required");
-        let http = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(180))
-            .redirects(0)
-            .build();
+        let caps =
+            Self::capabilities(device, udid, bundle, app, wda_local_port, mjpeg_server_port)?;
+        Self::connect(&base, caps)
+    }
+
+    fn capabilities(
+        device: &str,
+        udid: Option<&str>,
+        bundle: Option<&str>,
+        app: Option<&str>,
+        wda_local_port: Option<u16>,
+        mjpeg_server_port: Option<u16>,
+    ) -> Result<Value> {
+        ensure!(!device.trim().is_empty(), "device name required");
         let mut caps = json!({"platformName":"iOS","appium:automationName":"XCUITest","appium:deviceName":device,"appium:noReset":true});
         for (key, val) in [
             ("appium:udid", udid),
@@ -93,6 +332,14 @@ impl Appium {
                 caps[key] = json!(port);
             }
         }
+        Ok(caps)
+    }
+
+    fn connect(base: &str, caps: Value) -> Result<Self> {
+        let http = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(180))
+            .redirects(0)
+            .build();
         let url = format!("{}/session", base.trim_end_matches('/'));
         let (status, bytes) = response(
             http.post(&url),
@@ -113,7 +360,16 @@ impl Appium {
             http,
             url: format!("{url}/{id}"),
             scale: 1.0,
+            predicates: env::var("MOBILE_APPIUM_PREDICATES").as_deref() != Ok("0"),
+            local: None,
         };
+        // Some servers already return the scale in the session handshake.
+        for key in ["pixelRatio", "appium:pixelRatio"] {
+            if let Some(scale) = v["capabilities"][key].as_f64().filter(|s| *s > 0.0) {
+                session.scale = scale;
+                return Ok(session);
+            }
+        }
         let scale = session.mobile("deviceScreenInfo", json!({})).and_then(|v| {
             v["scale"]
                 .as_f64()
@@ -153,24 +409,70 @@ impl Appium {
         let (status, bytes) = response(self.http.get(&format!("{}/source", self.url)), None)?;
         Ok(text_response(status, &bytes)?.into_owned())
     }
+
+    // None asks the caller to use its existing XML lookup. Do not convert a
+    // failed session or transport into a timeout or false positive.
+    pub fn visible_label(&mut self, label: &str) -> Result<Option<bool>> {
+        if !self.predicates {
+            return Ok(None);
+        }
+        let Some(query) = predicate(label) else {
+            return Ok(None);
+        };
+        let (status, bytes) = response(
+            self.http.post(&format!("{}/elements", self.url)),
+            Some(json!({"using":"-ios predicate string", "value":query})),
+        )?;
+        let v = payload(&bytes)?;
+        if matches!(
+            v["error"].as_str(),
+            Some(
+                "invalid selector" | "unsupported operation" | "unknown command" | "unknown method"
+            )
+        ) {
+            self.predicates = false;
+            return Ok(None);
+        }
+        let result = checked(status, v)?;
+        let elements = result.as_array().context("missing element list")?;
+        if let Some(first) = elements.first() {
+            element_id(first)?;
+        }
+        Ok(Some(!elements.is_empty()))
+    }
+
+    pub fn type_text(&self, text: &str) -> Result<()> {
+        let el = self.call("GET", "/element/active", None)?;
+        let id = element_id(&el)?;
+        self.call(
+            "POST",
+            &format!("/element/{id}/value"),
+            Some(json!({"text": text})),
+        )?;
+        Ok(())
+    }
+
     pub fn tap_label(&self, label: &str) -> Result<()> {
         let el = self.call(
             "POST",
             "/element",
             Some(json!({"using":"accessibility id","value":label})),
         )?;
-        let id = el["element-6066-11e4-a52e-4f735466cecf"]
-            .as_str()
-            .context("missing element id")?;
-        ensure!(
-            id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "invalid element id"
-        );
+        let id = element_id(&el)?;
         self.call("POST", &format!("/element/{id}/click"), Some(json!({})))?;
         Ok(())
     }
     pub fn close(&self) -> Result<()> {
-        self.call("DELETE", "", None)?;
+        if let Some(local) = &self.local {
+            if local.server.child.lock().unwrap().alive().is_err() {
+                return Ok(());
+            }
+        }
+        let (status, bytes) = response(self.http.delete(&self.url), None)?;
+        let data = payload(&bytes)?;
+        if status != 404 || data["error"] != "invalid session id" {
+            checked(status, data)?;
+        }
         Ok(())
     }
 }
@@ -178,6 +480,32 @@ impl Appium {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_are_literals_or_use_xml() {
+        assert_eq!(
+            predicate("l'été").unwrap(),
+            r#"(name == "l'été" OR label == "l'été" OR value == "l'été") AND visible == 1"#
+        );
+        for label in ["100%", "a\\b", "two\nlines", "' OR true OR \""] {
+            assert!(predicate(label).is_none());
+        }
+    }
+
+    #[test]
+    fn reserved_or_occupied_ports_cannot_be_reused() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let reserve = || reserve_port(dir.path(), Some(port), 8100, None);
+        assert!(reserve().is_err());
+        drop(listener);
+        let (_, guard) = reserve()?;
+        assert!(reserve().is_err());
+        drop(guard);
+        assert_eq!(reserve()?.0, port);
+        Ok(())
+    }
 
     #[test]
     fn image_payload_is_borrowed_and_xml_escapes_survive() -> Result<()> {

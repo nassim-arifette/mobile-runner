@@ -310,6 +310,13 @@ impl Appium {
         caps["appium:wdaBindingIP"] = json!("127.0.0.1");
         caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
         caps["appium:wdaLaunchTimeout"] = json!(120000);
+        // Appium can restart an already booted, headless simulator just to
+        // display its window. Opt in only on dedicated test hosts because
+        // XCUITest may close other Simulator UI windows in headless mode.
+        if env::var("MOBILE_IOS_HEADLESS").as_deref() == Ok("1") {
+            caps["appium:isHeadless"] = json!(true);
+            caps["appium:simulatorStartupTimeout"] = json!(240000);
+        }
         // Local sessions are tied to the owner, including long agent turns.
         caps["appium:newCommandTimeout"] = json!(0);
         let mut session = Self::connect(&server.base, caps)?;
@@ -436,6 +443,18 @@ impl Appium {
             "/execute/sync",
             Some(json!({"script":format!("mobile: {command}"),"args":[args]})),
         )
+    }
+    pub fn install(&self, app: &str) -> Result<()> {
+        let path = if self.local.is_some() && !app.contains("://") {
+            ensure!(!app.trim().is_empty(), "empty simulator app path");
+            json!(Path::new(app)
+                .canonicalize()
+                .context("simulator app path")?)
+        } else {
+            json!(app)
+        };
+        self.mobile("installApp", json!({"app":path}))?;
+        Ok(())
     }
     pub fn screenshot(&self) -> Result<Vec<u8>> {
         let (status, bytes) = response(self.http.get(&format!("{}/screenshot", self.url)), None)?;

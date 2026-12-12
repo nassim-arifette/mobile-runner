@@ -39,6 +39,20 @@ Only the selected accessibility page is compared. A change can be unrelated to t
 
 Call `stop` per target. An owned Android emulator stops. A vphone session detaches and leaves its VM running. Save its endpoint and control for `attach_vphone`. Stopping the last local Appium session releases the server. Xcode can keep the simulator booted.
 
+## Run the same test on Android and iPhone
+
+The [paired counter](examples/pair-counter.json) installs two native builds with the same application ID, waits for **Count 0**, taps it and requires **Count 1** on both devices. The CLI writes one screenshot per target. On a Mac with a disposable Android 15 AVD, Android SDK 35, Xcode, a compatible iPhone simulator (iOS 17+) and the local XCUITest driver, run from the project root:
+
+```bash
+COMPILE_SDK=35 BUILD_TOOLS=35.0.1 bash tests/counter/build.sh
+bash tests/counter-ios/build.sh
+target/release/mobile-runner run examples/pair-counter.json artifacts/pair
+```
+
+Set `ios.udid` in the first step to pick a specific Xcode device. For x86Sim, select `ios.x86sim` and supply a compatible simulator build. For vphone, select `ios.path` and substitute a compatible development IPA. Match the accessibility labels and build IDs in the scenario. Each engine has different build requirements.
+
+Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
+
 ## Using x86Sim
 
 The adapter targets [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2). It needs a named, prepared phone for app tests. You can check the server connection before preparing any phone. On Linux, place `x86sim` on PATH or set `MOBILE_X86SIM_BIN` to your executable or AppImage. On Windows, point to an executable **inside WSL2**. Example for PowerShell, with your own distribution and path:

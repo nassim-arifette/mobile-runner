@@ -22,7 +22,8 @@ pub struct Fleet(
 struct Matrix {
     targets: Vec<String>,
     steps: Vec<MatrixStep>,
-    /// Include a fresh compact UI snapshot after the last successful step.
+    /// Include a compact UI snapshot at the last successful step. A final
+    /// Android wait_for returns the matched screen, before it can change.
     snapshot: Option<Snapshot>,
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -174,17 +175,18 @@ impl Fleet {
             let matrix = &m;
             let jobs=targets.into_iter().map(|(name,slot)|scope.spawn(move||{
                 let mut r=slot.lock().unwrap();
+                let mut run=actions::MatrixRun::new(&mut r);
                 let mut completed=0;
                 for (i,s) in matrix.steps.iter().enumerate(){
                     if s.only.as_ref().is_some_and(|targets|!targets.contains(name)) {continue}
-                    if let Err(e)=r.call(&s.name,s.arguments.clone()){
+                    if let Err(e)=run.step(&s.name,s.arguments.clone()){
                         return json!({"target":name,"ok":false,"failed_step":i+1,"tool":s.name,"error":format!("{e:#}")});
                     }
                     completed+=1;
                 }
                 let mut row=json!({"target":name,"ok":true,"completed":completed});
                 if let Some(options)=&matrix.snapshot {
-                    match r.inspect(options) {
+                    match run.finish(options) {
                         Ok(page)=>row["snapshot"]=page,
                         Err(e)=>return json!({"target":name,"ok":false,"completed":completed,"tool":"snapshot","error":format!("{e:#}")}),
                     }

@@ -120,6 +120,60 @@ pub struct Runner {
     device: Option<Device>,
     last_active: Instant,
 }
+
+/// One target's uninterrupted steps, under its session lock. A successful
+/// Android wait can supply the very next hit test or the final snapshot.
+/// Never keep coordinates or XML on Runner across agent calls.
+pub(crate) struct MatrixRun<'a> {
+    runner: &'a mut Runner,
+    matched: Option<(String, String)>,
+}
+
+impl<'a> MatrixRun<'a> {
+    pub(crate) fn new(runner: &'a mut Runner) -> Self {
+        Self {
+            runner,
+            matched: None,
+        }
+    }
+
+    pub(crate) fn step(&mut self, name: &str, args: Value) -> Result<()> {
+        let last = self.matched.take();
+        let r = &mut self.runner;
+        if name == "wait_for" && matches!(r.device, Some(Device::Android(_))) {
+            let wait: Wait = serde_json::from_value(args).context("invalid tool arguments")?;
+            r.resume_if_paused()?;
+            let xml = r.await_label(&wait)?;
+            r.last_active = Instant::now();
+            self.matched = xml.map(|xml| (wait.label, xml));
+            return Ok(());
+        }
+        if let ("tap_element", Some((label, xml))) = (name, last) {
+            let element: Element =
+                serde_json::from_value(args).context("invalid tool arguments")?;
+            if element.label == label {
+                let (x, y) = android::center(&xml, &label)?;
+                let Device::Android(device) = r.current()? else {
+                    bail!("Android session changed during matrix")
+                };
+                device.tap(x, y)?;
+            } else {
+                r.tap_element(element)?;
+            }
+            r.last_active = Instant::now();
+            return Ok(());
+        }
+        r.call(name, args)?;
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, options: &Snapshot) -> Result<Value> {
+        match self.matched {
+            Some((_, xml)) => snapshot::xml(&xml, None, options),
+            None => self.runner.inspect(options),
+        }
+    }
+}
 impl Default for Runner {
     fn default() -> Self {
         Self {
@@ -658,9 +712,7 @@ impl Runner {
     fn install(&mut self, a: App) -> Result<Reply> {
         match self.current()? {
             Device::Android(d) => d.install(Path::new(&a.path))?,
-            Device::Remote(d) => {
-                d.mobile("installApp", json!({"app":a.path}))?;
-            }
+            Device::Remote(d) => d.install(&a.path)?,
             Device::Vphone(d) => d.install(Path::new(&a.path))?,
             Device::X86Sim(d) => d.install(Path::new(&a.path))?,
         }
@@ -861,12 +913,16 @@ impl Runner {
         Ok(done())
     }
     fn wait_for(&mut self, a: Wait) -> Result<Reply> {
+        self.await_label(&a)?;
+        Ok(done())
+    }
+    fn await_label(&mut self, a: &Wait) -> Result<Option<String>> {
         ensure!(!a.label.is_empty(), "label cannot be empty");
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
         if let Device::X86Sim(d) = self.current()? {
             ensure!(a.poll_ms.is_none(), "x86Sim controls polling. Omit poll_ms");
             d.wait_for(&a.label, timeout)?;
-            return Ok(done());
+            return Ok(None);
         }
         if let Device::Vphone(d) = self.current()? {
             ensure!(
@@ -874,7 +930,7 @@ impl Runner {
                 "vphoned controls the poll interval. Omit poll_ms"
             );
             d.wait_for(&a.label, timeout)?;
-            return Ok(done());
+            return Ok(None);
         }
         let until = Instant::now() + timeout;
         let mut interval = a.poll_ms.unwrap_or(100).clamp(50, 5000);
@@ -883,13 +939,15 @@ impl Runner {
                 Device::Remote(d) => d.visible_label(&a.label)?,
                 _ => None,
             };
-            let visible = if let Some(found) = found {
-                found
-            } else {
+            if found == Some(true) {
+                return Ok(None);
+            }
+            if found.is_none() {
                 let xml = self.xml()?;
                 let doc = roxmltree::Document::parse(&xml)?;
-                doc.descendants().any(|n| {
+                if doc.descendants().any(|n| {
                     n.attribute("visible") != Some("false")
+                        && n.attribute("displayed") != Some("false")
                         && [
                             "text",
                             "content-desc",
@@ -900,10 +958,9 @@ impl Runner {
                         ]
                         .iter()
                         .any(|key| n.attribute(*key) == Some(a.label.as_str()))
-                })
-            };
-            if visible {
-                return Ok(done());
+                }) {
+                    return Ok(Some(xml));
+                }
             }
             let remaining = until.saturating_duration_since(Instant::now());
             ensure!(!remaining.is_zero(), "timed out waiting for {:?}", a.label);

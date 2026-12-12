@@ -3,6 +3,8 @@
 Run python3 tests/ios_simulator.py target/release/mobile-runner on a test
 machine with Appium, XCUITest and a stopped iPhone. The default Settings
 title assumes an English runtime. Override IOS_SETTINGS_TITLE if needed.
+Pass the test counter.app as a second argument to install and test it
+instead. Use a disposable simulator for the latter.
 """
 import base64
 import json
@@ -29,7 +31,20 @@ def choose_phone(binary, env):
                                       s["device"].startswith("iPhone SE")))
 
 
-def exercise(binary, env, udid):
+def counter_steps(app):
+    scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
+    matrix = json.loads(scenario.read_text())[1]["arguments"]
+    steps = []
+    for step in matrix["steps"]:
+        if "ios" not in step.pop("only", ["ios"]):
+            continue
+        if step["name"] == "install":
+            step["arguments"]["path"] = str(app)
+        steps.append(step)
+    return {"targets":["main"], "steps":steps, "snapshot":matrix["snapshot"]}
+
+
+def exercise(binary, env, udid, app):
     # One MCP worker keeps the final, fleet-wide sessions request after stop.
     steps = [
         ("start_ios", {"udid": udid}),
@@ -40,6 +55,8 @@ def exercise(binary, env, udid):
         ("stop", {}),
         ("sessions", {}),
     ]
+    if app:
+        steps[1:3] = [("run_matrix", counter_steps(app)), ("wait_for", {"label":"Count 1"})]
     frames = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
                "params": {"name": name, "arguments": args}}
               for i, (name, args) in enumerate(steps)]
@@ -70,11 +87,15 @@ def exercise(binary, env, udid):
 
     session = json.loads(content(0)["text"])
     assert session["local"] and session["udid"] == udid and session["scale"] > 0
+    if app:
+        run = json.loads(content(1)["text"])
+        assert run["ok"] and run["results"][0]["snapshot"]["engine"] == "appium", run
     page = json.loads(content(3)["text"])
     assert page["engine"] == "appium" and page["tag"] and page["elements"]
-    title = env.get("IOS_SETTINGS_TITLE", "Settings")
-    assert any(e.get("role") == "Application" and title in (e.get("id"), e.get("label"))
-               for e in page["elements"]), f"Settings did not open: {page['elements'][:3]}"
+    title = "Count 1" if app else env.get("IOS_SETTINGS_TITLE", "Settings")
+    role = "Button" if app else "Application"
+    assert any(e.get("role") == role and title in (e.get("id"), e.get("label"))
+               for e in page["elements"]), f"Expected {title}: {page['elements'][:3]}"
     image = content(4)
     assert image["mimeType"] == "image/png"
     png = base64.b64decode(image["data"], validate=True)
@@ -83,10 +104,10 @@ def exercise(binary, env, udid):
     assert any(e.get("action") and 0 <= e.get("x", -1) < width and 0 <= e.get("y", -1) < height
                for e in page["elements"]), "No visible controls inside the screenshot"
     assert json.loads(content(6)["text"]) == [], "MCP stop left a session active"
-    print(f"Settings: {len(page['elements'])} visible elements, {width} x {height} PNG. Session closed.")
+    print(f"{title} verified with {len(page['elements'])} visible elements, {width} x {height} PNG. Session closed.")
 
 
-def main(binary):
+def main(binary, app=None):
     if sys.platform != "darwin":
         raise SystemExit("This smoke test requires Xcode on macOS")
     with tempfile.TemporaryDirectory() as home:
@@ -103,7 +124,7 @@ def main(binary):
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:
-                exercise(binary, env, udid)
+                exercise(binary, env, udid, app)
             except Exception:
                 if log.is_file():
                     # Strip the ephemeral loopback server path and large payloads.
@@ -122,4 +143,4 @@ def main(binary):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 2 else None)

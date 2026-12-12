@@ -112,12 +112,7 @@ jobs:
             export ANDROID_AVD_HOME="$(dirname "$ini")"
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
-          # Avoid Android's legacy-target launch dialog without modifying the API 24 example.
-          mkdir -p "$RUNNER_TEMP/smoke/tests" artifacts
-          cp -R tests/counter "$RUNNER_TEMP/smoke/tests/"
-          sed -i "s/targetSdkVersion=\"24\"/targetSdkVersion=\"$COMPILE_SDK\"/" "$RUNNER_TEMP/smoke/tests/counter/AndroidManifest.xml"
-          bash "$RUNNER_TEMP/smoke/tests/counter/build.sh"
-          cp "$RUNNER_TEMP/smoke/artifacts/counter.apk" artifacts/
+          bash tests/counter/build.sh
           "$ANDROID_HOME/platform-tools/adb" start-server
           # Keep guest output out of stdout, which carries JSON results.
           export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android.log"
@@ -141,6 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
+          bash tests/counter-ios/build.sh
           xcrun simctl list devices available
           export APPIUM_HOME="$RUNNER_TEMP/ios-appium-home"
           export PATH="$RUNNER_TEMP/ios-tools/bin:$PATH"
@@ -151,11 +147,12 @@ jobs:
           project="$(find "$APPIUM_HOME" -name WebDriverAgent.xcodeproj -type d -print -quit)"
           test -d "$project"
           export MOBILE_WDA_PREBUILT="$RUNNER_TEMP/wda-simulator"
+          export MOBILE_IOS_HEADLESS=1
           xcodebuild -quiet build-for-testing -project "$project" -scheme WebDriverAgentRunner \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
             CODE_SIGNING_ALLOWED=NO
           test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
-          python3 -u tests/ios_simulator.py target/release/mobile-runner
+          python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-runner-${{ runner.os }}-${{ runner.arch }}

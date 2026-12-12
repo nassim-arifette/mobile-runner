@@ -132,6 +132,34 @@ class AndroidSocketTest(unittest.TestCase):
                 "input text 'a%sb'", "dump", "dump", "dump", "dump", "input tap 20 30", "screencap -p",
             ])
 
+    def test_matrix_wait_reuses_only_its_immediate_match(self):
+        self.tool("attach_android", serial="alpha", target="a")
+        wait = {"name":"wait_for", "arguments":{"label":"alpha"}}
+        tap = {"name":"tap_element", "arguments":{"label":"alpha"}}
+
+        def run(*steps):
+            self.calls.clear()
+            result = json.loads(self.tool("run_matrix", targets=["a"], steps=steps, snapshot={})["text"])
+            return result["results"][0], ["dump" if "uiautomator dump " in cmd else cmd
+                                         for _, cmd in self.calls]
+
+        row, commands = run(wait, tap, wait)
+        self.assertTrue(row["ok"])
+        self.assertEqual(row["completed"], 3)
+        self.assertEqual(row["snapshot"]["elements"], [{"label":"alpha", "x":20, "y":30}])
+        self.assertEqual(commands, ["dump", "input tap 20 30", "dump"])
+        # A tag or match never survives across agent calls or another gesture.
+        _, commands = run(tap)
+        self.assertEqual(commands, ["dump", "input tap 20 30", "dump"])
+        _, commands = run(wait, {"name":"press_key", "arguments":{"key":"back"}}, tap)
+        self.assertEqual(commands, ["dump", "input keyevent KEYCODE_BACK", "dump", "input tap 20 30", "dump"])
+        row, commands = run(wait, {"name":"tap_element", "arguments":{"label":"other"}})
+        self.assertEqual(row["failed_step"], 2)
+        self.assertEqual(commands, ["dump", "dump"])
+        row, commands = run(wait, {"name":"tap_element", "arguments":{"label":"alpha", "extra":True}})
+        self.assertEqual(row["failed_step"], 2)
+        self.assertEqual(commands, ["dump"])
+
     def test_ambiguous_or_malformed_responses_never_replay_input(self):
         self.tool("attach_android", serial="alpha", target="alpha")
         for n, detail in [(8, "not allowed"), (7, "exceeds"), (6, "incomplete"), (9, "incomplete")]:

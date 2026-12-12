@@ -1288,6 +1288,11 @@ impl Android {
 pub fn center(xml: &str, label: &str) -> Result<(i32, i32)> {
     let doc = roxmltree::Document::parse(xml)?;
     for node in doc.descendants().filter(|n| n.is_element()) {
+        if node.attribute("visible") == Some("false")
+            || node.attribute("displayed") == Some("false")
+        {
+            continue;
+        }
         if ["text", "resource-id", "content-desc"]
             .iter()
             .any(|k| node.attribute(*k) == Some(label))

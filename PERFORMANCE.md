@@ -12,6 +12,20 @@ If a local Appium server starts slowly, set `MOBILE_APPIUM_LOG` to a private, wr
 
 If you already compiled WebDriverAgentRunner for the simulator with `xcodebuild build-for-testing`, set `MOBILE_WDA_PREBUILT` to its DerivedData directory. This skips the compilation step. One local session at a time can lease that directory. Leave the variable unset for independent per-device builds.
 
+On a dedicated Mac CI runner with an already booted simulator, set `MOBILE_IOS_HEADLESS=1` to avoid a second boot just to show a window. Leave it unset when sharing a desktop. The [XCUITest driver](https://appium.github.io/appium-xcuitest-driver/latest/reference/capabilities/) can close other Simulator windows in this mode.
+
+### Android on Windows with WHPX
+
+On one Intel Core 7 350 PC with 16 GB RAM, WHPX and Intel Graphics, the Android 15 Pixel AVD ran at 1080 × 1920 with 2 vCPUs, 2048 MiB RAM and the host GPU. An agent waited for the current count, tapped the matching button, waited for the next count and read the resulting page. Median times were **10,462.8 ms** with four separate MCP requests and **4,836.0 ms** in one `run_matrix`. Both used the same release binary and running emulator. All 14 increments were checked. Each mode had one warm-up and six timed samples in balanced order. This measures the test sequence on a small app, excluding boot and installation.
+
+On a stable screen the matrix reads two Android UI hierarchies instead of four. It uses the first match for the immediately following tap on the same label, then returns the final match as the snapshot. No state persists across requests. Polling, animations and additional actions can require more reads.
+
+Build the counter APK and use `MOBILE_ANDROID_ACCEL=on`, `MOBILE_ANDROID_GPU=host` and `MOBILE_ANDROID_RAM_MB=2048` on a compatible machine. Run:
+
+```powershell
+python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunner artifacts/counter.apk
+```
+
 ### x86Sim discovery on WSL2
 
 On one Windows host running x86Sim 0.13.2 in Debian under WSL2, an empty device inventory took a median 157.62 ms including process startup and shutdown with `sim_devices`. The corresponding `phones_list` operation took 1,201.63 ms. On an existing connection the respective medians were 1.73 and 1,045.98 ms. Each measurement used seven calls after a warmup. [The live report samples CPU for one second](https://github.com/x86sim/x86sim/blob/v0.13.2/tools/launcher/core/src/instance.rs#L424-L429). Studio uses the lighter inventory operation for selection. Startup still requests live state to determine who owns the phone. This measures the real server without an iOS runtime.
@@ -75,7 +89,7 @@ Linux x86-64, nine visible logical CPUs, about 9.7 GiB of host RAM, Rust 1.94 re
 | Three diskless x86 QEMU guests, BIOS screen, 60 previews per size | Median payload about 35 KB at 720 × 400 and 10 KB at 256 × 142. Capture latency varied with load. No iOS image was used. |
 | Eight continuously changing Android cards, simulated clock and no network delay | 368 → 80 automatic preview requests in 10 s. This counts requests, not CPU use. |
 
-Two Android 10 x86 guests at 824 MiB each reached boot completion but showed timeouts and unstable rendering. UI hierarchy reads on the Android 7 software guests could still take several seconds. The screenshot timings do not predict app launch, interaction-to-render latency, or sustained frame rate. Windows cross-compilation and macOS compile checks do not validate native execution. Real iOS and hardware-accelerated Android remain unmeasured.
+Two Android 10 x86 guests at 824 MiB each reached boot completion but showed timeouts and unstable rendering. UI hierarchy reads on the Android 7 software guests could still take several seconds. The screenshot timings do not predict app launch, interaction-to-render latency, or sustained frame rate. These Linux measurements exclude iOS and hardware acceleration. See the separate Windows measurements above.
 
 ## Reproduce the checks
 

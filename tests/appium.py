@@ -95,7 +95,7 @@ def serve():
         server.serve_forever()
 
 
-def run_calls(*steps, parallel=False, predicates=True):
+def run_calls(*steps, parallel=False, predicates=True, headless=False):
     frames = [{"jsonrpc": "2.0", "id": index, "method": "tools/call",
                "params": {"name": name, "arguments": args}}
               for index, (name, args) in enumerate(steps)]
@@ -105,6 +105,7 @@ def run_calls(*steps, parallel=False, predicates=True):
         root = Path(folder)
         (root / "server").write_bytes(Path(__file__).read_bytes())
         env = dict(os.environ, MOBILE_RUNNER_HOME=folder, MOBILE_APPIUM_BIN=sys.executable,
+                   MOBILE_IOS_HEADLESS=str(int(headless)),
                    MOBILE_APPIUM_URL="http://127.0.0.1:1", MOBILE_MCP_WORKERS="2" if parallel else "1",
                    MOBILE_APPIUM_PREDICATES=str(int(predicates)), TEST_PARALLEL=str(int(parallel)))
         log = root / "calls.jsonl"
@@ -134,11 +135,19 @@ class AppiumTests(unittest.TestCase):
         self.assertEqual(len({port} | {c[key] for c in caps for key in
                                       ("appium:wdaLocalPort", "appium:mjpegServerPort")}), 5)
         self.assertTrue(all(c["appium:wdaBindingIP"] == "127.0.0.1" for c in caps))
+        self.assertTrue(all("appium:isHeadless" not in c for c in caps))
         self.assertCountEqual([e["route"] for e in events], [
             "server", "/status", "/session", "/session", "/session/sim1", "/session/sim2"])
         with socket.socket() as sock:
             sock.settimeout(1)
             self.assertNotEqual(sock.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_headless_requires_explicit_opt_in(self):
+        replies, events = run_calls(("start_ios", {"device": "sim"}), ("stop", {}), headless=True)
+        self.assertFalse(any(r.get("isError") for r in replies))
+        caps, = [e["body"]["capabilities"]["alwaysMatch"] for e in events if e["route"] == "/session"]
+        self.assertIs(caps["appium:isHeadless"], True)
+        self.assertEqual(caps["appium:simulatorStartupTimeout"], 240000)
 
     def test_reject_duplicate_and_release_for_reuse(self):
         sim = "12345678-2222-3333-4444-ABCDEF012345"

@@ -6,14 +6,14 @@ Mobile Runner lets an agent drive Android and iOS apps side by side on one compu
 
 | Host | Android | Local iOS | App builds |
 | --- | --- | --- | --- |
-| Windows x64 | Android Emulator with WHPX | [vphone-windows](https://github.com/atomsprout/vphone-windows) and a prepared VM | APK + compatible device IPA |
-| Linux x86-64 | Android Emulator with KVM | [vphone-linux](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/SETUP.md) and a prepared VM | APK + compatible device IPA |
+| Windows x64 | Android Emulator with WHPX | [vphone-windows](https://github.com/atomsprout/vphone-windows) or x86Sim inside WSL2 | APK + compatible IPA or x86Sim build |
+| Linux x86-64 | Android Emulator with KVM | [x86Sim](https://github.com/x86sim/x86sim) or [vphone-linux](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/SETUP.md) | APK + compatible IPA or x86Sim build |
 | macOS | Android Emulator with Hypervisor.Framework | Xcode Simulator and a local [Appium XCUITest](https://github.com/appium/appium-xcuitest-driver) process | APK + simulator .app |
 
 These are technical integrations. Apple's [Xcode agreement, section 2](https://www.apple.com/legal/sla/docs/xcode.pdf) and [Developer Program agreement, section 2.6](https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf#page=16) restrict use of its software on non-Apple hardware. Check the terms applicable to your use before preparing any images. Mobile Runner includes no Apple software. See the [Windows engine comparison](WINDOWS-IOS.md).
 
 1. Install a JDK (17 or later) and run `mobile-runner setup android` in a terminal to review the SDK terms. Windows also looks for a portable JDK in `%LOCALAPPDATA%\mobile-runner\jdk`. Check [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) before the first boot. Prepare the AVD once and close it cleanly for disposable runs. Set `MOBILE_AVD` to change the default profile for setup and `start_pair`.
-2. On Windows, install vphone-windows from its official releases. The upstream project specifies a compatible Vulkan GPU with `VK_EXT_external_memory_host`, 16 GB RAM and WSL2 for image creation. Budget 150 GiB of free space for creation, plus space for Android. On Linux, run `mobile-runner setup ios`, follow the engine build instructions it prints, then rerun the command. On both hosts, use the upstream preparation tools, shut down the VM, run `mobile-runner setup ios` to configure the managed launcher and set `MOBILE_VPHONE_VMS` if needed. The runner does not supply Apple images, firmware or app signing. GPU and guest compatibility vary.
+2. On Windows or Linux, choose [x86Sim](#using-x86sim) or vphone. For vphone on Windows, install vphone-windows from its official releases. The upstream project specifies a compatible Vulkan GPU with `VK_EXT_external_memory_host`, 16 GB RAM and WSL2 for image creation. Budget 150 GiB of free space for creation, plus space for Android. For vphone on Linux, run `mobile-runner setup ios`, follow the engine build instructions it prints, then rerun the command. On both hosts, use the upstream preparation tools, shut down the VM, run `mobile-runner setup ios` to configure the managed launcher and set `MOBILE_VPHONE_VMS` if needed. GPU and guest compatibility vary.
 3. On macOS, install Xcode and an iOS Simulator runtime, Node.js and Appium, then run `mobile-runner setup ios` to check the simulator and install the XCUITest driver if missing. The driver uses loopback. Several simulators share the Appium process with distinct WDA ports and build caches. A simulator needs an app built for that simulator.
 4. Run `mobile-runner doctor` to see profiles. Open `mobile-runner studio` and choose **Start Android + iOS**. Select the local AVD and VM or simulator. Copy **Agent setup** to use these sessions from an MCP client. The URL grants access to the whole fleet. Keep it private.
 
@@ -38,6 +38,25 @@ Use `tap_and_observe` when you need to see the result of a tap in the same MCP c
 Only the selected accessibility page is compared. A change can be unrelated to the tap and a transition can still be in progress. For a required outcome use `wait_for` with the expected label. After `tapped: true`, an `observation_error` means the follow-up read failed. Inspect the device before taking another action. A zero timeout samples once after the tap. The timeout limits polling, individual device calls retain their own deadlines.
 
 Call `stop` per target. An owned Android emulator stops. A vphone session detaches and leaves its VM running. Save its endpoint and control for `attach_vphone`. Stopping the last local Appium session releases the server. Xcode can keep the simulator booted.
+
+## Using x86Sim
+
+The adapter targets [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2). It needs a named, prepared phone for app tests. You can check the server connection before preparing any phone. On Linux, place `x86sim` on PATH or set `MOBILE_X86SIM_BIN` to your executable or AppImage. On Windows, point to an executable **inside WSL2**. Example for PowerShell, with your own distribution and path:
+
+```powershell
+$env:MOBILE_X86SIM_DISTRO = 'MobileRunner'
+$env:MOBILE_X86SIM_BIN = '/home/mobile/.local/bin/x86sim'
+mobile-runner list-x86sim
+mobile-runner studio
+```
+
+In Studio select **Start Android + iOS**, choose **x86Sim** and click **Find x86Sim phones**. MCP clients use `list_x86sim` and pass the exact name in `start_ios` or `start_pair`. For example:
+
+```json
+{"avd":"MobileRunner","ios":{"x86sim":"qa"}}
+```
+
+Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Studio refresh never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. Use local paths to simulator .app directories or compatible .ipa files. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point.
 
 ## Commands
 

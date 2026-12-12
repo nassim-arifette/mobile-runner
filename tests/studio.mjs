@@ -9,16 +9,29 @@ const html = readFileSync(new URL("../studio/index.html", import.meta.url), "utf
 const source = html.split("<script>")[1].split("</script>")[0];
 
 class Element {
+  constructor(tag) { this.tag = tag; }
   children = [];
   value = "";
   dataset = {};
   clientWidth = 301;
   classList = { add() {}, toggle() {}, remove() {} };
   style = { setProperty() {} };
-  append(...items) { this.children.push(...items); }
-  replaceChildren(...items) { this.children = items; }
+  append(...items) {
+    if (items[0]?.tag === "option" && !this.children.length) this.value = items[0].value;
+    this.children.push(...items);
+  }
+  replaceChildren(...items) {
+    if (this.children[0]?.tag === "option") this.value = "";
+    this.children = items;
+  }
   querySelector(name) { return this[name] ??= new Element(); }
-  querySelectorAll() { return [new Element(), new Element()]; }
+  querySelectorAll(name) {
+    if (name === "input")
+      return this.children.flatMap((label) => label.children.filter((c) => c.tag === "input"));
+    return [new Element(), new Element()];
+  }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   getBoundingClientRect() { return { left: 0, top: 0, width: 300, height: 600 }; }
   setAttribute() {}
   removeAttribute() {}
@@ -28,7 +41,7 @@ class Element {
 }
 
 // Run the actual inline Studio script with a virtual clock and controllable HTTP replies.
-async function studio(rate, reply) {
+async function studio(rate, reply, devices = {}, sessions = []) {
   let now = 0;
   const timers = new Map(), requests = [], urls = new Set();
   const root = new Element();
@@ -36,7 +49,7 @@ async function studio(rate, reply) {
   root.querySelector("fps").value = String(rate);
   const document = {
     hidden: false,
-    createElement: () => new Element(),
+    createElement: (tag) => new Element(tag),
     createTextNode: (text) => text,
     getElementById: (name) => root.querySelector(name),
     querySelector: (name) => name === ".main" ? root : null,
@@ -62,7 +75,7 @@ async function studio(rate, reply) {
     fetch(url, { body }) {
       const data = JSON.parse(body);
       if (data.name === "sessions" || data.name === "devices")
-        return new Response(data.name === "sessions" ? "[]" : "{}");
+        return Response.json(data.name === "sessions" ? sessions : devices);
       requests.push({ ...data, url, now });
       return reply(data);
     },
@@ -96,6 +109,165 @@ const thumbnail = () => new Response("png", { headers: {
   "Content-Type": "image/png", "X-Mobile-Frame": "frame",
   "X-Mobile-Width": "1200", "X-Mobile-Height": "2400",
 } });
+
+const prepared = {
+  host: { os: "windows" }, avds: { ok: true, output: "Pixel\n" },
+  x86sim_configured: true, x86sim_phone: "qa",
+};
+const submit = { preventDefault() {} };
+const pairResult = () => Response.json({ results: [{ ok: true }, { ok: true }] });
+
+test("A saved WSL phone starts locally once and shows the x86Sim actions", async () => {
+  const sessions = [];
+  const ui = await studio(0, (req) => {
+    if (req.name === "start_ios") sessions.push({ target: req.arguments.target, engine: "x86Sim", profile: "qa" });
+    return Response.json({});
+  }, prepared, sessions);
+  const $ = ui.document.getElementById;
+  const savedPhones = () => $("catalog").children.flatMap((g) => g.children)
+    .filter((row) => row[".dev-name"].textContent === "qa");
+  assert.equal(savedPhones().length, 1);
+  const row = savedPhones()[0];
+  assert.match(row[".dev-sub"].textContent, /x86Sim.*WSL 2/);
+  await row[".row-actions"].children[0].onclick();
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.requests[0].name, "start_ios");
+  assert.deepEqual(ui.requests[0].arguments, { target: "iphone-1", x86sim: "qa" });
+  assert.equal(savedPhones().length, 0);
+  const el = ui.cards.get("iphone-1").el;
+  const actions = el[".action-list"].children.map((b) => b.title);
+  assert.ok(actions.includes("Launch app") && actions.includes("Inspect visible elements"));
+  assert.ok(!actions.includes("Unlock screen") && !actions.includes("UI tree"));
+  await el.onkeydown({ key: "é", target: el, preventDefault() {} });
+  assert.equal(ui.requests[1].name, "type_text");
+  assert.deepEqual(ui.requests[1].arguments, { target: "iphone-1", text: "é" });
+});
+
+test("Add device uses a prepared Linux x86Sim phone and rejects blank names", async () => {
+  const ui = await studio(0, () => Response.json({}), { ...prepared, host: { os: "linux" } });
+  const $ = ui.document.getElementById;
+  $("setupX86sim").onclick();
+  assert.equal($("fBackend").value, "start_ios");
+  assert.equal($("x86simBackend").disabled, false);
+  const [field] = $("fFields").querySelectorAll("input");
+  assert.equal(field.value, "qa");
+  field.value = "   ";
+  await $("addForm").onsubmit(submit);
+  assert.equal(ui.requests.length, 0);
+  assert.equal($("addDialog").open, true);
+  field.value = "  qa2 ";
+  await $("addForm").onsubmit(submit);
+  assert.equal(ui.requests[0].name, "start_ios");
+  assert.deepEqual(ui.requests[0].arguments, { target: "iphone-1", x86sim: "qa2" });
+});
+
+test("Start both keeps vphone selectable and passes only the selected iOS engine", async () => {
+  const ui = await studio(0, pairResult, {
+    ...prepared, vphone_launcher: true, vphone_vms: [{ name: "Main", path: "C:/phones/main" }],
+  });
+  const $ = ui.document.getElementById;
+  await $("pairBtn").onclick();
+  assert.equal($("pairPhoneField").hidden, true);
+  await $("pairForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[0].arguments.ios, { path: "C:/phones/main" });
+  await $("pairBtn").onclick();
+  const option = $("pairIos").children.find((o) => o.textContent.includes("x86Sim"));
+  $("pairIos").value = option.value;
+  $("pairIos").onchange();
+  assert.equal($("pairPhoneField").hidden, false);
+  assert.equal($("pairPhone").value, "qa");
+  await $("pairForm").onsubmit(submit);
+  assert.equal(ui.requests[1].name, "start_pair");
+  assert.deepEqual(ui.requests[1].arguments, {
+    avd: "Pixel", android_target: "pixel-1", ios_target: "iphone-1", ios: { x86sim: "qa" },
+  });
+});
+
+test("Pairing with x86Sim needs a phone name and an AVD, without requiring vphone", async () => {
+  for (const avds of [undefined, prepared.avds]) {
+    const ui = await studio(0, pairResult, {
+      ...prepared, host: { os: "linux" }, avds, x86sim_phone: null,
+    });
+    const $ = ui.document.getElementById;
+    await $("pairBtn").onclick();
+    assert.equal($("pairPhone").disabled, false);
+    assert.equal($("submitPair").disabled, true);
+    $("pairPhone").value = "  other  ";
+    $("pairPhone").oninput();
+    assert.equal($("submitPair").disabled, !avds);
+    await $("pairForm").onsubmit(submit);
+    if (avds) assert.deepEqual(ui.requests[0].arguments.ios, { x86sim: "other" });
+    else assert.equal(ui.requests.length, 0);
+  }
+});
+
+test("Only Find starts local phone discovery, and the user chooses the requested phone", async () => {
+  for (const pair of [false, true]) {
+    const ui = await studio(0, (req) => req.name === "list_x86sim" ? Response.json({
+      schema: 1, phones: [
+        { name: "incomplete", installed: false },
+        { name: "busy", installed: true, state: "running" },
+        { name: "qa", installed: true, model: "iPhone 16", state: "off" },
+      ],
+    }) : pairResult(), { ...prepared, x86sim_phone: null });
+    const $ = ui.document.getElementById;
+    await $(pair ? "pairBtn" : "setupX86sim").onclick();
+    assert.equal(ui.requests.length, 0);
+    const picker = $(pair ? "pairPhoneOptions" : "fFields").children.at(-1);
+    const [find, list] = picker.children;
+    await find.onclick();
+    assert.equal(ui.requests[0].name, "list_x86sim");
+    assert.deepEqual(ui.requests[0].arguments, {});
+    assert.deepEqual(list.children.map((b) => b.textContent), ["busy · running", "qa · iPhone 16 · off"]);
+    list.children[1].onclick();
+    await $(pair ? "pairForm" : "addForm").onsubmit(submit);
+    assert.equal(ui.requests[1].name, pair ? "start_pair" : "start_ios");
+    const args = ui.requests[1].arguments;
+    assert.equal((pair ? args.ios : args).x86sim, "qa");
+  }
+});
+
+test("A failed or empty x86Sim scan leaves the manually entered name available", async () => {
+  const replies = [
+    new Response("WSL unavailable", { status: 500 }),
+    Response.json({ schema: 1, phones: [] }),
+    pairResult(),
+  ];
+  const ui = await studio(0, () => replies.shift(), prepared);
+  const $ = ui.document.getElementById;
+  await $("pairBtn").onclick();
+  $("pairPhone").value = "manual";
+  $("pairPhone").oninput();
+  const [find, list] = $("pairPhoneOptions").children[0].children;
+  await find.onclick();
+  assert.equal(list.textContent, "WSL unavailable");
+  assert.equal(find.disabled, false);
+  await find.onclick();
+  assert.match(list.textContent, /No installed/);
+  await $("pairForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[2].arguments.ios, { x86sim: "manual" });
+});
+
+test("Unconfigured x86Sim offers setup guidance on Windows and leaves Xcode unchanged", async () => {
+  const win = await studio(0, pairResult, { ...prepared, x86sim_configured: false });
+  const $ = win.document.getElementById;
+  assert.equal($("x86simBackend").disabled, true);
+  $("setupX86sim").onclick();
+  assert.match($("toast").textContent, /MOBILE_X86SIM_BIN/);
+  await $("pairBtn").onclick();
+  assert.equal($("submitPair").disabled, true);
+  const mac = await studio(0, pairResult, {
+    ...prepared, host: { os: "macos" }, local_ios: "simulator",
+    ios_simulators: [{ device: "iPhone", version: "18.5", udid: "abc" }],
+  });
+  const get = mac.document.getElementById;
+  assert.equal(get("setupX86sim").hidden, true);
+  assert.equal(get("x86simBackend").hidden, true);
+  await get("pairBtn").onclick();
+  assert.equal(get("pairIos").children.length, 1);
+  await get("pairForm").onsubmit(submit);
+  assert.deepEqual(mac.requests[0].arguments.ios, { udid: "abc" });
+});
 
 test("Adaptive shares an 8 fps budget, skips hidden/paused cards and releases frames", async () => {
   const ui = await studio(-1, thumbnail);

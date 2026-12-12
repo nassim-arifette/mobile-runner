@@ -940,6 +940,11 @@
         min-height: 110px;
         resize: vertical;
       }
+      .phone-list {
+        max-height: 150px;
+        overflow: auto;
+        overflow-wrap: anywhere;
+      }
       .field input:focus,
       .field select:focus,
       .field textarea:focus {
@@ -1204,6 +1209,12 @@
       <form id="pairForm">
         <label class="field">Android virtual device<select required id="pairAvd"></select></label>
         <label class="field">Local iPhone or iPad<select required id="pairIos"></select></label>
+        <div id="pairPhoneField" hidden>
+          <label class="field">Prepared x86Sim phone name
+            <input id="pairPhone" placeholder="qa" required disabled />
+          </label>
+          <div id="pairPhoneOptions"></div>
+        </div>
         <div class="hint-box" id="pairHint"></div>
         <div class="modal-foot">
           <button type="button" class="btn" id="cancelPair">Cancel</button>
@@ -1216,6 +1227,7 @@
       <button class="tools-link" id="setupIphone">
         Local iPhone setup · vphone
       </button>
+      <button class="tools-link" id="setupX86sim" hidden>Local iPhone · x86Sim</button>
       <button class="tools-link" id="setupRemote">
         Remote iPhone · Appium
       </button>
@@ -1235,6 +1247,7 @@
             <option value="start_android">Android · Boot an AVD</option>
             <option value="attach_android">Android · Attach via ADB</option>
             <option value="boot_vphone">iPhone · Boot vphone VM</option>
+            <option value="start_ios" id="x86simBackend" hidden disabled>iPhone · x86Sim</option>
             <option value="attach_vphone">
               iPhone · Attach to vphone (QMP)
             </option>
@@ -1407,6 +1420,8 @@
         vphone: false,
         vphonePath: null,
         vms: [],
+        x86sim: false,
+        x86simPhone: "",
         simulators: [],
         appium: false,
       };
@@ -1454,6 +1469,7 @@
           ["read_only", "Multi-instance mode (-read-only)", false],
         ],
         attach_android: [["serial", "ADB serial", "emulator-5554"]],
+        start_ios: [["x86sim", "Prepared x86Sim phone name", ""]],
         boot_vphone: [
           ["path", "VM folder (containing Disk.img)", ""],
           ["port", "Local QMP port (blank for automatic)", ""],
@@ -1524,10 +1540,53 @@
         b.onclick = onClick;
         return b;
       }
+      // Only a deliberate click may start x86Sim's local MCP process (and WSL).
+      function phonePicker(input) {
+        const picker = document.createElement("div");
+        picker.className = "field";
+        const find = document.createElement("button");
+        find.type = "button";
+        find.className = "btn";
+        find.textContent = "Find x86Sim phones";
+        const list = document.createElement("div");
+        list.className = "phone-list";
+        list.setAttribute("aria-live", "polite");
+        picker.append(find, list);
+        find.onclick = async () => {
+          find.disabled = true;
+          list.textContent = "Checking local phones…";
+          try {
+            const { phones } = JSON.parse(await call("list_x86sim"));
+            list.replaceChildren();
+            for (const phone of phones) {
+              if (!phone.installed || !phone.name) continue;
+              const choose = document.createElement("button");
+              choose.type = "button";
+              choose.className = "tools-link";
+              choose.textContent = [phone.name, phone.model, phone.state].filter(Boolean).join(" · ");
+              choose.onclick = () => {
+                input.value = phone.name;
+                input.oninput?.();
+                list.replaceChildren();
+                input.focus();
+              };
+              list.append(choose);
+            }
+            if (!list.children.length) list.textContent = "No installed x86Sim phones found.";
+          } catch (error) {
+            list.textContent = error.message;
+          } finally {
+            find.disabled = false;
+          }
+        };
+        return picker;
+      }
       function renderBackendFields() {
         const wrap = $("fFields");
         wrap.replaceChildren();
-        for (const [k, label, def] of BACKEND_FIELDS[$("fBackend").value]) {
+        const backend = $("fBackend").value;
+        $("createPhoneBtn").hidden = backend === "start_ios";
+        for (const [k, label, def] of BACKEND_FIELDS[backend]) {
           if (typeof def === "boolean") {
             const l = document.createElement("label");
             l.className = "check-inline";
@@ -1543,8 +1602,11 @@
             l.textContent = label;
             const i = document.createElement("input");
             i.name = k;
-            i.value =
-              k === "avd" && discovered.avds.length ? discovered.avds[0] : def;
+            i.value = k === "avd" ? discovered.avds[0] || def : def;
+            if (k === "x86sim") {
+              i.value = discovered.x86simPhone;
+              i.placeholder = "qa";
+            }
             if (k === "port" || k.endsWith("_port")) {
               i.type = "number";
               i.min = "1";
@@ -1554,6 +1616,7 @@
             }
             l.append(i);
             wrap.append(l);
+            if (k === "x86sim") wrap.append(phonePicker(i));
           }
         }
       }
@@ -1566,7 +1629,7 @@
       function nextName(base) {
         const prefix = base.includes("android")
           ? "pixel"
-          : base.includes("vphone") || base === "connect_ios"
+          : base.includes("vphone") || base.endsWith("_ios")
             ? "iphone"
             : "device";
         for (let i = 1; i < 64; i++) {
@@ -1744,6 +1807,10 @@
         showVphoneAssistant();
       };
       $("setupRemote").onclick = () => openAddModal("connect_ios");
+      $("setupX86sim").onclick = () => {
+        if (discovered.x86sim) return openAddModal("start_ios");
+        notify("Set MOBILE_X86SIM_BIN to the x86Sim executable in Linux or WSL 2 and restart Studio. Set MOBILE_X86SIM_PHONE to show a prepared phone in Saved devices.");
+      };
       $("setupAdb").onclick = () => openAddModal("attach_android");
       $("openAdd").onclick = () => openAddModal("attach_android");
       $("newInst").onclick = () => openAddModal();
@@ -1764,6 +1831,10 @@
               args[i.name] =
                 i.type === "number" ? Number(i.value) : i.value.trim();
             }
+          }
+          if (backend === "start_ios" && !args.x86sim) {
+            notify("Enter a prepared x86Sim phone name.", true);
+            return;
           }
           $("addDialog").close();
           notify("Starting " + args.target + "…");
@@ -1855,24 +1926,36 @@
           }
           field.disabled = !items.length;
         };
-        const phones = [
-          ...discovered.simulators.map((s) => [
-            s.device + " · iOS " + s.version + " · " + s.udid.slice(0, 8),
-            JSON.stringify({ udid: s.udid }),
-          ]),
-          ...discovered.vms.map((vm) => [vm.name + " · vphone", JSON.stringify({ path: vm.path })]),
-        ];
+        const phones = discovered.simulators.map((s) => [
+          s.device + " · iOS " + s.version + " · " + s.udid.slice(0, 8),
+          JSON.stringify({ udid: s.udid }),
+        ]);
+        if (discovered.vphone) {
+          for (const vm of discovered.vms)
+            phones.push([vm.name + " · vphone", JSON.stringify({ path: vm.path })]);
+        }
+        if (discovered.x86sim) phones.push([$("x86simBackend").textContent, "x86sim"]);
         options("pairAvd", discovered.avds.map((name) => [name, name]));
         options("pairIos", phones);
+        $("pairPhone").value = discovered.x86simPhone;
+        $("pairPhoneOptions").replaceChildren(phonePicker($("pairPhone")));
+        updatePair();
+      }
+      function updatePair() {
+        const x86sim = $("pairIos").value === "x86sim";
+        $("pairPhoneField").hidden = $("pairPhone").disabled = !x86sim;
         const issues = [];
         if (!discovered.avds.length) issues.push("Create an AVD with mobile-runner setup android.");
-        if (!phones.length || (!discovered.vphone && !discovered.simulators.length))
+        if (!$("pairIos").value)
           issues.push(discovered.localIos === "simulator"
             ? "Install an iOS Simulator in Xcode and run mobile-runner setup ios."
-            : "Run mobile-runner setup ios and prepare a local vphone VM.");
+            : "Prepare a local vphone VM with mobile-runner setup ios or set MOBILE_X86SIM_BIN for x86Sim.");
+        if (x86sim && !$("pairPhone").value.trim()) issues.push("Enter a prepared x86Sim phone name.");
         $("pairHint").textContent = issues.join(" ") || "Android uses a disposable copy. Changes on iOS persist. Use separate target names in your agent.";
         $("submitPair").disabled = !!issues.length;
       }
+      $("pairIos").onchange = updatePair;
+      $("pairPhone").oninput = updatePair;
       $("pairBtn").onclick = async () => {
         $("submitPair").disabled = true;
         $("pairHint").textContent = "Checking local devices…";
@@ -1885,8 +1968,10 @@
         e.preventDefault();
         if ($("submitPair").disabled) return;
         const android_target = nextName("android");
-        const ios_target = nextName("vphone");
-        const args = { android_target, ios_target, avd: $("pairAvd").value, ios: JSON.parse($("pairIos").value) };
+        const ios_target = nextName("start_ios");
+        const phone = $("pairIos").value;
+        const ios = phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
+        const args = { android_target, ios_target, avd: $("pairAvd").value, ios };
         pendingTargets.add(android_target);
         pendingTargets.add(ios_target);
         $("pairDialog").close();
@@ -1972,6 +2057,7 @@
               if (info && info.name) avdDetails[info.name] = info;
             }
           }
+          const supportsX86sim = ["linux", "windows"].includes(d.host?.os);
           discovered = {
             avds,
             avdDetails,
@@ -1979,11 +2065,17 @@
             vphone: !!d.vphone_launcher,
             vphonePath: d.vphone_launcher_path || null,
             vms: Array.isArray(d.vphone_vms) ? d.vphone_vms : [],
+            x86sim: supportsX86sim && !!d.x86sim_configured,
+            x86simPhone: d.x86sim_phone?.trim() || "",
             localIos: d.local_ios,
             simulators: Array.isArray(d.ios_simulators) ? d.ios_simulators : [],
             appium: !!d.appium_configured,
           };
           if (d.local_ios === "simulator") $("setupIphone").textContent = "Local iPhone setup · Xcode";
+          $("setupX86sim").hidden = !supportsX86sim;
+          $("x86simBackend").hidden = $("x86simBackend").disabled = !discovered.x86sim;
+          $("x86simBackend").textContent = d.host?.os === "windows"
+            ? "iPhone · x86Sim (WSL 2)" : "iPhone · x86Sim";
           renderCatalog();
         } catch (err) {
           notify(err, true);
@@ -2178,6 +2270,17 @@
               ),
           });
         }
+        const phone = discovered.x86simPhone;
+        if (discovered.x86sim && phone &&
+            !sessions.some((c) => c.engine === "x86Sim" && c.profile === phone)) {
+          saved.push({
+            name: phone,
+            ios: true,
+            sub: $("x86simBackend").textContent,
+            action: "Start x86Sim",
+            run: () => startDevice("start_ios", { x86sim: phone, target: nextName("start_ios") }, phone),
+          });
+        }
         addGroup("Saved devices", saved);
         if (!catalog.children.length) {
           const note = document.createElement("p");
@@ -2302,7 +2405,8 @@
         el.className = "card";
         el.tabIndex = 0;
         const isAndroid = engine === "Android";
-        const isModernIos = engine === "vphone" || engine === "Appium";
+        const isX86sim = engine === "x86Sim";
+        const isModernIos = engine === "vphone" || engine === "Appium" || isX86sim;
         el.innerHTML = `
           <div class="drop-veil">Drop an .apk or .ipa to install</div>
           <div class="card-head">
@@ -2354,11 +2458,8 @@
           framed: true,
         };
         const specs = c.detail.split(" · ");
-        const model = isAndroid
-          ? specs.shift() || target
-          : /^iphone-\d+$/.test(target)
-            ? "iPhone"
-            : target;
+        const iphone = /^iphone-\d+$/.test(target) ? "iPhone" : target;
+        const model = isAndroid ? specs.shift() || target : isX86sim ? profile || iphone : iphone;
         const os = (
           specs.find((s) => /^(Android|iOS)/.test(s)) ||
           (isAndroid ? "Android" : "iOS")
@@ -2373,7 +2474,8 @@
           const tag = el.querySelector(".spec-tag");
           tag.textContent = [
             c.paused ? "Paused" : "",
-            model !== target ? target : engine,
+            isX86sim ? "x86Sim" : "",
+            model !== target || isX86sim ? target : engine,
             resolution,
           ]
             .filter(Boolean)
@@ -2620,7 +2722,7 @@
         el.onkeydown = async (e) => {
           if (
             e.target !== el ||
-            !isAndroid ||
+            (!isAndroid && !isX86sim) ||
             e.metaKey ||
             e.ctrlKey ||
             e.altKey
@@ -2635,7 +2737,7 @@
           } else if (
             e.key.length === 1 &&
             e.key.charCodeAt(0) >= 32 &&
-            e.key.charCodeAt(0) <= 126
+            (isX86sim || e.key.charCodeAt(0) <= 126)
           ) {
             e.preventDefault();
             await interact("type_text", { text: e.key });
@@ -2750,14 +2852,16 @@
         );
         bezelBtn.setAttribute("aria-pressed", c.framed);
         if (isAndroid || isModernIos) {
+          const installLabel = {
+            Android: "Local APK path",
+            vphone: "Local IPA path",
+            x86Sim: "Local .app or .ipa path",
+            Appium: "Path on Appium server",
+          };
           addAction("install", "Install app", () =>
             ask(
               "Install app",
-              isAndroid
-                ? "Local APK path"
-                : engine === "vphone"
-                  ? "Local IPA path"
-                  : "Path on Appium server",
+              installLabel[engine],
               async (path) => {
                 setNote("Installing…");
                 if (await cmd("install", { path })) setNote("App installed.");
@@ -2783,7 +2887,7 @@
               drawer.hidden = false;
             }
           });
-          if (engine !== "vphone") {
+          if (isAndroid || engine === "Appium") {
             addAction("tree", "UI tree", async () => {
               if (!drawer.hidden) {
                 drawer.hidden = true;

@@ -50,7 +50,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
           python tests/protocol.py "$bin"
           if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
-          for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py; do
+          for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
             if [[ -f "$test" ]]; then echo "Running $test"; python -u "$test" "$bin"; fi
           done
           node --test tests/studio.mjs
@@ -60,6 +60,23 @@ jobs:
         run: python tests/setup_launchers.py
       - name: Static checks
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: List devices through the released x86Sim MCP server without an Apple runtime
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bin="$PWD/target/release/mobile-runner"
+          work=$(mktemp -d)
+          cd "$work"
+          url=https://github.com/x86sim/x86sim/releases/download/v0.13.2/x86sim-0.13.2-x86_64.AppImage
+          curl --retry 3 -fsSL "$url" -o sim.AppImage
+          echo '44dfd2c5e1a411f5acf35a7bdfc53153ffc14abfbba4e45421e72e605690d4c5  sim.AppImage' | sha256sum -c -
+          chmod +x sim.AppImage
+          ./sim.AppImage --appimage-extract >/dev/null
+          export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
+          export MOBILE_X86SIM_BIN="$work/squashfs-root/AppRun"
+          "$bin" list-x86sim | tee phones.json
+          python -c 'import json; d=json.load(open("phones.json")); assert isinstance(d["phones"],list) and not any(p.get("installed") for p in d["phones"])'
       - name: Run the counter on two Android 35 emulators with KVM
         if: runner.os == 'Linux'
         timeout-minutes: 12
@@ -130,6 +147,14 @@ jobs:
           npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@3.9.1
           appium driver install xcuitest@12.12.4
           appium driver list --installed
+          # Compile before boot so Xcode and the first boot don't compete for RAM.
+          project="$(find "$APPIUM_HOME" -name WebDriverAgent.xcodeproj -type d -print -quit)"
+          test -d "$project"
+          export MOBILE_WDA_PREBUILT="$RUNNER_TEMP/wda-simulator"
+          xcodebuild -quiet build-for-testing -project "$project" -scheme WebDriverAgentRunner \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
+            CODE_SIGNING_ALLOWED=NO
+          test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
           python3 -u tests/ios_simulator.py target/release/mobile-runner
       - uses: actions/upload-artifact@v4
         with:

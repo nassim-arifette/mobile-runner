@@ -25,7 +25,7 @@ impl Snapshot {
         Ok(())
     }
 
-    fn page(
+    pub(crate) fn page(
         &self,
         engine: &str,
         nodes: impl Iterator<Item = Value>,
@@ -66,7 +66,7 @@ fn field(row: &mut Value, key: &str, s: &str) {
     }
 }
 
-fn element(
+pub(crate) fn element(
     role: &str,
     id: &str,
     label: &str,

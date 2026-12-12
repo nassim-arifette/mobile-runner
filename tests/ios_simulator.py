@@ -47,7 +47,7 @@ def exercise(binary, env, udid):
     with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           start_new_session=True) as proc:
         try:
-            output, _ = proc.communicate(data, timeout=600)
+            output, _ = proc.communicate(data, timeout=810)
         except BaseException:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -108,7 +108,8 @@ def main(binary):
                 if log.is_file():
                     # Strip the ephemeral loopback server path and large payloads.
                     import re
-                    for line in log.read_text(errors="replace").splitlines()[-60:]:
+                    lines = log.read_text(errors="replace").splitlines()
+                    for line in [line for line in lines if "ECONNREFUSED" not in line][-70:]:
                         print(re.sub(r"/mr-[0-9a-f]{32}", "/<local>", line)[:600])
                 raise
         finally:

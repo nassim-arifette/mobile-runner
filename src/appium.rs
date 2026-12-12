@@ -34,6 +34,7 @@ struct LocalServer {
 struct LocalSession {
     server: Arc<LocalServer>,
     _locks: [File; 3],
+    _prebuilt: Option<File>,
 }
 
 impl LocalServer {
@@ -288,7 +289,24 @@ impl Appium {
         let (wda, wda_lock) = reserve_port(&root, wda_local_port, 8100, mjpeg_server_port)?;
         let (mjpeg, mjpeg_lock) = reserve_port(&root, mjpeg_server_port, 9100, None)?;
         let mut caps = Self::capabilities(device, udid, None, None, Some(wda), Some(mjpeg))?;
-        caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
+        let prebuilt = if let Some(dir) = env::var_os("MOBILE_WDA_PREBUILT") {
+            let path = Path::new(&dir)
+                .canonicalize()
+                .context("MOBILE_WDA_PREBUILT directory")?;
+            ensure!(path.join("Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app").is_dir(),
+                    "MOBILE_WDA_PREBUILT must point to the DerivedData of a WebDriverAgentRunner simulator build");
+            let lease = lock(&path.join(".mobile-runner.lock"))?
+                .context("prebuilt WebDriverAgent directory already in use")?;
+            caps["appium:derivedDataPath"] = json!(path);
+            caps["appium:usePrebuiltWDA"] = json!(true);
+            Some(lease)
+        } else {
+            caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
+            None
+        };
+        if env::var_os("MOBILE_APPIUM_LOG").is_some() {
+            caps["appium:showXcodeLog"] = json!(true);
+        }
         caps["appium:wdaBindingIP"] = json!("127.0.0.1");
         caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
         caps["appium:wdaLaunchTimeout"] = json!(120000);
@@ -298,6 +316,7 @@ impl Appium {
         session.local = Some(Box::new(LocalSession {
             server,
             _locks: [device_lock, wda_lock, mjpeg_lock],
+            _prebuilt: prebuilt,
         }));
         Ok(session)
     }
@@ -354,10 +373,14 @@ impl Appium {
             .redirects(0)
             .build();
         let url = format!("{}/session", base.trim_end_matches('/'));
-        let (status, bytes) = response(
-            http.post(&url),
-            Some(json!({"capabilities":{"alwaysMatch":caps}})),
-        )?;
+        let request = if caps.get("appium:derivedDataPath").is_some() {
+            // Only initial session creation may need a cold Xcode build.
+            http.post(&url).timeout(Duration::from_secs(420))
+        } else {
+            http.post(&url)
+        };
+        let (status, bytes) =
+            response(request, Some(json!({"capabilities":{"alwaysMatch":caps}})))?;
         let v = value(status, &bytes)?;
         let id = v["sessionId"]
             .as_str()

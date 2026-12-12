@@ -4,6 +4,7 @@ use crate::{
     proc::output,
     snapshot::{self, Snapshot},
     vphone::{self, Vphone},
+    x86sim::{self, X86Sim},
 };
 use anyhow::{bail, ensure, Context, Result};
 use schemars::{schema_for, JsonSchema};
@@ -53,6 +54,8 @@ params!(Vm {
 #[derive(Deserialize, serde::Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct LocalIos {
+    /// Name of an existing x86Sim phone on Linux or in WSL2. Exclusive with other engines.
+    x86sim: Option<String>,
     path: Option<String>,
     port: Option<u16>,
     device: Option<String>,
@@ -102,6 +105,7 @@ enum Device {
     Android(Android),
     Remote(Appium),
     Vphone(Vphone),
+    X86Sim(Box<X86Sim>),
 }
 pub enum Reply {
     Text(String),
@@ -129,7 +133,7 @@ macro_rules! catalog {
     ($( $name:ident ($args:ty) => $doc:literal ),+ $(,)?)=>{
         pub fn catalog()->Value {json!([$(json!({"name":stringify!($name),"description":$doc,"inputSchema":schema_for!($args)})),+])}
         impl Runner {pub fn call(&mut self,name:&str,args:Value)->Result<Reply>{
-            let interactive = !matches!(name, "pause_device" | "pause_vphone" | "stop" | "devices" | "device_catalog" | "create_android_avd" | "delete_android_avd" | "clone_vphone");
+            let interactive = !matches!(name, "pause_device" | "pause_vphone" | "stop" | "devices" | "device_catalog" | "list_x86sim" | "create_android_avd" | "delete_android_avd" | "clone_vphone");
             if interactive {
                 self.resume_if_paused()?;
             }
@@ -145,19 +149,20 @@ macro_rules! catalog {
 }
 catalog! {
     devices(Empty)=>"Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
+    list_x86sim(Empty)=>"List phones in the configured local x86Sim installation on Linux or Windows with WSL2. Does not boot a device.",
     device_catalog(Empty)=>"List available Android phone/tablet hardware profiles, installed/downloadable Android versions, and iPhone vphone presets.",
     create_android_avd(NewAvd)=>"Create a new Android AVD with a chosen phone model, Android API level, and image variant (auto-downloading if requested).",
     delete_android_avd(AvdName)=>"Delete an Android AVD by name.",
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
-    start_ios(LocalIos)=>"Start iOS on this computer. Windows/Linux: path to a prepared vphone VM, optional QMP port. macOS: local Xcode simulator by device name and/or udid, requires Appium and XCUITest installed locally. Omit options for a single discovered VM or simulator.",
+    start_ios(LocalIos)=>"Start local iOS. Use path for a prepared vphone VM, x86sim for an existing x86Sim phone by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. Choose one engine.",
     wait_ready(Ready)=>"Wait for the local vphoned app service after QMP connects. Call before installing on a cold iOS VM. Default 180s, max 600s. Android and Appium already wait during startup.",
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
     boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Omit port to choose a free port starting at 4455. Detach with stop to keep it running.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
     connect_ios(Remote)=>"Start an Appium XCUITest session for a remote macOS Simulator or physical iPhone. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
-    install(App)=>"Install/update a local Android APK, a local iOS IPA on vphone (via native Rust vphoned), or an app on Appium.",
-    launch(Launch)=>"Launch an installed Android package or iOS bundle ID on vphone or Appium.",
+    install(App)=>"Install a local Android APK, a compatible IPA on vphone, an x86Sim build, or an app on Appium.",
+    launch(Launch)=>"Launch an installed Android package or iOS bundle ID on the selected target.",
     reload_app(ReloadApp)=>"Fast app-testing loop: install APK/IPA, launch by package/bundle id, wait briefly, and return a screenshot in one call.",
     vphone_apps(Empty)=>"List installed iOS apps on a connected vphone instance via native vphoned.",
     vphone_unlock(Empty)=>"Unlock the iOS lock screen on a connected vphone instance via native vphoned.",
@@ -172,14 +177,14 @@ catalog! {
     tap(Tap)=>"Tap at screenshot pixel coordinates.",
     swipe(Swipe)=>"Drag from x,y to to_x,to_y. Coordinates use the same units as tap.",
     source(Empty)=>"Return the Android or Appium native UI hierarchy as XML.",
-    snapshot(Snapshot)=>"Inspect visible Android, iOS Simulator or vphoned UI as compact JSON. Use tap_element with id or label. Pass previous from the last tag to omit unchanged results. Default limit 80, max 250. Coordinates when available are screenshot pixels.",
+    snapshot(Snapshot)=>"Inspect the visible Android, iOS Simulator, x86Sim or vphoned UI as compact JSON. Use tap_element with id or label. Pass previous from the last tag to omit unchanged results. Default limit 80, max 250. Coordinates when available are screenshot pixels.",
     type_text(Text)=>"Type into the focused field. Android supports printable ASCII with spaces. Appium accepts Unicode. vphone requires a guest supporting input.paste.",
     press_key(Key)=>"Press a device hardware/navigation key: home, back, recents, power, lock, volume_up, volume_down, enter, backspace.",
     logcat(Logs)=>"Read the latest Android logcat lines. Defaults to 80, capped at 1000.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
     tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
     wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android/Appium poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
-    stop(Empty)=>"End the session. An attached Android device or booted vphone VM remains running."
+    stop(Empty)=>"Close a session. Attached devices and vphone stay running. Shut down Android and x86Sim phones started by this session."
 }
 
 fn simulators(timeout: Duration) -> Result<Vec<Value>> {
@@ -214,6 +219,16 @@ fn simulators(timeout: Duration) -> Result<Vec<Value>> {
     Ok(list)
 }
 
+fn x86sim_phone() -> Option<String> {
+    if cfg!(windows) || cfg!(target_os = "linux") {
+        std::env::var("MOBILE_X86SIM_PHONE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    }
+}
+
 pub fn doctor() -> Value {
     fn probe(result: Result<Vec<u8>>) -> Value {
         match result {
@@ -238,9 +253,20 @@ pub fn doctor() -> Value {
     let sims = ios.map(|t| t.join().unwrap()).unwrap_or_else(|| Ok(vec![]));
     let ios_error = sims.as_ref().err().map(|e| format!("{e:#}"));
     let vms = vphone::discover_vms();
+    // Studio refreshes this frequently. Never start a WSL distribution or
+    // run an AppImage as part of automatic discovery.
+    let phone = x86sim_phone();
+    let configured = (cfg!(windows) || cfg!(target_os = "linux"))
+        && (std::env::var_os("MOBILE_X86SIM_BIN").is_some_and(|s| !s.is_empty())
+            || (cfg!(target_os = "linux")
+                && std::env::var_os("PATH").is_some_and(|paths| {
+                    std::env::split_paths(&paths).any(|p| p.join("x86sim").is_file())
+                })));
     json!({
         "host": {"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
-        "local_ios": if cfg!(target_os="macos") {"simulator"} else {"vphone"},
+        "local_ios": if cfg!(target_os="macos") {"simulator"} else if phone.is_some() {"x86sim"} else {"vphone"},
+        "x86sim_configured":configured,
+        "x86sim_phone":phone,
         "ios_simulators": sims.unwrap_or_default(),
         "ios_simulator_error":ios_error,
         "adb": adb,
@@ -265,6 +291,10 @@ impl Runner {
                 d.paste(&a.text)?;
                 return Ok(done());
             }
+            Device::X86Sim(d) => {
+                d.type_text(&a.text)?;
+                return Ok(done());
+            }
             Device::Android(d) => d,
         };
         ensure!(
@@ -279,6 +309,7 @@ impl Runner {
         match self.current()? {
             Device::Android(d) => d.key(&a.key)?,
             Device::Vphone(d) => d.key(&a.key)?,
+            Device::X86Sim(d) => d.key(&a.key)?,
             Device::Remote(d) => {
                 let name = match a.key.as_str() {
                     "home" => "home",
@@ -308,11 +339,31 @@ impl Runner {
             || a.udid.is_some()
             || a.wda_local_port.is_some()
             || a.mjpeg_server_port.is_some();
+        let vm = a.path.is_some() || a.port.is_some();
+        let default_phone = || {
+            if simulator || vm {
+                None
+            } else {
+                x86sim_phone()
+            }
+        };
+        if let Some(phone) = a.x86sim.or_else(default_phone) {
+            ensure!(
+                !simulator && !vm,
+                "choose x86sim, a vphone VM or a local Xcode simulator"
+            );
+            ensure!(!phone.trim().is_empty(), "x86Sim phone name required");
+            let session = X86Sim::start(&phone)?;
+            self.device = Some(Device::X86Sim(Box::new(session)));
+            return Ok(
+                json!({"engine":"x86Sim","local":true,"phone":phone,"coordinates":"pixels"}).into(),
+            );
+        }
         ensure!(
-            !simulator || (a.path.is_none() && a.port.is_none()),
+            !simulator || !vm,
             "choose a vphone VM or a local Xcode simulator"
         );
-        if !simulator && (a.path.is_some() || a.port.is_some() || !cfg!(target_os = "macos")) {
+        if !simulator && (vm || !cfg!(target_os = "macos")) {
             let path = match a.path {
                 Some(path) => path,
                 None => {
@@ -381,6 +432,7 @@ impl Runner {
             Device::Android(_) => "Android",
             Device::Vphone(_) => "vphone",
             Device::Remote(_) => "Appium",
+            Device::X86Sim(_) => "x86Sim",
         })
     }
     pub fn detail(&self) -> Option<String> {
@@ -398,12 +450,14 @@ impl Runner {
                 None => "iPhone · iOS (vphone)".to_string(),
             }),
             Device::Remote(_) => Some("iOS · Appium".to_string()),
+            Device::X86Sim(d) => Some(format!("iOS · x86Sim · {}", d.phone)),
         })
     }
     pub fn profile_id(&self) -> Option<&str> {
         match self.device.as_ref()? {
             Device::Android(a) => a.info.avd.as_deref(),
             Device::Vphone(v) => v.vm.as_ref()?["path"].as_str(),
+            Device::X86Sim(d) => Some(&d.phone),
             Device::Remote(_) => None,
         }
     }
@@ -436,6 +490,7 @@ impl Runner {
             Device::Android(a) => a.pause()?,
             Device::Vphone(v) => v.pause()?,
             Device::Remote(_) => bail!("pause_device is not supported on remote Appium"),
+            Device::X86Sim(_) => bail!("pause is unavailable for x86Sim"),
         }
         Ok(json!({"paused":true}).into())
     }
@@ -445,6 +500,7 @@ impl Runner {
             Device::Android(a) => a.resume()?,
             Device::Vphone(v) => v.resume()?,
             Device::Remote(_) => bail!("resume_device is not supported on remote Appium"),
+            Device::X86Sim(_) => bail!("resume is unavailable for x86Sim"),
         }
         Ok(json!({"resumed":true}).into())
     }
@@ -540,6 +596,9 @@ impl Runner {
     fn devices(&mut self, _: Empty) -> Result<Reply> {
         Ok(doctor().into())
     }
+    fn list_x86sim(&mut self, _: Empty) -> Result<Reply> {
+        Ok(x86sim::list_phones()?.into())
+    }
     fn device_catalog(&mut self, _: Empty) -> Result<Reply> {
         Ok(json!({
             "android": android::catalog(),
@@ -603,6 +662,7 @@ impl Runner {
                 d.mobile("installApp", json!({"app":a.path}))?;
             }
             Device::Vphone(d) => d.install(Path::new(&a.path))?,
+            Device::X86Sim(d) => d.install(Path::new(&a.path))?,
         }
         Ok(done())
     }
@@ -622,6 +682,7 @@ impl Runner {
                 d.mobile("launchApp", json!({"bundleId":a.id}))?;
             }
             Device::Vphone(d) => d.launch(&a.id)?,
+            Device::X86Sim(d) => d.launch(&a.id)?,
         }
         Ok(done())
     }
@@ -645,6 +706,7 @@ impl Runner {
                 return Ok(frame);
             }
             Device::Remote(d) => d.screenshot()?,
+            Device::X86Sim(d) => d.screenshot()?,
         }))
     }
     fn screenshot(&mut self, _: Empty) -> Result<Reply> {
@@ -655,6 +717,7 @@ impl Runner {
         match self.current()? {
             Device::Android(d) => d.tap(x, y)?,
             Device::Vphone(d) => d.gesture(x, y, None)?,
+            Device::X86Sim(d) => d.tap(x, y)?,
             Device::Remote(d) => {
                 d.mobile(
                     "tap",
@@ -671,6 +734,7 @@ impl Runner {
         match self.current()? {
             Device::Android(d) => d.swipe(x, y, tx, ty, ms)?,
             Device::Vphone(d) => d.gesture(x, y, Some((tx, ty, ms)))?,
+            Device::X86Sim(d) => d.swipe(x, y, tx, ty, ms)?,
             Device::Remote(d) => {
                 d.mobile(
                     "dragFromToForDuration",
@@ -685,6 +749,7 @@ impl Runner {
             Device::Android(d) => d.source(),
             Device::Remote(d) => d.source(),
             Device::Vphone(_) => bail!("use screenshot to inspect vphone"),
+            Device::X86Sim(_) => bail!("use snapshot to inspect x86Sim"),
         }
     }
     fn source(&mut self, _: Empty) -> Result<Reply> {
@@ -702,6 +767,7 @@ impl Runner {
             Device::Android(d) => snapshot::xml(&d.source()?, None, a),
             Device::Remote(d) => snapshot::xml(&d.source()?, Some(d.scale), a),
             Device::Vphone(d) => snapshot::guest(d.ui_tree()?, a),
+            Device::X86Sim(d) => d.snapshot(a),
         };
         self.last_active = Instant::now();
         result
@@ -718,6 +784,7 @@ impl Runner {
             }
             Device::Remote(d) => d.tap_label(&a.label)?,
             Device::Vphone(d) => d.tap_label(&a.label)?,
+            Device::X86Sim(d) => d.tap_label(&a.label)?,
         }
         Ok(done())
     }
@@ -796,6 +863,11 @@ impl Runner {
     fn wait_for(&mut self, a: Wait) -> Result<Reply> {
         ensure!(!a.label.is_empty(), "label cannot be empty");
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
+        if let Device::X86Sim(d) = self.current()? {
+            ensure!(a.poll_ms.is_none(), "x86Sim controls polling. Omit poll_ms");
+            d.wait_for(&a.label, timeout)?;
+            return Ok(done());
+        }
         if let Device::Vphone(d) = self.current()? {
             ensure!(
                 a.poll_ms.is_none(),
@@ -850,6 +922,13 @@ impl Runner {
         match self.device.as_mut() {
             Some(Device::Android(d)) => d.stop()?,
             Some(Device::Remote(d)) => d.close()?,
+            Some(Device::X86Sim(d)) => {
+                // A failed acknowledgement must not retain the phone lock
+                // or replay a shutdown when this runner gets dropped.
+                let result = d.stop();
+                self.device = None;
+                return result;
+            }
             _ => {}
         }
         self.device = None;

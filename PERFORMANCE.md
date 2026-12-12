@@ -10,6 +10,12 @@ Local [XCUITest sessions](https://appium.github.io/appium-xcuitest-driver/latest
 
 If a local Appium server starts slowly, set `MOBILE_APPIUM_LOG` to a private, writable file for server diagnostics. Keep logs local, as they can include session identifiers and test data. The runner polls server readiness for up to 150 seconds and stops polling as soon as the server is ready.
 
+If you already compiled WebDriverAgentRunner for the simulator with `xcodebuild build-for-testing`, set `MOBILE_WDA_PREBUILT` to its DerivedData directory. This skips the compilation step. One local session at a time can lease that directory. Leave the variable unset for independent per-device builds.
+
+### x86Sim discovery on WSL2
+
+On one Windows host running x86Sim 0.13.2 in Debian under WSL2, an empty device inventory took a median 157.62 ms including process startup and shutdown with `sim_devices`. The corresponding `phones_list` operation took 1,201.63 ms. On an existing connection the respective medians were 1.73 and 1,045.98 ms. Each measurement used seven calls after a warmup. [The live report samples CPU for one second](https://github.com/x86sim/x86sim/blob/v0.13.2/tools/launcher/core/src/instance.rs#L424-L429). Studio uses the lighter inventory operation for selection. Startup still requests live state to determine who owns the phone. This measures the real server without an iOS runtime.
+
 ### Windows x64 release tests with local fixtures
 
 | Workload | Reference | Current |

@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Exercise mobile-runner mcp against a local x86Sim stdio fixture on Linux.
+
+python3 tests/x86sim.py PATH_TO_BINARY
+Wire format from x86sim/x86sim v0.13.2, docs/JSON.md and mcp_parts/mod.rs.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+       "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+
+def phone(name, state):
+    ready = state == "running"
+    return dict(name=name, id="device-a64-" + name, model="iPhone 16", os="27.2", installed=True,
+                state=state, home=ready, responsive=True if ready else None, hung=False)
+
+
+def serve():
+    assert sys.argv[1:] == ["mcp"]
+    state, label, initialized = "off", "Valider", False
+    for line in sys.stdin:
+        req = json.loads(line)
+        assert req["jsonrpc"] == "2.0"
+        method, params = req["method"], req.get("params", {})
+        name, args = params.get("name", method), params.get("arguments", {})
+        with (Path.home() / "calls.jsonl").open("a") as out:
+            print(json.dumps([os.getpid(), name, args]), file=out)
+        if method == "initialize":
+            result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "x86sim", "version": "0.13.2"}}
+        elif method == "notifications/initialized":
+            assert "id" not in req
+            initialized = True
+            continue
+        else:
+            assert initialized and method == "tools/call"
+            target = args.get("phone")
+            data, text, error = None, "OK", False
+            if name == "sim_devices":
+                assert args == {}
+                data = {"devices": [dict(name="qa", label="iPhone 16 · qa", installed=True,
+                                         path="/private/path", id="device-a64-qa", os="27.2")]}
+            elif name == "phones_list":
+                assert args == {}
+                # The first running device is deliberately not the requested phone.
+                data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                if state == "starting":
+                    state = "running"
+            elif name == "sim_start":
+                assert target == "qa" and state == "off"
+                state = "starting"
+                data = dict(phone=target, starting=True, pid=os.getpid())
+            elif name == "sim_stop":
+                assert target == "qa"
+                state = "off"
+                data = dict(phone=target, stopped=True)
+            elif target != "busy" and not (target == "qa" and state == "running"):
+                text, error = "No such running phone", True
+            elif name == "snapshot":
+                assert args.get("json") is True
+                app = "org.example.demo"
+                data = dict(phone=target, screen=[390, 844], front=[app], overlay=False, ms=4,
+                            elements=[dict(role="button", label=label, id="submit", ref="e1",
+                                           frame=[10, 20, 20, 20], layer="app", app=app,
+                                           pid=19, oid="btn", window="UIWindow")])
+                text = f'@e1 button "{label}"'
+            elif name == "tap":
+                if args.get("x") == 42:
+                    return  # The gesture was delivered, but its acknowledgement was lost.
+                if args.get("x") == 13:
+                    text, error = "tap rejected by simulator", True
+                else:
+                    assert args.get("target") == "@e1"
+                    label = "Validé"
+            elif name == "type":
+                assert args["text"] == "Écran ☃"
+            elif name == "screenshot":
+                assert args.get("format", "png") == "png"
+            else:
+                text, error = f"Unexpected tool {name}", True
+            result = {"content": [{"type": "text", "text": text}]}
+            if error:
+                result["isError"] = True
+            elif data is not None:
+                result["structuredContent"] = {"schema": 1, **data}
+                if name != "snapshot":
+                    result["content"][0]["text"] = json.dumps(result["structuredContent"])
+            elif name == "screenshot":
+                result["content"].insert(0, {"type": "image", "mimeType": "image/png", "data": PNG})
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+
+
+@unittest.skipUnless(sys.platform == "linux", "uses executable Linux SDK fixtures")
+class X86SimTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = root = Path(temp.name)
+        for path, source in [("mock tools/x86sim", "x86sim.py"), ("emulator/emulator", "android.py"),
+                             ("platform-tools/adb", "android.py")]:
+            exe = root / path
+            exe.parent.mkdir()
+            exe.write_text(Path(__file__).with_name(source).read_text())
+            exe.chmod(0o700)
+        (root / ".emulator_console_auth_token").write_text("demo-token\n")
+        self.client = Agent("--studio", dict(
+            HOME=temp.name, ANDROID_AVD_HOME=temp.name, ANDROID_HOME=temp.name, MOBILE_IDLE_PAUSE_SECS="0",
+            MOBILE_RUNNER_HOME=temp.name, MOBILE_X86SIM_BIN=str(root / "mock tools/x86sim"),
+            MOBILE_ANDROID_ADB_DIRECT="0", MOBILE_ANDROID_CONSOLE="1"))
+        self.addCleanup(self.client.close)
+
+    def calls(self):
+        return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+
+    def ok(self, name, **args):
+        response = self.client.tool(name, **args)
+        self.assertNotIn("isError", response, response)
+        return response["content"][0]
+
+    def value(self, name, **args):
+        return json.loads(self.ok(name, **args)["text"])
+
+    def test_discovery_skips_live_cpu_sampling_and_does_not_expose_paths(self):
+        phones = self.value("list_x86sim")["phones"]
+        self.assertEqual(phones[0]["name"], "qa")
+        self.assertEqual(phones[0]["model"], "iPhone 16")
+        self.assertNotIn("path", phones[0])
+        self.assertEqual([name for _, name, _ in self.calls()],
+                         ["initialize", "notifications/initialized", "sim_devices"])
+        self.assertTrue(self.client.tool("start_ios", x86sim="qa", path="test")["isError"])
+        self.assertTrue(self.client.tool("start_ios", x86sim="qa", device="test")["isError"])
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_persistent_session_and_exact_tap(self):
+        self.ok("start_ios", x86sim="qa", target="phone")
+        self.ok("wait_ready", target="phone")
+        page = self.value("snapshot", target="phone")
+        self.assertEqual(page["elements"][0]["label"], "Valider")
+        self.assertEqual(self.value("snapshot", target="phone", previous=page["tag"]),
+                         {"tag": page["tag"], "unchanged": True})
+        self.assertTrue(self.client.tool("tap_element", target="phone", label="Val")["isError"])
+        self.ok("tap_element", target="phone", label="Valider")
+        self.assertEqual(self.value("snapshot", target="phone")["elements"][0]["label"], "Validé")
+        self.ok("type_text", target="phone", text="Écran ☃")
+        self.assertEqual(self.ok("screenshot", target="phone")["data"], PNG)
+        self.ok("stop", target="phone")
+        calls = self.calls()
+        self.assertEqual(len({pid for pid, _, _ in calls}), 1)
+        names = [name for _, name, _ in calls]
+        self.assertEqual(names[:2], ["initialize", "notifications/initialized"])
+        self.assertEqual(names.count("sim_start"), 1)
+        self.assertEqual(names.count("sim_stop"), 1)
+        self.assertEqual([args["target"] for _, name, args in calls if name == "tap"], ["@e1"])
+        for _, name, args in calls:
+            if name not in ("initialize", "notifications/initialized", "phones_list"):
+                self.assertEqual(args["phone"], "qa")
+
+    def test_does_not_stop_existing_device_or_fall_back_to_it(self):
+        self.assertTrue(self.client.tool("start_ios", x86sim="missing")["isError"])
+        self.ok("start_ios", x86sim="busy")
+        self.ok("snapshot")
+        self.ok("stop")
+        self.assertFalse(any(name in ("sim_start", "sim_stop") for _, name, _ in self.calls()))
+
+    def test_no_replay_after_failure(self):
+        self.ok("start_ios", x86sim="qa")
+        rejected = self.client.tool("tap", x=13, y=8)
+        self.assertTrue(rejected["isError"])
+        self.assertIn("tap rejected", rejected["content"][0]["text"])
+        self.assertTrue(self.client.tool("tap", x=42, y=8)["isError"])
+        self.assertEqual([args["x"] for _, name, args in self.calls() if name == "tap"], [13, 42])
+
+    def test_pair_and_matrix(self):
+        pair = self.value("start_pair", avd="Template", ios={"x86sim": "qa"})
+        self.assertTrue(pair["ok"], pair)
+        matrix = self.value("run_matrix", targets=["android", "ios"], snapshot={}, steps=[
+            {"name": "wait_ready", "arguments": {}},
+            {"name": "tap_element", "only": ["ios"], "arguments": {"label": "submit"}},
+        ])
+        self.assertTrue(matrix["ok"], matrix)
+        android, ios = matrix["results"]
+        self.assertEqual([android["completed"], ios["completed"]], [1, 2])
+        self.assertEqual(ios["snapshot"]["elements"][0]["label"], "Validé")
+        for target in ("android", "ios"):
+            self.ok("stop", target=target)
+        self.assertEqual(self.value("sessions"), [])
+
+
+if __name__ == "__main__":
+    if Path(sys.argv[0]).name == "x86sim":
+        serve()
+    else:
+        from protocol import Agent
+        unittest.main()

@@ -9,6 +9,7 @@ mod snapshot;
 mod studio;
 mod vphone;
 mod vphoned;
+mod x86sim;
 use actions::Reply;
 use anyhow::{bail, Context, Result};
 use fleet::Fleet;
@@ -66,6 +67,7 @@ fn run() -> Result<()> {
     match command.as_deref() {
         Some("setup")=>proc::setup_script(&args.next().context("choose android or ios")?)?,
         Some("doctor")=>println!("{}",serde_json::to_string_pretty(&actions::doctor())?),
+        Some("list-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::list_phones()?)?),
         Some("tools")=>println!("{}",serde_json::to_string_pretty(&fleet::catalog())?),
         Some("mcp")=>{
             match args.next().as_deref(){
@@ -107,7 +109,7 @@ fn run() -> Result<()> {
             run_scenario(&f,path,dir)?;
         }
         Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
-        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | setup android|ios | tools | run SCENARIO.json [ARTIFACT_DIR]]"),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | setup android|ios | tools | run SCENARIO.json [ARTIFACT_DIR]]"),
         Some(other)=>bail!("unknown command {other}; use --help")
     }
     Ok(())

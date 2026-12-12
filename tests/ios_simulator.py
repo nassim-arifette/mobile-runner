@@ -47,7 +47,7 @@ def exercise(binary, env, udid):
     with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           start_new_session=True) as proc:
         try:
-            output, _ = proc.communicate(data, timeout=420)
+            output, _ = proc.communicate(data, timeout=600)
         except BaseException:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -100,7 +100,17 @@ def main(binary):
             # Keep first-boot setup outside the Appium session creation deadline.
             subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=600)
             print("Simulator ready. Starting the MCP session.", flush=True)
-            exercise(binary, env, udid)
+            log = Path(home) / "appium.log"
+            env["MOBILE_APPIUM_LOG"] = str(log)
+            try:
+                exercise(binary, env, udid)
+            except Exception:
+                if log.is_file():
+                    # Strip the ephemeral loopback server path and large payloads.
+                    import re
+                    for line in log.read_text(errors="replace").splitlines()[-60:]:
+                        print(re.sub(r"/mr-[0-9a-f]{32}", "/<local>", line)[:600])
+                raise
         finally:
             # Only shut down the simulator that was stopped when this test began.
             states = json.loads(subprocess.check_output(

@@ -56,6 +56,7 @@ impl LocalServer {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let base = format!("http://127.0.0.1:{port}{prefix}");
+        let log = env::var_os("MOBILE_APPIUM_LOG");
         let mut command = Command::new(bin);
         command.args([
             "server",
@@ -68,32 +69,43 @@ impl LocalServer {
             "--use-drivers",
             "xcuitest",
             "--log-level",
-            "warn",
+            if log.is_some() { "info" } else { "warn" },
         ]);
         drop(listener);
-        let mut child = OwnedChild::spawn(&mut command)
+        let mut child = OwnedChild::spawn_logged(&mut command, log)
             .context("install Appium and its XCUITest driver or set MOBILE_APPIUM_BIN")?;
         let probe = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(1))
+            .timeout(Duration::from_secs(3))
             .redirects(0)
             .build();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // A newly booted simulator can saturate a small host while Node
+        // loads XCUITest. Do not retry the create-session POST.
+        let deadline = Instant::now() + Duration::from_secs(150);
+        let mut delay = Duration::from_millis(100);
         loop {
             child
                 .alive()
                 .context("local Appium exited. Check the XCUITest driver")?;
-            if let Ok(resp) = probe.get(&format!("{base}/status")).call() {
-                let status = resp.status();
-                let bytes = read_limited(resp.into_reader(), 64 * 1024)?;
-                if value(status, &bytes)?["ready"] == true {
-                    break;
+            let reason = match probe.get(&format!("{base}/status")).call() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let bytes = read_limited(resp.into_reader(), 64 * 1024)?;
+                    if value(status, &bytes)?["ready"] == true {
+                        break;
+                    }
+                    "server reported ready=false".to_owned()
                 }
-            }
+                Err(ureq::Error::Status(status, _)) => {
+                    bail!("local Appium status returned HTTP {status}")
+                }
+                Err(ureq::Error::Transport(err)) => err.kind().to_string(),
+            };
             ensure!(
                 Instant::now() < deadline,
-                "local Appium did not become ready in 30s"
+                "local Appium did not become ready in 150s ({reason}). Set MOBILE_APPIUM_LOG for details"
             );
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_millis(1000));
         }
         let server = Arc::new(Self {
             child: Mutex::new(child),
@@ -279,6 +291,7 @@ impl Appium {
         caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
         caps["appium:wdaBindingIP"] = json!("127.0.0.1");
         caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
+        caps["appium:wdaLaunchTimeout"] = json!(120000);
         // Local sessions are tied to the owner, including long agent turns.
         caps["appium:newCommandTimeout"] = json!(0);
         let mut session = Self::connect(&server.base, caps)?;

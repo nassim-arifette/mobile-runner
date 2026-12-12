@@ -119,7 +119,7 @@ jobs:
           PY
       - name: Test MCP on a local Xcode iPhone Simulator
         if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
-        timeout-minutes: 23
+        timeout-minutes: 26
         shell: bash
         run: |
           set -euo pipefail
@@ -127,8 +127,8 @@ jobs:
           xcrun simctl list devices available
           export APPIUM_HOME="$RUNNER_TEMP/ios-appium-home"
           export PATH="$RUNNER_TEMP/ios-tools/bin:$PATH"
-          npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@4.1.0
-          appium driver install xcuitest@13.9.5
+          npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@3.9.1
+          appium driver install xcuitest@12.12.4
           appium driver list --installed
           python3 -u tests/ios_simulator.py target/release/mobile-runner
       - uses: actions/upload-artifact@v4

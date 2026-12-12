@@ -8,6 +8,8 @@ The [structured observations in Playwright MCP](https://github.com/microsoft/pla
 
 Local [XCUITest sessions](https://appium.github.io/appium-xcuitest-driver/latest/guides/parallel-tests/) share one process and use separate WDA and MJPEG ports. Set `MOBILE_APPIUM_BIN` for a custom Appium executable. Set `MOBILE_APPIUM_PREDICATES=0` to force XML matching. Otherwise, a native predicate checks visibility before the runner falls back to XML for unsupported selectors.
 
+If a local Appium server starts slowly, set `MOBILE_APPIUM_LOG` to a private, writable file for server diagnostics. Keep logs local, as they can include session identifiers and test data. The runner polls server readiness for up to 150 seconds and stops polling as soon as the server is ready.
+
 ### Windows x64 release tests with local fixtures
 
 | Workload | Reference | Current |

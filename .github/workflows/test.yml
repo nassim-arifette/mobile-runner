@@ -141,17 +141,15 @@ jobs:
           MOBILE_ANDROID_CONSOLE: '0'
         run: |
           set -euo pipefail
-          work=$(mktemp -d)
-          curl --retry 3 -fsSL https://github.com/kolabs-dev/isim/releases/download/v0.36.0/isim-0.36.0-linux-x86_64.tar.gz -o "$work/isim.tar.gz"
-          echo "d8c53a24daa9eddbad0bc8e51efe93d3854c9f2d868f3d7f452102aa34746520  $work/isim.tar.gz" | sha256sum -c -
-          tar -xzf "$work/isim.tar.gz" --strip-components=1 -C "$work"
-          export MOBILE_ISIM_BIN="$work/bin/isim"
+          # Install through the shipped CLI and exercise the saved path from MCP.
+          target/release/mobile-runner setup isim
+          target/release/mobile-runner setup isim
           if [[ ! -x /usr/lib/llvm-21/bin/ld64.lld ]]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends lld-21
           fi
           export PATH="/usr/lib/llvm-21/bin:$PATH"
-          bash tests/counter-ios/build-isim.sh
+          MOBILE_ISIM_BIN="$HOME/.local/lib/isim/0.36.0/bin/isim" bash tests/counter-ios/build-isim.sh
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
@@ -159,6 +157,9 @@ jobs:
       - name: Test MCP on a local Xcode iPhone Simulator
         if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
         timeout-minutes: 26
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+          IOS_TEST_SCREENSHOT: artifacts/pair/ios-simulator.png
         shell: bash
         run: |
           set -euo pipefail
@@ -181,6 +182,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
           python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app
+      - name: Save verified counter screenshots
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: counter-${{ runner.os }}-${{ runner.arch }}
+          path: artifacts/pair/*.png
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-runner-${{ runner.os }}-${{ runner.arch }}

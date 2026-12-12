@@ -37,6 +37,7 @@ class Remote(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/session":
             caps = body["capabilities"]["alwaysMatch"]
+            self.server.created.append(caps)
             self.reply({"sessionId": caps["appium:deviceName"], "capabilities": caps})
         elif body["script"] == "mobile: deviceScreenInfo":
             self.reply({"scale": 2})
@@ -95,7 +96,7 @@ class ProtocolTest(unittest.TestCase):
     def server(self):
         with contextlib.ExitStack() as stack:
             remote = LoopbackServer(("127.0.0.1", 0), Remote)
-            remote.taps, remote.closed = [], []
+            remote.taps, remote.closed, remote.created = [], [], []
             remote.fail_close = False
             remote.barrier = threading.Barrier(2)
             threading.Thread(target=remote.serve_forever, daemon=True).start()
@@ -106,6 +107,28 @@ class ProtocolTest(unittest.TestCase):
             url = owner.proc.stderr.readline().strip().split()[-1]
             yield owner, remote, url
         self.assertEqual(sorted(remote.closed), ["/session/phone-a", "/session/phone-b"])
+
+    def test_prepared_usb_iphone_explicitly_selects_preinstalled_wda(self):
+        with self.server() as (owner, remote, _):
+            ios = dict(target="usb", device="phone-a", udid="00008101-00123456789ABCDE",
+                       platform_version="18.5", preinstalled_wda_bundle_id="org.example.WebDriverAgentRunner",
+                       bundle_id="org.example.app", wda_local_port=8101, mjpeg_server_port=9101)
+            for change in ({"udid": None}, {"udid": "auto"}, {"platform_version": None},
+                           {"platform_version": "18..0"}, {"preinstalled_wda_bundle_id": None},
+                           {"preinstalled_wda_bundle_id": ""}, {"mjpeg_server_port": 8101}):
+                result = owner.tool("connect_ios", **{**ios, **change})
+                self.assertTrue(result.get("isError"), change)
+            self.assertEqual(remote.created, [])
+            self.assertNotIn("isError", owner.tool("connect_ios", **ios))
+            self.assertNotIn("isError", owner.tool("connect_ios", target="other", device="phone-b"))
+            phone, other = remote.created
+            self.assertEqual(phone["appium:udid"], ios["udid"])
+            self.assertEqual(phone["appium:platformVersion"], "18.5")
+            self.assertEqual(phone["appium:updatedWDABundleId"], ios["preinstalled_wda_bundle_id"])
+            self.assertEqual(phone["appium:bundleId"], ios["bundle_id"])
+            self.assertIs(phone["appium:usePreinstalledWDA"], True)
+            self.assertNotIn("appium:derivedDataPath", phone)
+            self.assertNotIn("appium:usePreinstalledWDA", other)
 
     def test_broken_output_closes_server_with_stdin_still_open(self):
         with subprocess.Popen([BINARY, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

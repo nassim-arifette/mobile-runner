@@ -1106,6 +1106,9 @@ impl Android {
                     "shell",
                     "am",
                     "start",
+                    // A cold app can expose its UI before receiving input.
+                    // Wait for the activity launch report before the first tap.
+                    "-W",
                     "-a",
                     "android.intent.action.MAIN",
                     "-c",
@@ -1117,7 +1120,9 @@ impl Android {
                     "2>&1",
                 ])?;
                 ensure!(
-                    started.contains("Starting: Intent") && !started.contains("Error:"),
+                    started.contains("Starting: Intent")
+                        && !started.contains("Error:")
+                        && !started.contains("Status: timeout"),
                     "launch failed: {started}"
                 );
                 return Ok(());
@@ -1154,10 +1159,28 @@ impl Android {
         } else {
             15
         };
-        Ok(String::from_utf8(self.execute(
-            &["shell", &script],
-            Duration::from_secs(seconds),
-        )?)?)
+        let budget = Duration::from_secs(seconds);
+        let start = Instant::now();
+        let read = |timeout| self.execute(&["shell", &script], timeout);
+        // Android can temporarily detach the accessibility root while
+        // closing a dialog. Retry only this read, within its original budget.
+        let xml = match read(budget) {
+            Err(error)
+                if error
+                    .to_string()
+                    .contains("null root node returned by UiTestAutomationBridge") =>
+            {
+                let pause = Duration::from_millis(100);
+                if budget.saturating_sub(start.elapsed()) <= pause {
+                    return Err(error);
+                }
+                thread::sleep(pause);
+                let remaining = budget.checked_sub(start.elapsed()).ok_or(error)?;
+                read(remaining)?
+            }
+            other => other?,
+        };
+        Ok(String::from_utf8(xml)?)
     }
     fn touch(&mut self, x: i32, y: i32, down: bool) -> Result<()> {
         let state = if down { "1" } else { "0" };
@@ -1168,6 +1191,10 @@ impl Android {
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
         if self.console_touch {
             self.touch(x, y, true)?;
+            // On WHPX the emulator can acknowledge both mouse events in
+            // under 1 ms, then miss a tap. Hold through one 60 Hz frame.
+            #[cfg(windows)]
+            thread::sleep(Duration::from_millis(17));
             self.touch(x, y, false)?;
             self.last_tap = Some(Instant::now());
             return Ok(());

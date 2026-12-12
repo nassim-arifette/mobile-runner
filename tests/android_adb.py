@@ -64,6 +64,9 @@ class Adb(socketserver.StreamRequestHandler):
         if command.startswith("echo M="):
             out = f"M={serial}\nS=35\nPhysical size: 720x1280".encode()
         elif "uiautomator dump " in command:
+            if getattr(self.server, "dump_failures", None):
+                self.wfile.write(packet(2, self.server.dump_failures.pop(0)) + packet(3, b"\x01"))
+                return
             out = f'<node text="{serial}" bounds="[10,20][30,40]"/>'.encode()
         elif command == "screencap -p":
             out = frame(serial)
@@ -89,6 +92,7 @@ class AndroidSocketTest(unittest.TestCase):
     def setUp(self):
         server = socketserver.TCPServer(("127.0.0.1", 0), Adb)
         self.calls = server.calls = []
+        self.failures = server.dump_failures = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -106,6 +110,20 @@ class AndroidSocketTest(unittest.TestCase):
         result = self.agent.tool(name, **args)
         self.assertNotIn("isError", result)
         return result["content"][0]
+
+    def test_transient_root_retries_only_the_read(self):
+        self.tool("attach_android", serial="notes")
+        self.tool("tap", x=1, y=2)
+        transient = b"ERROR: null root node returned by UiTestAutomationBridge."
+        self.failures.append(transient)
+        self.tool("wait_for", label="notes", timeout_ms=1000)
+        self.assertEqual(sum(cmd.startswith("input tap ") for _, cmd in self.calls), 1)
+        self.assertEqual(sum("uiautomator dump " in cmd for _, cmd in self.calls), 2)
+        for failures, count in [([b"permission denied"], 1), ([transient, transient], 2)]:
+            self.failures.extend(failures)
+            before = len(self.calls)
+            self.assertTrue(self.agent.tool("source")["isError"])
+            self.assertEqual(len(self.calls) - before, count)
 
     def test_isolated_devices_and_binary_output(self):
         for target in ("alpha", "beta"):

@@ -67,7 +67,16 @@ fn run() -> Result<()> {
         })?;
     }
     match command.as_deref() {
-        Some("setup")=>proc::setup_script(&args.next().context("choose android or ios")?)?,
+        Some("setup")=>{
+            let runtime=args.next().context("choose android, ios or isim")?;
+            if runtime=="isim" {
+                let archive=args.next().map(PathBuf::from);
+                if args.next().is_some() { bail!("use setup isim [ARCHIVE]"); }
+                isim::setup(archive.as_deref())?;
+            } else {
+                proc::setup_script(&runtime)?;
+            }
+        }
         Some("doctor")=>println!("{}",serde_json::to_string_pretty(&actions::doctor())?),
         Some("list-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::list_phones()?)?),
         Some("tools")=>println!("{}",serde_json::to_string_pretty(&fleet::catalog())?),
@@ -108,10 +117,14 @@ fn run() -> Result<()> {
         Some("run")=>{
             let path=args.next().context("provide a JSON scenario")?;
             let dir=args.next().map(PathBuf::from).unwrap_or_else(||"artifacts".into());
-            run_scenario(&f,path,dir)?;
+            // The Ctrl+C handler owns a second Fleet reference. Dropping the
+            // local handle alone would leave owned emulators running on errors.
+            let result=run_scenario(&f,path,dir);
+            f.close_all();
+            result?;
         }
         Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
-        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | setup android|ios | tools | run SCENARIO.json [ARTIFACT_DIR]]"),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | setup android|ios|isim [ARCHIVE] | tools | run SCENARIO.json [ARTIFACT_DIR]]"),
         Some(other)=>bail!("unknown command {other}; use --help")
     }
     Ok(())

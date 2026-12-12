@@ -81,6 +81,10 @@ def exercise(binary, env, udid, app):
         reply = replies[i]
         if "error" in reply or reply["result"].get("isError"):
             raise RuntimeError(f"{name} failed: {str(reply)[:2000]}")
+        if name == "run_matrix":
+            matrix = json.loads(reply["result"]["content"][0]["text"])
+            if not matrix["ok"]:
+                raise RuntimeError(f"counter test failed: {str(matrix)[:2000]}")
 
     def content(i):
         return replies[i]["result"]["content"][0]
@@ -104,6 +108,10 @@ def exercise(binary, env, udid, app):
     assert any(e.get("action") and 0 <= e.get("x", -1) < width and 0 <= e.get("y", -1) < height
                for e in page["elements"]), "No visible controls inside the screenshot"
     assert json.loads(content(6)["text"]) == [], "MCP stop left a session active"
+    if app and env.get("IOS_TEST_SCREENSHOT"):
+        proof = Path(env["IOS_TEST_SCREENSHOT"])
+        proof.parent.mkdir(exist_ok=True, parents=True)
+        proof.write_bytes(png)
     print(f"{title} verified with {len(page['elements'])} visible elements, {width} x {height} PNG. Session closed.")
 
 

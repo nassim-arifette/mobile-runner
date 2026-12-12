@@ -34,7 +34,7 @@ fn launcher() -> Result<Command> {
             bin.starts_with('/') && !bin.contains(char::is_control),
             "set MOBILE_X86SIM_BIN to the absolute Linux path of x86sim inside WSL2"
         );
-        let mut cmd = crate::local_rpc::wsl("MOBILE_X86SIM_DISTRO")?;
+        let mut cmd = crate::local_rpc::wsl(env::var("MOBILE_X86SIM_DISTRO").ok().as_deref())?;
         cmd.arg(bin);
         cmd
     };
@@ -54,7 +54,7 @@ fn app_path(path: &Path) -> Result<String> {
             || (ext.eq_ignore_ascii_case("ipa") && path.is_file()),
         "x86Sim expects a local .app directory or .ipa file"
     );
-    crate::local_rpc::app_path(path, "MOBILE_X86SIM_DISTRO")
+    crate::local_rpc::app_path(path, env::var("MOBILE_X86SIM_DISTRO").ok().as_deref())
 }
 
 struct Mcp(Rpc);

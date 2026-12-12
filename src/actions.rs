@@ -69,6 +69,8 @@ pub struct LocalIos {
 params!(Remote {
     device: String,
     udid: Option<String>,
+    platform_version: Option<String>,
+    preinstalled_wda_bundle_id: Option<String>,
     bundle_id: Option<String>,
     app: Option<String>,
     wda_local_port: Option<u16>,
@@ -218,7 +220,7 @@ catalog! {
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
     boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Omit port to choose a free port starting at 4455. Detach with stop to keep it running.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
-    connect_ios(Remote)=>"Start an Appium XCUITest session for a remote macOS Simulator or physical iPhone. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
+    connect_ios(Remote)=>"Use the configured Appium XCUITest server for a simulator or physical iPhone. For Windows/Linux iPhones with iOS 18+, prepare RemoteXPC and provide udid, platform_version and preinstalled_wda_bundle_id for the signed WebDriverAgent. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
     install(App)=>"Install a local Android APK, a compatible IPA on vphone, an x86Sim build, an app on Appium, or stage a trusted .app directory built with isim.",
     launch(Launch)=>"Launch an installed Android package or iOS bundle ID on the selected target.",
     reload_app(ReloadApp)=>"Fast app-testing loop: install APK/IPA, launch by package/bundle id, wait briefly, and return a screenshot in one call.",
@@ -731,6 +733,14 @@ impl Runner {
     }
     fn connect_ios(&mut self, a: Remote) -> Result<Reply> {
         self.free()?;
+        let preinstalled = match (
+            a.platform_version.as_deref(),
+            a.preinstalled_wda_bundle_id.as_deref(),
+        ) {
+            (None, None) => None,
+            (Some(version), Some(id)) => Some((version, id)),
+            _ => bail!("provide both platform_version and preinstalled_wda_bundle_id"),
+        };
         let d = Appium::start(
             &a.device,
             a.udid.as_deref(),
@@ -738,6 +748,7 @@ impl Runner {
             a.app.as_deref(),
             a.wda_local_port,
             a.mjpeg_server_port,
+            preinstalled,
         )?;
         let scale = d.scale;
         self.device = Some(Device::Remote(d));

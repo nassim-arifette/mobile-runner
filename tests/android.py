@@ -101,6 +101,38 @@ def fake_adb(args):
 
 @unittest.skipUnless(os.name == "posix", "uses executable Python scripts as SDK tools")
 class AndroidTest(unittest.TestCase):
+    def test_cli_failure_stops_owned_emulator(self):
+        import subprocess
+        import tempfile
+        from protocol import BINARY
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            for name in ("emulator/emulator", "platform-tools/adb"):
+                tool = home / name
+                tool.parent.mkdir()
+                tool.write_text(Path(__file__).read_text())
+                tool.chmod(0o700)
+            (home / ".emulator_console_auth_token").write_text("demo-token\n")
+            env = dict(os.environ, HOME=folder, ANDROID_AVD_HOME=folder,
+                       ANDROID_HOME=folder, ANDROID_SDK_ROOT=folder,
+                       MOBILE_ANDROID_CONSOLE="1", MOBILE_ANDROID_ADB_DIRECT="0")
+            for name in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS"):
+                env.pop(name, None)
+            scenario = home / "failure.json"
+            scenario.write_text(json.dumps([
+                {"name":"start_android", "arguments":{"avd":"Template","read_only":True}},
+                {"name":"run_matrix", "arguments":{"targets":["main"],"steps":[
+                    {"name":"wait_for", "arguments":{"label":"missing", "timeout_ms":0}}
+                ]}}
+            ]))
+            result = subprocess.run([BINARY, "run", str(scenario)], env=env, text=True,
+                                    capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("run_matrix failed at step 2", result.stderr)
+            serial = json.loads(result.stdout.splitlines()[0])["result"]["serial"]
+            self.assertTrue((home / (serial + ".stop")).exists())
+
     def test_four_workers(self):
         import base64
         import concurrent.futures

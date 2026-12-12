@@ -27,7 +27,8 @@ class Element {
   querySelector(name) { return this[name] ??= new Element(); }
   querySelectorAll(name) {
     if (name === "input")
-      return this.children.flatMap((label) => label.children.filter((c) => c.tag === "input"));
+      return this.children.flatMap((child) =>
+        child.tag === "input" ? [child] : child.querySelectorAll?.(name) ?? []);
     return [new Element(), new Element()];
   }
   showModal() { this.open = true; }
@@ -116,6 +117,51 @@ const prepared = {
 };
 const submit = { preventDefault() {} };
 const pairResult = () => Response.json({ results: [{ ok: true }, { ok: true }] });
+
+test("Appium sends preinstalled WDA settings only with a UDID and both strings", async () => {
+  const ui = await studio(0, () => Response.json({}), prepared);
+  const $ = ui.document.getElementById;
+  const fields = () => Object.fromEntries($("fFields").querySelectorAll("input").map((i) => [i.name, i]));
+  $("setupRemote").onclick();
+  const f = fields();
+  const settings = { udid: "00008110-0011223344556677", platform_version: "18.5",
+    preinstalled_wda_bundle_id: "org.example.WebDriverAgentRunner" };
+  for (const [key, value] of Object.entries(settings)) {
+    assert.equal(f[key].required, false);
+    f[key].value = " " + value + " ";
+  }
+  for (const key of Object.keys(settings)) {
+    f[key].value = "  ";
+    await $("addForm").onsubmit(submit);
+    assert.equal(ui.requests.length, 0);
+    assert.equal($("addDialog").open, true);
+    assert.match($("toast").textContent, /UDID.*iOS version.*WDA base bundle ID/);
+    f[key].value = " " + settings[key] + " ";
+  }
+  await $("addForm").onsubmit(submit);
+  assert.equal(ui.requests[0].name, "connect_ios");
+  assert.deepEqual(ui.requests[0].arguments, { target: "iphone-1", device: "iPhone 16", ...settings });
+  $("setupRemote").onclick();
+  fields().udid.value = "simulator-udid";
+  fields().wda_local_port.value = "8102";
+  await $("addForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[1].arguments, {
+    target: "iphone-1", device: "iPhone 16", udid: "simulator-udid", wda_local_port: 8102,
+  });
+});
+
+test("USB Android uses the supplied ADB serial and hides its hint on engine change", async () => {
+  const ui = await studio(0, () => Response.json({}), prepared);
+  const $ = ui.document.getElementById;
+  $("setupAdb").onclick();
+  assert.equal($("fAdbHint").hidden, false);
+  $("fFields").querySelectorAll("input")[0].value = "ABC123";
+  await $("addForm").onsubmit(submit);
+  assert.equal(ui.requests[0].name, "attach_android");
+  assert.deepEqual(ui.requests[0].arguments, { target: "pixel-1", serial: "ABC123" });
+  $("setupRemote").onclick();
+  assert.equal($("fAdbHint").hidden, true);
+});
 
 test("A saved WSL phone starts locally once and shows the x86Sim actions", async () => {
   const sessions = [];

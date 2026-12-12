@@ -14,14 +14,14 @@ use wait_timeout::ChildExt;
 
 const MAX_REQUEST: usize = 128 * 1024;
 #[cfg(windows)]
-pub fn wsl(key: &str) -> Result<Command> {
+pub fn wsl(distro: Option<&str>) -> Result<Command> {
     let mut cmd = Command::new("wsl.exe");
-    if let Ok(distro) = std::env::var(key) {
+    if let Some(distro) = distro {
         ensure!(
             !distro.trim().is_empty()
                 && !distro.starts_with('-')
                 && !distro.contains(char::is_control),
-            "invalid {key}"
+            "invalid WSL distribution name"
         );
         cmd.arg("--distribution").arg(distro);
     }
@@ -29,7 +29,7 @@ pub fn wsl(key: &str) -> Result<Command> {
     Ok(cmd)
 }
 
-pub fn app_path(path: &Path, _distro: &str) -> Result<String> {
+pub fn app_path(path: &Path, _distro: Option<&str>) -> Result<String> {
     let path = path.canonicalize()?;
     let path = path.to_str().context("app path must be UTF-8")?;
     #[cfg(windows)]

@@ -6,9 +6,10 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    env,
+    env, fs,
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -17,9 +18,100 @@ use std::{
 const DISTRO: &str = "MOBILE_ISIM_DISTRO";
 const BIN: &str = "MOBILE_ISIM_BIN";
 
+#[derive(Default, Serialize, Deserialize)]
+struct Installation {
+    bin: String,
+    distro: Option<String>,
+}
+
+fn installation() -> Installation {
+    let mut saved: Installation = fs::read(crate::proc::home().join("isim.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    if let Ok(distro) = env::var(DISTRO) {
+        saved.distro = Some(distro);
+    }
+    if let Ok(bin) = env::var(BIN) {
+        saved.bin = bin;
+    }
+    saved
+}
+
+/// Install the independent SDK in the Linux user's home. Only an explicit
+/// setup request starts WSL. Discovery reads the saved paths on the host.
+pub fn setup(archive: Option<&Path>) -> Result<()> {
+    ensure!(
+        cfg!(any(windows, target_os = "linux")),
+        "isim requires Linux or WSL2"
+    );
+    #[cfg(windows)]
+    let distro = {
+        let name = match env::var(DISTRO) {
+            Ok(name) => name,
+            Err(_) => {
+                let mut cmd = local_rpc::wsl(None)?;
+                let bytes = crate::proc::output(
+                    cmd.args(["printenv", "WSL_DISTRO_NAME"]),
+                    Duration::from_secs(30),
+                )?;
+                String::from_utf8(bytes)?.trim_end().to_owned()
+            }
+        };
+        Some(name)
+    };
+    #[cfg(not(windows))]
+    let distro = None::<String>;
+    #[cfg(windows)]
+    let mut cmd = local_rpc::wsl(distro.as_deref())?;
+    #[cfg(not(windows))]
+    let mut cmd = std::process::Command::new("env");
+    #[cfg(windows)]
+    cmd.arg("env");
+    let script = include_str!("../setup/isim.sh").replace("\r\n", "\n");
+    cmd.args([
+        "MOBILE_ISIM_PRINT_PATH=1",
+        "bash",
+        "-c",
+        &script,
+        "mobile-runner",
+    ]);
+    if let Some(path) = archive {
+        ensure!(path.is_file(), "expected a local isim release archive");
+        cmd.arg(local_rpc::app_path(path, distro.as_deref())?);
+    }
+    let result = cmd
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("running isim setup")?;
+    ensure!(
+        result.status.success(),
+        "isim setup exited with {}",
+        result.status
+    );
+    let bin = String::from_utf8(result.stdout)?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    ensure!(
+        bin.starts_with('/') && !bin.contains(char::is_control),
+        "unexpected isim install path"
+    );
+    let home = crate::proc::home();
+    fs::create_dir_all(&home)?;
+    let install = Installation { bin, distro };
+    let mut tmp = tempfile::NamedTempFile::new_in(&home)?;
+    serde_json::to_writer(&mut tmp, &install)?;
+    tmp.persist(home.join("isim.json"))?;
+    println!(
+        "Configured isim at {}. Restart Studio to use it.",
+        install.bin
+    );
+    Ok(())
+}
+
 pub fn configured() -> bool {
     cfg!(any(windows, target_os = "linux"))
-        && (env::var_os(BIN).is_some_and(|s| !s.is_empty())
+        && (!installation().bin.is_empty()
             || (cfg!(target_os = "linux")
                 && env::var_os("PATH").is_some_and(|paths| {
                     env::split_paths(&paths).any(|p| p.join("isim").is_file())
@@ -28,6 +120,7 @@ pub fn configured() -> bool {
 
 pub struct Isim {
     rpc: Rpc,
+    distro: Option<String>,
     pub preset: String,
     pub ready: bool,
     scale: Option<f64>,
@@ -135,14 +228,17 @@ impl Isim {
                 && preset.bytes().all(|c| c.is_ascii_alphanumeric()),
             "expected an isim device preset, for example iphone15"
         );
-        let bin = env::var(BIN).unwrap_or_else(|_| "isim".into());
+        let Installation { mut bin, distro } = installation();
+        if bin.is_empty() {
+            bin = "isim".into();
+        }
         #[cfg(windows)]
         let mut command = {
             ensure!(
                 bin.starts_with('/') && !bin.contains(char::is_control),
-                "set MOBILE_ISIM_BIN to the Linux path of isim in WSL2"
+                "run mobile-runner setup isim or set MOBILE_ISIM_BIN to the Linux path of isim in WSL2"
             );
-            let mut cmd = local_rpc::wsl(DISTRO)?;
+            let mut cmd = local_rpc::wsl(distro.as_deref())?;
             cmd.arg("python3");
             cmd
         };
@@ -158,6 +254,7 @@ impl Isim {
         ]);
         let mut device = Self {
             rpc: Rpc::spawn(command)?,
+            distro,
             preset: preset.into(),
             ready: false,
             scale: None,
@@ -183,7 +280,7 @@ impl Isim {
                     .is_some_and(|s| s.eq_ignore_ascii_case("app")),
             "select a local .app directory compiled with the isim SDK"
         );
-        let path = local_rpc::app_path(path, DISTRO)?;
+        let path = local_rpc::app_path(path, self.distro.as_deref())?;
         self.call("install", json!({"path":path}))?;
         self.ready = false;
         self.scale = None;

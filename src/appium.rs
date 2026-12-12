@@ -347,11 +347,43 @@ impl Appium {
         app: Option<&str>,
         wda_local_port: Option<u16>,
         mjpeg_server_port: Option<u16>,
+        preinstalled: Option<(&str, &str)>,
     ) -> Result<Self> {
+        let mut caps =
+            Self::capabilities(device, udid, bundle, app, wda_local_port, mjpeg_server_port)?;
+        if let Some((version, id)) = preinstalled {
+            // External Appium on Windows/Linux cannot use xcodebuild or
+            // auto-select a phone. Avoid falling back to another device.
+            ensure!(
+                udid.is_some_and(|s| !s.is_empty()
+                    && !s.eq_ignore_ascii_case("auto")
+                    && !simulator_id(s)
+                    && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')),
+                "provide the physical iPhone udid"
+            );
+            ensure!(
+                version.split('.').count() <= 3
+                    && version
+                        .split('.')
+                        .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())),
+                "expected a numeric iOS platform_version, for example 18.5"
+            );
+            ensure!(
+                id.contains('.')
+                    && id.split('.').all(|p| !p.is_empty()
+                        && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+                "invalid preinstalled_wda_bundle_id"
+            );
+            ensure!(
+                wda_local_port.is_none() || wda_local_port != mjpeg_server_port,
+                "WDA and MJPEG ports must differ"
+            );
+            caps["appium:platformVersion"] = json!(version);
+            caps["appium:usePreinstalledWDA"] = json!(true);
+            caps["appium:updatedWDABundleId"] = json!(id);
+        }
         let base = env::var("MOBILE_APPIUM_URL")
             .context("set MOBILE_APPIUM_URL to your Appium XCUITest server")?;
-        let caps =
-            Self::capabilities(device, udid, bundle, app, wda_local_port, mjpeg_server_port)?;
         Self::connect(&base, caps)
     }
 

@@ -179,7 +179,7 @@ pub fn sdk_tool(dir: &str, name: &str) -> PathBuf {
 pub fn setup_script(runtime: &str) -> Result<()> {
     anyhow::ensure!(
         matches!(runtime, "android" | "ios"),
-        "choose android or ios"
+        "choose android, ios or isim"
     );
     let script = if cfg!(windows) {
         include_str!("../setup/windows.ps1")

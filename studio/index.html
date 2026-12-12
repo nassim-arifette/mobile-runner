@@ -993,6 +993,11 @@
         margin: 8px 0 10px;
         line-height: 1.45;
       }
+      #fFields summary {
+        cursor: pointer;
+        color: var(--accent);
+        font-size: 12px;
+      }
       .modal-foot {
         display: flex;
         justify-content: flex-end;
@@ -1243,9 +1248,9 @@
       <button class="tools-link" id="setupX86sim" hidden>Local iPhone · x86Sim</button>
       <button class="tools-link" id="setupIsim" hidden>isim · Source compatibility</button>
       <button class="tools-link" id="setupRemote">
-        Remote iPhone · Appium
+        Local or remote iPhone · Appium
       </button>
-      <button class="tools-link" id="setupAdb">Connect Android · ADB</button>
+      <button class="tools-link" id="setupAdb">Connect Android · USB / ADB</button>
       <div class="modal-foot">
         <button class="btn" id="closeSetup">Close</button>
       </div>
@@ -1259,7 +1264,7 @@
         <label class="field"
           >Engine<select id="fBackend">
             <option value="start_android">Android · Boot an AVD</option>
-            <option value="attach_android">Android · Attach via ADB</option>
+            <option value="attach_android">Android · USB or emulator via ADB</option>
             <option value="boot_vphone">iPhone · Boot vphone VM</option>
             <option value="start_ios" id="x86simBackend" hidden disabled>iPhone · x86Sim</option>
             <option value="isim" id="isimBackend" hidden disabled>isim · Source compatibility</option>
@@ -1271,6 +1276,10 @@
           </select></label
         >
         <div id="fFields"></div>
+        <div class="hint-box" id="fAdbHint" hidden>
+          For USB, enable USB debugging on the phone and authorize this computer.
+          Enter the serial shown by <code>adb devices</code>.
+        </div>
         <div id="fIsimField" hidden>
           <label class="field">isim device preset<select id="fIsim"></select></label>
           <div class="hint-box" id="fIsimHint"></div>
@@ -1506,9 +1515,11 @@
         connect_ios: [
           ["device", "iPhone / Simulator model", "iPhone 16"],
           ["bundle_id", "Bundle ID (optional)", ""],
-          ["udid", "UDID (optional)", ""],
+          ["udid", "UDID (required for preinstalled WDA)", ""],
           ["wda_local_port", "WebDriverAgent local port (optional)", ""],
           ["mjpeg_server_port", "MJPEG server port (optional)", ""],
+          ["platform_version", "iOS version", "", "18.5"],
+          ["preinstalled_wda_bundle_id", "WDA base bundle ID (omit .xctrunner)", "", "com.example.WebDriverAgentRunner"],
         ],
       };
       function notify(msg, isErr) {
@@ -1618,7 +1629,20 @@
         const backend = $("fBackend").value;
         $("createPhoneBtn").hidden = backend === "start_ios" || backend === "isim";
         $("fIsimField").hidden = backend !== "isim";
-        for (const [k, label, def] of BACKEND_FIELDS[backend]) {
+        $("fAdbHint").hidden = backend !== "attach_android";
+        let wdaGroup;
+        for (const [k, label, def, placeholder] of BACKEND_FIELDS[backend]) {
+          const wdaField = k === "platform_version" || k === "preinstalled_wda_bundle_id";
+          if (wdaField && !wdaGroup) {
+            wdaGroup = document.createElement("details");
+            const title = document.createElement("summary");
+            title.textContent = "Physical iPhone with preinstalled WDA";
+            const hint = document.createElement("div");
+            hint.className = "hint-box";
+            hint.textContent = "Appium on Windows or Linux requires iOS 18+, a prepared RemoteXPC connection and a signed, preinstalled WebDriverAgent (WDA). Enter the phone’s UDID above and fill in both fields below. Leave both blank for a simulator.";
+            wdaGroup.append(title, hint);
+            wrap.append(wdaGroup);
+          }
           if (typeof def === "boolean") {
             const l = document.createElement("label");
             l.className = "check-inline";
@@ -1634,6 +1658,7 @@
             l.textContent = label;
             const i = document.createElement("input");
             i.name = k;
+            if (placeholder) i.placeholder = placeholder;
             i.value = k === "avd" ? discovered.avds[0] || def : def;
             if (k === "x86sim") {
               i.value = discovered.x86simPhone;
@@ -1644,10 +1669,10 @@
               i.min = "1";
               i.max = "65535";
             } else {
-              i.required = !["bundle_id", "udid", "control"].includes(k);
+              i.required = !wdaField && !["bundle_id", "udid", "control"].includes(k);
             }
             l.append(i);
-            wrap.append(l);
+            (wdaField ? wdaGroup : wrap).append(l);
             if (k === "x86sim") wrap.append(phonePicker(i));
           }
         }
@@ -1870,6 +1895,11 @@
           }
           if (backend === "start_ios" && !args.x86sim) {
             notify("Enter a prepared x86Sim phone name.", true);
+            return;
+          }
+          if (backend === "connect_ios" && (args.platform_version || args.preinstalled_wda_bundle_id)
+              && !(args.udid && args.platform_version && args.preinstalled_wda_bundle_id)) {
+            notify("Preinstalled WDA requires the iPhone UDID, iOS version and WDA base bundle ID.", true);
             return;
           }
           $("addDialog").close();

@@ -10,7 +10,9 @@ Mobile Runner lets an agent drive Android and iOS apps side by side on one compu
 | Linux x86-64 | Android Emulator with KVM | [x86Sim](https://github.com/x86sim/x86sim) or [vphone-linux](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/SETUP.md) | APK + compatible IPA or x86Sim build |
 | macOS | Android Emulator with Hypervisor.Framework | Xcode Simulator and a local [Appium XCUITest](https://github.com/appium/appium-xcuitest-driver) process | APK + simulator .app |
 
-These are technical integrations. Apple's [Xcode agreement, section 2](https://www.apple.com/legal/sla/docs/xcode.pdf) and [Developer Program agreement, section 2.6](https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf#page=16) restrict use of its software on non-Apple hardware. Check the terms applicable to your use before preparing any images. Mobile Runner includes no Apple software. See the [Windows engine comparison](WINDOWS-IOS.md).
+For source tests on Windows and Linux, [set up isim](#test-from-source-without-an-apple-image) to exercise supported UIKit code alongside Android without an Apple image. The [CI tests](.github/workflows/test.yml) run this pair on Linux and exercise the same UIKit counter separately in Apple's iPhone Simulator on macOS. A protocol test or an empty device list does not establish that an iOS image can boot on your PC.
+
+Apple's [Xcode agreement, section 2](https://www.apple.com/legal/sla/docs/xcode.pdf) and [Developer Program agreement, section 2.6](https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf#page=16) restrict use of its software on non-Apple hardware. Check the terms applicable to your use before preparing any images. Mobile Runner includes no Apple software. See the [Windows engine comparison](WINDOWS-IOS.md).
 
 1. Install a JDK (17 or later) and run `mobile-runner setup android` in a terminal to review the SDK terms. Windows also looks for a portable JDK in `%LOCALAPPDATA%\mobile-runner\jdk`. Check [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) before the first boot. Prepare the AVD once and close it cleanly for disposable runs. Set `MOBILE_AVD` to change the default profile for setup and `start_pair`.
 2. On Windows or Linux, choose [x86Sim](#using-x86sim) or vphone. For vphone on Windows, install vphone-windows from its official releases. The upstream project specifies a compatible Vulkan GPU with `VK_EXT_external_memory_host`, 16 GB RAM and WSL2 for image creation. Budget 150 GiB of free space for creation, plus space for Android. For vphone on Linux, run `mobile-runner setup ios`, follow the engine build instructions it prints, then rerun the command. On both hosts, use the upstream preparation tools, shut down the VM, run `mobile-runner setup ios` to configure the managed launcher and set `MOBILE_VPHONE_VMS` if needed. GPU and guest compatibility vary.
@@ -57,8 +59,8 @@ Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an
 
 The [isim project](https://github.com/kolabs-dev/isim/tree/v0.36.0) implements part of UIKit and SwiftUI on Linux x86-64. Mobile Runner supports isim **0.36.0** on Linux and Windows via WSL2. It runs trusted apps compiled against the independent isim SDK. It cannot validate an Apple device IPA, signing, a real iOS installation or exact rendering. It runs code with your Linux user permissions. Use your own trusted builds.
 
-1. Install the [Linux x86-64 release](https://github.com/kolabs-dev/isim/releases/tag/v0.36.0) and its prerequisites, including Python 3, in Linux or your WSL2 distribution. Put `isim` on PATH on Linux or set `MOBILE_ISIM_BIN` to its absolute Linux path. On Windows set `MOBILE_ISIM_DISTRO` to the distribution name as well. The bridge runs inside the distribution.
-2. For the Objective-C sample, run `bash tests/counter-ios/build-isim.sh` with LLVM 21 or later inside Linux. On Windows run it from your mounted project directory inside WSL2. Use the resulting Windows directory path when calling the Windows runner.
+1. Review the [Linux x86-64 release](https://github.com/kolabs-dev/isim/releases/tag/v0.36.0). Run `mobile-runner setup isim` on the host. On Windows this uses the default WSL2 distribution unless you set `$env:MOBILE_ISIM_DISTRO = 'MyDistro'` first. The Linux environment needs Bash, Python 3.8+, glibc 2.35+, fontconfig, a sans-serif font, curl and standard archive tools. The installer verifies SHA-256, checks shared libraries and saves the executable path and distribution in the runner's `isim.json`. It doesn't require root or install Apple software. For offline setup pass the host path to the release archive after `setup isim`. To use another installation, override `MOBILE_ISIM_BIN` with its absolute Linux path.
+2. With LLVM 21 or later in Linux, run `MOBILE_ISIM_BIN="$HOME/.local/lib/isim/0.36.0/bin/isim" bash tests/counter-ios/build-isim.sh` for the Objective-C sample. On Windows run it from your mounted project directory inside WSL2. Use the resulting Windows directory path when calling the Windows runner.
 3. In Studio select **isim** and a device preset. Stage the `artifacts/isim/counter.app` directory and launch `org.example.mobilercounter`. The app appears once launched. Each target has private temporary data and runs one app at a time. Stop the target to discard its data. Animations are disabled for automation.
 
 For MCP send `{"ios":{"isim":"iphone15"}}` to `start_pair`, or `{"isim":"iphone15"}` to `start_ios`. The `install` call registers a path for the session. Keep the directory available until launch. Use `wait_for`, `snapshot`, `tap_element`, `tap_and_observe`, gestures, `screenshot` and `stop` as usual. The adapter rejects command separators in typed text. For CLI tests select this engine in the paired counter example and set the iOS build path to the isim output.
@@ -142,7 +144,22 @@ Start with two devices and measure before adding more. Three copies of a small A
 - **Native iOS actions**: streaming `.ipa` upload/install (`install`), launch by Bundle ID (`launch`), app listing (`vphone_apps`), unlock (`vphone_unlock`), hardware buttons (`press_key`: `home`, `lock`, `volume_up`, `volume_down`), and instant Btrfs CoW VM cloning (`clone_vphone`).
 - **Auto-discovery**: place iOS VM folders (containing `Disk.img`) in `<MOBILE_RUNNER_HOME>/vphone/vms/<name>/` or set `MOBILE_VPHONE_VMS`.
 
-> **Optional external sessions** — `connect_ios` uses an existing Appium server specified by `MOBILE_APPIUM_URL`. Local `start_ios` and `start_pair` ignore this URL.
+### Optional attached phones
+
+The automated checks for these connections simulate the ADB and Appium protocols. Validation on physical phones is pending.
+
+- Android phones with [USB debugging enabled](https://developer.android.com/studio/run/device) and this computer authorized appear in the ADB list. Use **USB or emulator via ADB** in Studio or `attach_android` with the exact `serial`. Stopping an attached session leaves the device running.
+- For an iPhone, `connect_ios` uses the existing Appium server specified by `MOBILE_APPIUM_URL`, for example `http://127.0.0.1:4723`. Local `start_ios` and `start_pair` ignore this URL. A Mac can use a [configured real-device XCUITest session](https://appium.github.io/appium-xcuitest-driver/latest/preparation/real-device-config/). On [Windows or Linux](https://appium.github.io/appium-xcuitest-driver/latest/guides/non-macos-hosts/), a compatible XCUITest driver needs iOS 18+, a prepared RemoteXPC tunnel and an explicit device ID. This integration uses an already signed and installed WebDriverAgent. Mobile Runner does not provision WDA, open a tunnel or accept device trust prompts. Check the exact WDA bundle identifier and suffix expected by your driver.
+
+Example CLI scenario for an already prepared iPhone. Replace the sample values before use. The application bundle ID and the WDA bundle ID identify different apps.
+
+```json
+[
+  {"name":"connect_ios","arguments":{"device":"iPhone","udid":"<device UDID>","platform_version":"18.5","preinstalled_wda_bundle_id":"org.example.WebDriverAgentRunner","bundle_id":"org.example.myapp"}},
+  {"name":"snapshot"},
+  {"name":"stop"}
+]
+```
 
 ## Build
 

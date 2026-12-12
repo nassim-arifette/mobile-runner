@@ -19,7 +19,9 @@ jobs:
       matrix:
         # Pin the Apple host to the Xcode 16.4 / iOS 18.5 image. iOS 26.5
         # first-boot migrations on macos-26 can outlive an entire test run.
-        os: [windows-latest, ubuntu-latest, macos-15]
+        # Hosted Apple Silicon VMs do not provide nested virtualization.
+        # Use the Intel host for the combined Android + Apple Simulator run.
+        os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
@@ -154,8 +156,32 @@ jobs:
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
           python -B tests/isim.py target/release/mobile-runner artifacts/isim/counter.app --pair --apk artifacts/counter.apk --out artifacts/pair
+      - name: Prepare Android for the local Xcode and Android pair
+        id: android_pair
+        if: matrix.os == 'macos-15-intel'
+        timeout-minutes: 8
+        env:
+          BUILD_TOOLS: '35.0.1'
+          COMPILE_SDK: '35'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sysctl kern.hv_support
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-35;google_apis;x86_64"
+          "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" --install "$image" </dev/null
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --name MobileRunner --package "$image" --device pixel
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
+          bash tests/counter/build.sh
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          df -h "$HOME"
       - name: Test MCP on a local Xcode iPhone Simulator
-        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
+        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' && (matrix.os != 'macos-15-intel' || steps.android_pair.outcome == 'success')"
         timeout-minutes: 26
         env:
           DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -181,7 +207,18 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
             CODE_SIGNING_ALLOWED=NO
           test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
-          python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            export ANDROID_USER_HOME="$HOME/.android"
+            export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+            export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+            export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_GPU=swiftshader
+            export MOBILE_ANDROID_RAM_MB=2048 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=300
+            export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
+            trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
+            python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app --pair-android artifacts/counter.apk
+          else
+            python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app
+          fi
       - name: Save verified counter screenshots
         if: runner.os == 'Linux' || runner.os == 'macOS'
         uses: actions/upload-artifact@v4

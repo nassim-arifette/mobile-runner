@@ -4,8 +4,11 @@ Run python3 tests/ios_simulator.py target/release/mobile-runner on a test
 machine with Appium, XCUITest and a stopped iPhone. The default Settings
 title assumes an English runtime. Override IOS_SETTINGS_TITLE if needed.
 Pass the test counter.app as a second argument to install and test it
-instead. Use a disposable simulator for the latter.
+instead. Use a disposable simulator for the latter. Add --pair-android
+artifacts/counter.apk to run the same example on the MobileRunner AVD
+and iPhone together. The two PNGs go to artifacts/pair by default.
 """
+import argparse
 import base64
 import json
 import os
@@ -31,32 +34,24 @@ def choose_phone(binary, env):
                                       s["device"].startswith("iPhone SE")))
 
 
-def counter_steps(app):
+def counter_steps(app, apk, udid):
     scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
-    matrix = json.loads(scenario.read_text())[1]["arguments"]
-    steps = []
+    steps = [(s["name"], s["arguments"]) for s in json.loads(scenario.read_text())]
+    matrix = steps[1][1]
+    paths = {"ios": app, "android": apk}
     for step in matrix["steps"]:
-        if "ios" not in step.pop("only", ["ios"]):
-            continue
-        if step["name"] == "install":
-            step["arguments"]["path"] = str(app)
-        steps.append(step)
-    return {"targets":["main"], "steps":steps, "snapshot":matrix["snapshot"]}
+        if step["name"] == "install" and (apk or "ios" in step["only"]):
+            step["arguments"]["path"] = str(paths[step["only"][0]])
+    if apk:
+        steps[0][1]["ios"] = {"udid": udid}
+        return steps
+    matrix["targets"] = ["main"]
+    matrix["steps"] = [s for s in matrix["steps"] if "ios" in s.pop("only", ["ios"])]
+    return [("start_ios", {"udid": udid}), ("run_matrix", matrix),
+            ("wait_for", {"label": "Count 1"})]
 
 
-def exercise(binary, env, udid, app):
-    # One MCP worker keeps the final, fleet-wide sessions request after stop.
-    steps = [
-        ("start_ios", {"udid": udid}),
-        ("launch", {"id": "com.apple.Preferences"}),
-        ("wait_for", {"label": env.get("IOS_SETTINGS_TITLE", "Settings"), "timeout_ms": 20000}),
-        ("snapshot", {"limit": 120}),
-        ("screenshot", {}),
-        ("stop", {}),
-        ("sessions", {}),
-    ]
-    if app:
-        steps[1:3] = [("run_matrix", counter_steps(app)), ("wait_for", {"label":"Count 1"})]
+def run_mcp(binary, env, steps):
     frames = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
                "params": {"name": name, "arguments": args}}
               for i, (name, args) in enumerate(steps)]
@@ -81,45 +76,74 @@ def exercise(binary, env, udid, app):
         reply = replies[i]
         if "error" in reply or reply["result"].get("isError"):
             raise RuntimeError(f"{name} failed: {str(reply)[:2000]}")
-        if name == "run_matrix":
-            matrix = json.loads(reply["result"]["content"][0]["text"])
-            if not matrix["ok"]:
-                raise RuntimeError(f"counter test failed: {str(matrix)[:2000]}")
+        item = reply["result"]["content"][0]
+        result = item if name == "screenshot" else json.loads(item["text"])
+        if name in ("start_pair", "run_matrix", "stop") and not result["ok"]:
+            raise RuntimeError(f"{name} failed: {str(result)[:2000]}")
+        replies[i] = result
+    return replies
 
-    def content(i):
-        return replies[i]["result"]["content"][0]
 
-    session = json.loads(content(0)["text"])
-    assert session["local"] and session["udid"] == udid and session["scale"] > 0
-    if app:
-        run = json.loads(content(1)["text"])
-        assert run["ok"] and run["results"][0]["snapshot"]["engine"] == "appium", run
-    page = json.loads(content(3)["text"])
-    assert page["engine"] == "appium" and page["tag"] and page["elements"]
-    title = "Count 1" if app else env.get("IOS_SETTINGS_TITLE", "Settings")
-    role = "Button" if app else "Application"
+def verify_screen(page, image, engine, title, role):
+    assert page["engine"] == engine and page["tag"] and page["elements"], page
     assert any(e.get("role") == role and title in (e.get("id"), e.get("label"))
                for e in page["elements"]), f"Expected {title}: {page['elements'][:3]}"
-    image = content(4)
     assert image["mimeType"] == "image/png"
     png = base64.b64decode(image["data"], validate=True)
     assert png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") and png.endswith(b"IEND\xaeB\x60\x82")
     width, height = struct.unpack_from(">II", png, 16)
     assert any(e.get("action") and 0 <= e.get("x", -1) < width and 0 <= e.get("y", -1) < height
                for e in page["elements"]), "No visible controls inside the screenshot"
-    assert json.loads(content(6)["text"]) == [], "MCP stop left a session active"
-    if app and env.get("IOS_TEST_SCREENSHOT"):
-        proof = Path(env["IOS_TEST_SCREENSHOT"])
+    print(f"{engine} {title} verified with {len(page['elements'])} visible elements, "
+          f"{width} x {height} PNG. Session closed.")
+    return png
+
+
+def exercise(binary, env, udid, app, apk=None):
+    title = "Count 1" if app else env.get("IOS_SETTINGS_TITLE", "Settings")
+    steps = counter_steps(app, apk, udid) if app else [
+        ("start_ios", {"udid": udid}),
+        ("launch", {"id": "com.apple.Preferences"}),
+        ("wait_for", {"label": title, "timeout_ms": 20000}),
+    ]
+    if not apk:
+        steps.extend([("snapshot", {"limit": 120}), ("screenshot", {}), ("stop", {})])
+    # One MCP worker keeps the final, fleet-wide sessions request after both stops.
+    steps.append(("sessions", {}))
+    replies = run_mcp(binary, env, steps)
+    assert replies[len(steps) - 1] == [], "MCP stop left a session active"
+    if apk:
+        sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
+        assert sessions.keys() == {"android", "ios"} and sessions["android"]["owned"], sessions
+        session = sessions["ios"]
+        pages = {r["target"]: r["snapshot"] for r in replies[1]["results"]}
+        images = {args["target"]: replies[i] for i, (name, args) in enumerate(steps) if name == "screenshot"}
+        assert pages.keys() == images.keys() == {"android", "ios"}
+        android_png = verify_screen(pages["android"], images["android"], "android", title, "Button")
+        page, image = pages["ios"], images["ios"]
+    else:
+        session, page, image = replies[0], replies[3], replies[4]
+        if app:
+            assert replies[1]["results"][0]["snapshot"]["engine"] == "appium"
+    assert session["local"] and session["udid"] == udid and session["scale"] > 0
+    png = verify_screen(page, image, "appium", title, "Button" if app else "Application")
+    if apk or (app and env.get("IOS_TEST_SCREENSHOT")):
+        proof = Path(env.get("IOS_TEST_SCREENSHOT") or "artifacts/pair/ios-simulator.png")
         proof.parent.mkdir(exist_ok=True, parents=True)
+        if apk:
+            if proof.name.lower() == "android.png":
+                raise ValueError("IOS_TEST_SCREENSHOT must differ from android.png")
+            proof.with_name("android.png").write_bytes(android_png)
         proof.write_bytes(png)
-    print(f"{title} verified with {len(page['elements'])} visible elements, {width} x {height} PNG. Session closed.")
 
 
-def main(binary, app=None):
+def main(binary, app=None, apk=None):
     if sys.platform != "darwin":
         raise SystemExit("This smoke test requires Xcode on macOS")
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, MOBILE_RUNNER_HOME=home, MOBILE_MCP_WORKERS="1")
+        if apk:
+            env["MOBILE_IDLE_PAUSE_SECS"] = "0"
         for key in ("MOBILE_APPIUM_BIN", "MOBILE_APPIUM_URL", "MOBILE_APPIUM_PREDICATES"):
             env.pop(key, None)
         phone = choose_phone(binary, env)
@@ -131,7 +155,7 @@ def main(binary, app=None):
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:
-                exercise(binary, env, udid, app)
+                exercise(binary, env, udid, app, apk)
             except Exception:
                 if log.is_file():
                     # Strip the ephemeral loopback server path and large payloads.
@@ -149,4 +173,12 @@ def main(binary, app=None):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 2 else None)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("app", type=Path, nargs="?")
+    parser.add_argument("--pair-android", type=Path, metavar="APK")
+    args = parser.parse_args()
+    if args.pair_android and not (args.app and args.app.is_dir() and args.pair_android.is_file()):
+        parser.error("--pair-android requires both a counter.app directory and a counter APK")
+    main(args.binary.resolve(), args.app.resolve(strict=True) if args.app else None,
+         args.pair_android.resolve() if args.pair_android else None)

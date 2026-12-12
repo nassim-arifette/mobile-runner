@@ -115,10 +115,14 @@ class AndroidSocketTest(unittest.TestCase):
         self.tool("attach_android", serial="notes")
         self.tool("tap", x=1, y=2)
         transient = b"ERROR: null root node returned by UiTestAutomationBridge."
-        self.failures.append(transient)
-        self.tool("wait_for", label="notes", timeout_ms=1000)
+        self.failures.extend([transient, transient, transient])
+        self.tool("wait_for", label="notes", timeout_ms=3000)
         self.assertEqual(sum(cmd.startswith("input tap ") for _, cmd in self.calls), 1)
-        self.assertEqual(sum("uiautomator dump " in cmd for _, cmd in self.calls), 2)
+        self.assertEqual(sum("uiautomator dump " in cmd for _, cmd in self.calls), 4)
+        self.failures.append(transient)
+        before = len(self.calls)
+        self.assertTrue(self.agent.tool("wait_for", label="notes", timeout_ms=0)["isError"])
+        self.assertEqual(len(self.calls) - before, 1)
         for failures, count in [([b"permission denied"], 1), ([transient, transient], 2)]:
             self.failures.extend(failures)
             before = len(self.calls)

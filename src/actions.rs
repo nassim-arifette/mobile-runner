@@ -1000,7 +1000,10 @@ impl Runner {
                 return Ok(None);
             }
             if found.is_none() {
-                let xml = self.xml()?;
+                let xml = match self.current()? {
+                    Device::Android(d) => d.source_until(Some(until))?,
+                    _ => self.xml()?,
+                };
                 let doc = roxmltree::Document::parse(&xml)?;
                 if doc.descendants().any(|n| {
                     n.attribute("visible") != Some("false")

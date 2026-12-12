@@ -1141,6 +1141,10 @@ impl Android {
         Ok(())
     }
     pub fn source(&self) -> Result<String> {
+        self.source_until(None)
+    }
+
+    pub fn source_until(&self, until: Option<Instant>) -> Result<String> {
         // Unique device-side path avoids collisions with other test clients.
         static DUMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let counter = DUMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1160,27 +1164,35 @@ impl Android {
             15
         };
         let budget = Duration::from_secs(seconds);
-        let start = Instant::now();
-        let read = |timeout| self.execute(&["shell", &script], timeout);
-        // Android can temporarily detach the accessibility root while
-        // closing a dialog. Retry only this read, within its original budget.
-        let xml = match read(budget) {
-            Err(error)
-                if error
+        // A foreground activity can detach its accessibility root for
+        // several polls during onboarding. A plain read retries once.
+        // wait_for can keep polling until its deadline. Never replay input.
+        let deadline = until.unwrap_or_else(|| Instant::now() + budget);
+        let mut timeout = budget;
+        let mut pause = Duration::from_millis(100);
+        let mut retried = false;
+        loop {
+            let error = match self.execute(&["shell", &script], timeout) {
+                Ok(bytes) => return Ok(String::from_utf8(bytes)?),
+                Err(error) => error,
+            };
+            if (retried && until.is_none())
+                || !error
                     .to_string()
-                    .contains("null root node returned by UiTestAutomationBridge") =>
+                    .contains("null root node returned by UiTestAutomationBridge")
+                || deadline.saturating_duration_since(Instant::now()) <= pause
             {
-                let pause = Duration::from_millis(100);
-                if budget.saturating_sub(start.elapsed()) <= pause {
-                    return Err(error);
-                }
-                thread::sleep(pause);
-                let remaining = budget.checked_sub(start.elapsed()).ok_or(error)?;
-                read(remaining)?
+                return Err(error);
             }
-            other => other?,
-        };
-        Ok(String::from_utf8(xml)?)
+            thread::sleep(pause);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(error);
+            }
+            timeout = remaining.min(budget);
+            pause = (pause * 2).min(Duration::from_millis(500));
+            retried = true;
+        }
     }
     fn touch(&mut self, x: i32, y: i32, down: bool) -> Result<()> {
         let state = if down { "1" } else { "0" };

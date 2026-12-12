@@ -53,6 +53,18 @@ target/release/mobile-runner run examples/pair-counter.json artifacts/pair
 
 Set `ios.udid` in the first step to pick a specific Xcode device. For x86Sim, select `ios.x86sim` and supply a compatible simulator build. For vphone, select `ios.path` and substitute a compatible development IPA. Match the accessibility labels and build IDs in the scenario. Each engine has different build requirements.
 
+To check the two real local emulators together on a Mac with a configured Android SDK, an accelerated `MobileRunner` AVD, Appium XCUITest and a stopped disposable iPhone Simulator, run these commands from the repository root. Adjust the Android SDK versions for your installation.
+
+```bash
+COMPILE_SDK=35 BUILD_TOOLS=35.0.1 bash tests/counter/build.sh
+bash tests/counter-ios/build.sh
+IOS_TEST_SCREENSHOT=artifacts/pair/ios-simulator.png MOBILE_ANDROID_ACCEL=on \
+  python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app \
+  --pair-android artifacts/counter.apk
+```
+
+The test uses the same MCP process for both devices. It requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac for this pair.
+
 Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
 
 ## Test from source without an Apple image

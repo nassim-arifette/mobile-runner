@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import socketserver
 import subprocess
 import sys
 import threading
@@ -12,6 +13,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 BINARY = str(Path(sys.argv.pop(1)).resolve())
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 class Remote(BaseHTTPRequestHandler):
@@ -87,7 +94,7 @@ class ProtocolTest(unittest.TestCase):
     @contextlib.contextmanager
     def server(self):
         with contextlib.ExitStack() as stack:
-            remote = ThreadingHTTPServer(("127.0.0.1", 0), Remote)
+            remote = LoopbackServer(("127.0.0.1", 0), Remote)
             remote.taps, remote.closed = [], []
             remote.fail_close = False
             remote.barrier = threading.Barrier(2)

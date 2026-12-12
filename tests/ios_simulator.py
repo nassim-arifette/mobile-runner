@@ -71,6 +71,9 @@ def exercise(binary, env, udid):
     assert session["local"] and session["udid"] == udid and session["scale"] > 0
     page = json.loads(content(3)["text"])
     assert page["engine"] == "appium" and page["tag"] and page["elements"]
+    title = env.get("IOS_SETTINGS_TITLE", "Settings")
+    assert any(e.get("role") == "Application" and title in (e.get("id"), e.get("label"))
+               for e in page["elements"]), f"Settings did not open: {page['elements'][:3]}"
     image = content(4)
     assert image["mimeType"] == "image/png"
     png = base64.b64decode(image["data"], validate=True)

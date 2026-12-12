@@ -23,6 +23,7 @@ import math
 import os
 import queue
 import signal
+import socketserver
 import subprocess
 import threading
 import time
@@ -74,6 +75,10 @@ class Appium(BaseHTTPRequestHandler):
 
 class LoopbackServer(ThreadingHTTPServer):
     request_queue_size = 16
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 @contextlib.contextmanager

@@ -174,7 +174,7 @@ catalog! {
     stop(Empty)=>"End the session. An attached Android device or booted vphone VM remains running."
 }
 
-fn simulators() -> Result<Vec<Value>> {
+fn simulators(timeout: Duration) -> Result<Vec<Value>> {
     let bytes = output(
         std::process::Command::new("xcrun").args([
             "simctl",
@@ -183,7 +183,7 @@ fn simulators() -> Result<Vec<Value>> {
             "available",
             "--json",
         ]),
-        Duration::from_secs(15),
+        timeout,
     )
     .context(
         "install Xcode, select its developer directory and install an iOS Simulator runtime",
@@ -214,7 +214,8 @@ pub fn doctor() -> Value {
         }
     }
     let launcher = vphone::find_launcher();
-    let ios = cfg!(target_os = "macos").then(|| thread::spawn(simulators));
+    let ios =
+        cfg!(target_os = "macos").then(|| thread::spawn(|| simulators(Duration::from_secs(15))));
     let adb = thread::spawn(|| {
         probe(output(
             android::adb().args(["devices", "-l"]),
@@ -329,7 +330,9 @@ impl Runner {
                 cfg!(target_os = "macos"),
                 "Xcode Simulator requires macOS. On Windows/Linux use start_ios with a vphone path"
             );
-                let sims = simulators()?;
+                // CoreSimulator can still be bringing up system services after
+                // bootstatus reports success, especially on a cold CI runner.
+                let sims = simulators(Duration::from_secs(90))?;
                 let mut matching = sims.iter().filter(|s| {
                     a.device
                         .as_ref()

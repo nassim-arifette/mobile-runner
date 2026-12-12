@@ -121,6 +121,14 @@ class SharedFleet(unittest.TestCase):
                 for target in ["android","ios"]:
                     self.call(owner, "stop", target=target)
                 self.assertEqual(self.call(owner, "sessions"), [])
+                for marker in root.glob("emulator-*.stop"):
+                    marker.unlink()
+                response = self.call(owner, "start_pair", avd="Template", stagger_boot=True,
+                                     ios={"path":str(root / "absent")})
+                self.assertFalse(response["ok"], response)
+                self.assertTrue(response["results"][0]["ok"], response)
+                self.assertFalse(response["results"][1]["ok"], response)
+                self.call(owner, "stop", target="android")
             finally:
                 owner.close()
 

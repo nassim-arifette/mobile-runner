@@ -339,8 +339,10 @@ test("isim presets send only the selected source compatibility engine on Windows
     assert.equal($("pairPhoneField").hidden, true);
     assert.equal($("pairIsimField").hidden, false);
     $("pairIsim").value = $("pairIsim").children.find((o) => o.textContent === "iPhone 15 Pro Max").value;
+    $("pairStagger").checked = os === "windows";
     await $("pairForm").onsubmit(submit);
     assert.equal(ui.requests[1].name, "start_pair");
+    assert.equal(ui.requests[1].arguments.stagger_boot, os === "windows" ? true : undefined);
     assert.deepEqual(ui.requests[1].arguments.ios, { isim: "iphone15promax" });
   }
 });

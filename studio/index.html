@@ -1233,6 +1233,10 @@
           </label>
           <div id="pairPhoneOptions"></div>
         </div>
+        <label class="field" style="flex-direction: row; align-items: center; gap: 8px">
+          <input type="checkbox" id="pairStagger" style="width: auto" />
+          Start Android first to reduce load during startup
+        </label>
         <div class="hint-box" id="pairHint"></div>
         <div class="modal-foot">
           <button type="button" class="btn" id="cancelPair">Cancel</button>
@@ -2044,6 +2048,7 @@
         const ios = phone === "isim" ? { isim: $("pairIsim").value }
           : phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
         const args = { android_target, ios_target, avd: $("pairAvd").value, ios };
+        if ($("pairStagger").checked) args.stagger_boot = true;
         pendingTargets.add(android_target);
         pendingTargets.add(ios_target);
         $("pairDialog").close();

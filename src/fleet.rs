@@ -37,6 +37,10 @@ struct MatrixStep {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Pair {
+    /// Boot Android first when two simultaneous cold boots overload the host.
+    /// Both devices stay online for parallel run_matrix steps.
+    #[serde(default)]
+    stagger_boot: bool,
     /// Local Android profile. Defaults to MOBILE_AVD, then MobileRunner.
     avd: Option<String>,
     /// Defaults to true for a disposable worker.
@@ -82,7 +86,7 @@ pub fn catalog() -> Value {
         tool["inputSchema"]["properties"]["target"] = json!({"type":"string","description":"Session name, default main. Use distinct names for concurrent devices."});
     }
     tools.push(json!({"name":"sessions","description":"List live and busy sessions by target name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
-    tools.push(json!({"name":"start_pair","description":"Boot Android and iOS in parallel on this computer. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
+    tools.push(json!({"name":"start_pair","description":"Boot Android and iOS on this computer. By default they start in parallel. Set stagger_boot to true to start Android first. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
     tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Steps: wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use only on a step for platform-specific arguments. Stops each target at its first failure. Add snapshot: {} for a compact view of each successful target.","inputSchema":schemars::schema_for!(Matrix)}));
     json!(tools)
 }
@@ -105,11 +109,18 @@ impl Fleet {
             Ok(Reply::Image(_)) => unreachable!(),
             Err(e) => json!({"target":target,"ok":false,"error":format!("{e:#}")}),
         };
-        let results = std::thread::scope(|scope| {
-            let first = scope.spawn(|| start("start_android", args, &android));
-            let second = start("start_ios", ios_args, &ios);
-            [first.join().unwrap(), second]
-        });
+        let results = if p.stagger_boot {
+            [
+                start("start_android", args, &android),
+                start("start_ios", ios_args, &ios),
+            ]
+        } else {
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| start("start_android", args, &android));
+                let second = start("start_ios", ios_args, &ios);
+                [first.join().unwrap(), second]
+            })
+        };
         Ok(json!({"ok":results.iter().all(|r|r["ok"]==true),"results":results}).into())
     }
     fn matrix(&self, m: Matrix) -> Result<Reply> {

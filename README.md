@@ -27,6 +27,8 @@ For a headless client, use `{"mcpServers":{"mobile-runner":{"command":"mobile-ru
 
 For a Mac replace `ios` with `{"udid":"<simulator UUID from devices>"}`. Omit `ios` when only one profile is available. If just one side fails, its sibling stays connected in Studio or MCP. Read both results before retrying only the failed side with `start_android` or `start_ios`. QMP can connect before the guest daemon is ready. Use `wait_ready` before installing on a cold VM.
 
+On machines that struggle with two cold boots, check **Start Android first** in Studio or add `"stagger_boot":true` to the `start_pair` arguments. This waits for Android's boot attempt to finish before starting iOS. Both sessions remain available for concurrent tests. The default still starts both at once.
+
 Use [the local pair scenario](examples/local-pair.json) as a template. Choose your two builds, package names and a common accessibility label. Run it with `mobile-runner run examples/local-pair.json` in a fresh process. For attached sessions, send the scenario's `run_matrix` arguments over MCP. Each target runs in order, independently. A step's `only` list selects its targets. Add `"snapshot":{}` to the matrix to see the final UI per device without another round trip to the agent.
 
 Use `snapshot` for compact visible elements and `tap_element` for identifiers. Pass the returned tag as `previous` on a later read of the same page. An unchanged page returns only its tag and `unchanged: true`. The device is queried every time. Pages contain 80 elements by default, up to 250. Continue at `next_offset` when present. Long fields are clipped at 192 characters. A clipped label is unsuitable for exact matching. Sensitive inputs can appear in device output, so use test accounts. Android and Xcode centers are in screenshot pixels. On vphone, semantic input and snapshots require a recent guest daemon with `ui.*` and `input.paste` support. For older guests use `screenshot`, `tap` and `swipe`.
@@ -63,7 +65,7 @@ IOS_TEST_SCREENSHOT=artifacts/pair/ios-simulator.png MOBILE_ANDROID_ACCEL=on \
   --pair-android artifacts/counter.apk
 ```
 
-The test uses the same MCP process for both devices. It requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac for this pair.
+The test uses the same MCP process for both devices. It staggers the cold boots, runs the test in parallel, requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac with an Android 9 AOSP guest for this pair. Linux and the Windows example use Android 15.
 
 Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
 

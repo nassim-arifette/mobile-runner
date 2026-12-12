@@ -23,7 +23,7 @@ jobs:
         # Use the Intel host for the combined Android + Apple Simulator run.
         os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 48
     env:
       PYTHONUTF8: '1'
       CARGO_TERM_COLOR: never
@@ -169,7 +169,9 @@ jobs:
           sysctl kern.hv_support
           "$ANDROID_HOME/emulator/emulator" -accel-check
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          image="system-images;android-35;google_apis;x86_64"
+          # A small, offline AOSP guest keeps CPU and memory available for
+          # CoreSimulator. Linux still tests the Google APIs 35 image.
+          image="system-images;android-28;default;x86_64"
           "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" --install "$image" </dev/null
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
@@ -182,7 +184,7 @@ jobs:
           df -h "$HOME"
       - name: Test MCP on a local Xcode iPhone Simulator
         if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' && (matrix.os != 'macos-15-intel' || steps.android_pair.outcome == 'success')"
-        timeout-minutes: 26
+        timeout-minutes: 37
         env:
           DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
           IOS_TEST_SCREENSHOT: artifacts/pair/ios-simulator.png
@@ -212,7 +214,8 @@ jobs:
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
             export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_GPU=swiftshader
-            export MOBILE_ANDROID_RAM_MB=2048 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=300
+            export MOBILE_ANDROID_RAM_MB=1536 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
+            export MOBILE_ANDROID_LCD_SCALE=0.5
             export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
             trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
             python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app --pair-android artifacts/counter.apk

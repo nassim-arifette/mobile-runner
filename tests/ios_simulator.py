@@ -43,7 +43,9 @@ def counter_steps(app, apk, udid):
         if step["name"] == "install" and (apk or "ios" in step["only"]):
             step["arguments"]["path"] = str(paths[step["only"][0]])
     if apk:
-        steps[0][1]["ios"] = {"udid": udid}
+        # Both sessions share this host and run the matrix concurrently.
+        # Keep first-boot migrations off Android's startup critical path.
+        steps[0][1].update(ios={"udid": udid}, stagger_boot=True)
         return steps
     matrix["targets"] = ["main"]
     matrix["steps"] = [s for s in matrix["steps"] if "ios" in s.pop("only", ["ios"])]
@@ -59,7 +61,7 @@ def run_mcp(binary, env, steps):
     with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           start_new_session=True) as proc:
         try:
-            output, _ = proc.communicate(data, timeout=810)
+            output, _ = proc.communicate(data, timeout=1470 if steps[0][0] == "start_pair" else 810)
         except BaseException:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)

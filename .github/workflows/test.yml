@@ -38,7 +38,8 @@ jobs:
         run: |
           rustc -Vv
           cargo build --release --locked
-          cargo test --release --locked
+          # Avoid inheriting a test's open listener while another test forks.
+          cargo test --release --locked -- --test-threads=1
       - name: Agent integration
         timeout-minutes: 5
         run: |
@@ -79,7 +80,18 @@ jobs:
           "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" --install \
             "platforms;android-$COMPILE_SDK" "build-tools;$BUILD_TOOLS" platform-tools emulator "$image"
           "$ANDROID_HOME/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --name MobileRunner --package "$image" --device pixel
+          "$tools/avdmanager" list avd
+          if [[ ! -f "$ANDROID_AVD_HOME/MobileRunner.ini" ]]; then
+            ini=$(find "$HOME" "$RUNNER_TEMP" -name MobileRunner.ini -print -quit)
+            test -n "$ini"
+            export ANDROID_AVD_HOME="$(dirname "$ini")"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
           # Avoid Android's legacy-target launch dialog without modifying the API 24 example.
           mkdir -p "$RUNNER_TEMP/smoke/tests" artifacts
           cp -R tests/counter "$RUNNER_TEMP/smoke/tests/"

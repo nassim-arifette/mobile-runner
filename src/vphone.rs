@@ -875,7 +875,9 @@ mod tests {
         let bound = TcpListener::bind(("127.0.0.1", first))?;
         assert!(reserve_ports(dir.path(), Some(first)).is_err());
         drop(bound);
-        assert_eq!(reserve_ports(dir.path(), Some(first))?.0, first);
+        // A just-closed listener can briefly outlive its handle on macOS.
+        // Check lease release independently of when the kernel frees the port.
+        lock_file(&dir.path().join(format!("vphone-{first}.lock")))?.try_lock()?;
         for invalid in [0, 1024, 65535] {
             assert!(reserve_ports(dir.path(), Some(invalid)).is_err());
         }

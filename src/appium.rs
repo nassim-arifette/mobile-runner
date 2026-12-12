@@ -297,8 +297,16 @@ impl Appium {
                     "MOBILE_WDA_PREBUILT must point to the DerivedData of a WebDriverAgentRunner simulator build");
             let lease = lock(&path.join(".mobile-runner.lock"))?
                 .context("prebuilt WebDriverAgent directory already in use")?;
+            if env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1") {
+                // XCUITest can install a simulator runner directly on iOS 17+
+                // without a second xcodebuild during the cold boot.
+                caps["appium:usePreinstalledWDA"] = json!(true);
+                caps["appium:prebuiltWDAPath"] = json!(path
+                    .join("Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"));
+            } else {
+                caps["appium:usePrebuiltWDA"] = json!(true);
+            }
             caps["appium:derivedDataPath"] = json!(path);
-            caps["appium:usePrebuiltWDA"] = json!(true);
             Some(lease)
         } else {
             caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
@@ -309,7 +317,11 @@ impl Appium {
         }
         caps["appium:wdaBindingIP"] = json!("127.0.0.1");
         caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
-        caps["appium:wdaLaunchTimeout"] = json!(120000);
+        caps["appium:wdaLaunchTimeout"] = if caps["appium:usePreinstalledWDA"] == true {
+            json!(240000)
+        } else {
+            json!(120000)
+        };
         // Appium can restart an already booted, headless simulator just to
         // display its window. Opt in only on dedicated test hosts because
         // XCUITest may close other Simulator UI windows in headless mode.
@@ -380,7 +392,9 @@ impl Appium {
             .redirects(0)
             .build();
         let url = format!("{}/session", base.trim_end_matches('/'));
-        let request = if caps.get("appium:derivedDataPath").is_some() {
+        let request = if caps["appium:usePreinstalledWDA"] == true {
+            http.post(&url).timeout(Duration::from_secs(600))
+        } else if caps.get("appium:derivedDataPath").is_some() {
             // Only initial session creation may need a cold Xcode build.
             http.post(&url).timeout(Duration::from_secs(420))
         } else {

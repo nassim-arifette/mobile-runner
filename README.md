@@ -71,6 +71,17 @@ python3 -B tests/isim.py target/release/mobile-runner artifacts/isim/counter.app
 
 Omit `--pair --apk artifacts/counter.apk` to exercise just the isim app. The same UIKit source builds with Xcode for the separate Apple Simulator test.
 
+## Exercise three public Android applications
+
+The [optional Android scenario](examples/real-android-apps.json) runs on a clean English-language Android 15 `MobileRunner` AVD in read-only mode. The [download helper](tests/fetch_public_apks.py) verifies pinned SHA-256 digests and caches about 128 MB in `artifacts/apks`. Review the releases before running third-party code. The repository does not redistribute their APKs.
+
+```bash
+python3 tests/fetch_public_apks.py
+target/release/mobile-runner run examples/real-android-apps.json artifacts/public-apps
+```
+
+The test checks the result of 12 × 7 in [Fossify Calculator 1.4.0](https://github.com/FossifyOrg/Calculator/releases/tag/1.4.0), creates a note in [Fossify Notes 1.7.0](https://github.com/FossifyOrg/Notes/releases/tag/1.7.0), creates a deck in [AnkiDroid 2.25.3](https://github.com/ankidroid/Anki-Android/releases/tag/v2.25.3) and checks the note again after switching apps. It uses the Play variant of AnkiDroid to avoid requesting all-files access. No account or general storage permission is needed. The runner records four screenshots and returns a compact UI snapshot at every checkpoint.
+
 ## Using x86Sim
 
 The adapter targets [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2). It needs a named, prepared phone for app tests. You can check the server connection before preparing any phone. On Linux, place `x86sim` on PATH or set `MOBILE_X86SIM_BIN` to your executable or AppImage. On Windows, point to an executable **inside WSL2**. Example for PowerShell, with your own distribution and path:

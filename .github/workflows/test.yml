@@ -175,6 +175,7 @@ jobs:
           test -d "$project"
           export MOBILE_WDA_PREBUILT="$RUNNER_TEMP/wda-simulator"
           export MOBILE_IOS_HEADLESS=1
+          export MOBILE_WDA_INSTALL=1
           xcodebuild -quiet build-for-testing -project "$project" -scheme WebDriverAgentRunner \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
             CODE_SIGNING_ALLOWED=NO

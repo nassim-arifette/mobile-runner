@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -76,11 +77,18 @@ class Fixture(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = dispatch
 
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer normally calls getfqdn, which may block on a CI host's DNS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 def serve():
     args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
     assert args["--address"] == "127.0.0.1" and args["--use-drivers"] == "xcuitest"
     assert args["--base-path"].startswith("/mr-")
-    with ThreadingHTTPServer(("127.0.0.1", int(args["--port"])), Fixture) as server:
+    with LoopbackHTTPServer(("127.0.0.1", int(args["--port"])), Fixture) as server:
         record(route="server", port=server.server_port)
         server.prefix = args["--base-path"]
         server.barrier = threading.Barrier(2) if os.environ["TEST_PARALLEL"] == "1" else None
@@ -99,11 +107,15 @@ def run_calls(*steps, parallel=False, predicates=True):
         env = dict(os.environ, MOBILE_RUNNER_HOME=folder, MOBILE_APPIUM_BIN=sys.executable,
                    MOBILE_APPIUM_URL="http://127.0.0.1:1", MOBILE_MCP_WORKERS="2" if parallel else "1",
                    MOBILE_APPIUM_PREDICATES=str(int(predicates)), TEST_PARALLEL=str(int(parallel)))
-        proc = subprocess.run([BINARY, "mcp"], env=env, cwd=folder, capture_output=True,
-                              input=b"".join(json.dumps(f).encode()+b"\n" for f in frames), timeout=30)
+        log = root / "calls.jsonl"
+        try:
+            proc = subprocess.run([BINARY, "mcp"], env=env, cwd=folder, capture_output=True,
+                                  input=b"".join(json.dumps(f).encode()+b"\n" for f in frames), timeout=40)
+        except subprocess.TimeoutExpired as e:
+            routes = [json.loads(line)["route"] for line in log.read_text().splitlines()] if log.exists() else []
+            raise AssertionError(f"Local fixture stalled after {routes!r}: {e.stdout!r} {e.stderr!r}") from e
         assert proc.returncode == 0, proc.stderr
         replies = {item["id"]: item["result"] for item in map(json.loads, proc.stdout.splitlines())}
-        log = root / "calls.jsonl"
         events = [json.loads(s) for s in log.read_text().splitlines()] if log.exists() else []
         return [replies[i] for i in range(len(steps))], events
 

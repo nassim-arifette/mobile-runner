@@ -35,6 +35,7 @@ jobs:
         with:
           node-version: '>=24.15.0 <25'
       - name: Native release
+        id: build
         run: |
           rustc -Vv
           cargo build --release --locked
@@ -114,7 +115,7 @@ jobs:
           assert all(p.startswith(b"\x89PNG\r\n\x1a\n") and p.endswith(b"IEND\xaeB\x60\x82") for p in images)
           PY
       - name: Test MCP on a local Xcode iPhone Simulator
-        if: runner.os == 'macOS'
+        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
         timeout-minutes: 18
         shell: bash
         run: |

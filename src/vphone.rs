@@ -539,6 +539,32 @@ impl Vphone {
         self.guest()?.list_apps()
     }
 
+    pub fn wait_ready(&self, timeout: Duration) -> Result<()> {
+        let guest = self.guest()?;
+        let deadline = Instant::now() + timeout;
+        let mut interval = Duration::from_millis(250);
+        // QMP becomes available well before iOS does. Probe a read-only RPC,
+        // never the caller's install, launch or input operation.
+        loop {
+            let budget = deadline
+                .saturating_duration_since(Instant::now())
+                .clamp(Duration::from_millis(1), Duration::from_secs(8));
+            let error = match guest.rpc("apps.list", json!({}), budget) {
+                Ok(_) => return Ok(()),
+                Err(e) => e,
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(error).context("vphoned app service not ready");
+            }
+            thread::sleep(remaining.min(interval));
+            if Instant::now() >= deadline {
+                return Err(error).context("vphoned app service not ready");
+            }
+            interval = (interval * 2).min(Duration::from_secs(2));
+        }
+    }
+
     pub fn ui_tree(&self) -> Result<Value> {
         self.guest()?.ui_tree()
     }

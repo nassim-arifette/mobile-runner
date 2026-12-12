@@ -54,7 +54,17 @@ android)
   ;;
 ios)
   if [[ "$os" == "Darwin" ]]; then
-    echo "On macOS, use Apple's native iOS Simulator (Xcode + xcrun simctl / Appium XCUITest) for lowest RAM/CPU/GPU usage."
+    xcrun --find simctl >/dev/null || { echo "Install Xcode and select it with xcode-select." >&2; exit 1; }
+    xcrun simctl list devices available
+    appium=${MOBILE_APPIUM_BIN:-appium}
+    if ! command -v "$appium" >/dev/null; then
+      echo "Install Appium with npm install -g appium, then rerun setup ios." >&2
+      exit 1
+    fi
+    if ! "$appium" driver list --installed --json | grep -q '"xcuitest"'; then
+      "$appium" driver install xcuitest
+    fi
+    echo "Select an available iOS Simulator in Studio, or pass its UDID to start_ios. Install a runtime in Xcode if needed."
     exit 0
   fi
   dst="$root/vphone"

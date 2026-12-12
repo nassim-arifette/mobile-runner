@@ -301,6 +301,25 @@ mod tests {
     }
 
     #[test]
+    fn pair_orders_both_devices_and_leaves_other_workers_available() {
+        let mut q = Queue {
+            boot_limit: 1,
+            ..Queue::default()
+        };
+        q.pending.push_back(Job::new(
+            json!({"params":{"name":"start_pair","arguments":{"ios_target":"sim"}}}),
+        ));
+        for target in ["android", "sim", "another"] {
+            q.pending.push_back(Job::new(
+                json!({"params":{"name":"snapshot","arguments":{"target":target}}}),
+            ));
+        }
+        assert_eq!(q.next_ready().unwrap().targets, ["android", "sim"]);
+        assert_eq!(q.booting, 1);
+        assert_eq!(q.next_ready().unwrap().targets, ["another"]);
+        assert!(q.next_ready().is_none());
+    }
+    #[test]
     fn queued_boot_leaves_a_worker_free_for_active_devices() {
         let mut q = Queue {
             boot_limit: 1,

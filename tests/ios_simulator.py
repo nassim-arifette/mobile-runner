@@ -1,0 +1,109 @@
+"""Exercise a real, local Xcode iPhone Simulator via stdio MCP on macOS.
+
+Run python3 tests/ios_simulator.py target/release/mobile-runner on a test
+machine with Appium, XCUITest and a stopped iPhone. The default Settings
+title assumes an English runtime. Override IOS_SETTINGS_TITLE if needed.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def choose_phone(binary, env):
+    doctor = json.loads(subprocess.check_output([binary, "doctor"], env=env, timeout=45))
+    if doctor.get("ios_simulator_error"):
+        raise RuntimeError(doctor["ios_simulator_error"])
+    phones = [s for s in doctor["ios_simulators"]
+              if s["state"] == "Shutdown" and s["device"].startswith("iPhone")]
+    if not phones:
+        raise RuntimeError("No stopped iPhone found. Check xcrun simctl list devices available")
+    sdk = subprocess.check_output(
+        ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True, timeout=30).strip()
+    return max(phones, key=lambda s: (s["version"] == sdk, tuple(map(int, s["version"].split(".")))))
+
+
+def exercise(binary, env, udid):
+    # One MCP worker keeps the final, fleet-wide sessions request after stop.
+    steps = [
+        ("start_ios", {"udid": udid}),
+        ("launch", {"id": "com.apple.Preferences"}),
+        ("wait_for", {"label": env.get("IOS_SETTINGS_TITLE", "Settings"), "timeout_ms": 20000}),
+        ("snapshot", {"limit": 120}),
+        ("screenshot", {}),
+        ("stop", {}),
+        ("sessions", {}),
+    ]
+    frames = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
+               "params": {"name": name, "arguments": args}}
+              for i, (name, args) in enumerate(steps)]
+    data = b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+    with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          start_new_session=True) as proc:
+        try:
+            output, _ = proc.communicate(data, timeout=420)
+        except BaseException:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            raise
+        if proc.returncode:
+            raise RuntimeError(f"MCP exited with {proc.returncode}")
+
+    replies = {r["id"]: r for r in map(json.loads, output.splitlines())}
+    for i, (name, _) in enumerate(steps):
+        reply = replies[i]
+        if "error" in reply or reply["result"].get("isError"):
+            raise RuntimeError(f"{name} failed: {str(reply)[:2000]}")
+
+    def content(i):
+        return replies[i]["result"]["content"][0]
+
+    session = json.loads(content(0)["text"])
+    assert session["local"] and session["udid"] == udid and session["scale"] > 0
+    page = json.loads(content(3)["text"])
+    assert page["engine"] == "appium" and page["tag"] and page["elements"]
+    image = content(4)
+    assert image["mimeType"] == "image/png"
+    png = base64.b64decode(image["data"], validate=True)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") and png.endswith(b"IEND\xaeB\x60\x82")
+    width, height = struct.unpack_from(">II", png, 16)
+    assert any(e.get("action") and 0 <= e.get("x", -1) < width and 0 <= e.get("y", -1) < height
+               for e in page["elements"]), "No visible controls inside the screenshot"
+    assert json.loads(content(6)["text"]) == [], "MCP stop left a session active"
+    print(f"Settings: {len(page['elements'])} visible elements, {width} x {height} PNG. Session closed.")
+
+
+def main(binary):
+    if sys.platform != "darwin":
+        raise SystemExit("This smoke test requires Xcode on macOS")
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, MOBILE_RUNNER_HOME=home, MOBILE_MCP_WORKERS="1")
+        for key in ("MOBILE_APPIUM_BIN", "MOBILE_APPIUM_URL", "MOBILE_APPIUM_PREDICATES"):
+            env.pop(key, None)
+        phone = choose_phone(binary, env)
+        udid = phone["udid"]
+        print(f"Testing {phone['device']} on iOS {phone['version']}", flush=True)
+        try:
+            # Keep first-boot setup outside the Appium session creation deadline.
+            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=240)
+            exercise(binary, env, udid)
+        finally:
+            # Only shut down the simulator that was stopped when this test began.
+            states = json.loads(subprocess.check_output(
+                ["xcrun", "simctl", "list", "devices", "--json"], timeout=30))["devices"]
+            if any(d["udid"] == udid and d["state"] != "Shutdown"
+                   for runtime in states.values() for d in runtime):
+                subprocess.run(["xcrun", "simctl", "shutdown", udid], check=True, timeout=60)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())

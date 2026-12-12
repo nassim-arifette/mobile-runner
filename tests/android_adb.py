@@ -4,6 +4,7 @@ Add --benchmark to compare the SDK's adb client with direct ADB on the same
 loopback fixture. Requires a recent adb, no running server or guest.
 """
 import base64
+import json
 import os
 import socket
 import socketserver
@@ -115,6 +116,10 @@ class AndroidSocketTest(unittest.TestCase):
             self.tool("press_key", target=target, key="back")
             self.tool("type_text", target=target, text="a b")
             self.tool("wait_for", target=target, label=target, timeout_ms=1000)
+            page = json.loads(self.tool("snapshot", target=target)["text"])
+            self.assertEqual(page["elements"], [{"label": target, "x": 20, "y": 30}])
+            again = self.tool("snapshot", target=target, previous=page["tag"])
+            self.assertEqual(json.loads(again["text"]), {"unchanged": True, "tag": page["tag"]})
             self.tool("tap_element", target=target, label=target)
             data = self.tool("screenshot", target=target)["data"]
             self.assertEqual(base64.b64decode(data), frame(target))
@@ -124,7 +129,7 @@ class AndroidSocketTest(unittest.TestCase):
             self.assertTrue(commands[0].startswith("echo M="))
             self.assertEqual(commands[1:], [
                 "input tap 1 2", "input swipe 2 3 4 5 20", "input keyevent KEYCODE_BACK",
-                "input text 'a%sb'", "dump", "dump", "input tap 20 30", "screencap -p",
+                "input text 'a%sb'", "dump", "dump", "dump", "dump", "input tap 20 30", "screencap -p",
             ])
 
     def test_ambiguous_or_malformed_responses_never_replay_input(self):

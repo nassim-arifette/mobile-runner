@@ -1069,6 +1069,10 @@
         </div>
         <div class="catalog" id="catalog"></div>
         <div class="sidebar-foot">
+          <button class="tools-link" id="pairBtn">
+            <svg viewBox="0 0 24 24"><rect x="2" y="4" width="9" height="16" rx="2"/><rect x="14" y="2" width="8" height="16" rx="2"/></svg>
+            Start Android + iOS
+          </button>
           <button class="tools-link" id="setupBtn">
             <svg viewBox="0 0 24 24">
               <path d="M4 7h4m4 0h8M4 17h8m4 0h4" />
@@ -1195,6 +1199,18 @@
         </footer>
       </main>
     </div>
+    <dialog id="pairDialog">
+      <h2>Start Android + iOS</h2>
+      <form id="pairForm">
+        <label class="field">Android virtual device<select required id="pairAvd"></select></label>
+        <label class="field">Local iPhone or iPad<select required id="pairIos"></select></label>
+        <div class="hint-box" id="pairHint"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="cancelPair">Cancel</button>
+          <button type="submit" class="btn primary" id="submitPair">Start both</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="setupDialog">
       <h2>Setup &amp; connections</h2>
       <button class="tools-link" id="setupIphone">
@@ -1352,7 +1368,7 @@
       </p>
       <pre class="code-box" id="vphoneStatus"></pre>
       <div style="margin: 12px 0 4px; font-size: 12px; color: var(--muted)">
-        1. Install the engine: <code>mobile-runner setup ios</code><br />
+        1. On Windows, install vphone-windows. Run <code>mobile-runner setup ios</code> and follow its engine checks.<br />
         2. Prepare an iOS VM (<code>Disk.img</code>) with
         <code>vphone-linux</code> or <code>vphone-windows</code> (Vulkan GPU
         required).<br />
@@ -1391,6 +1407,7 @@
         vphone: false,
         vphonePath: null,
         vms: [],
+        simulators: [],
         appium: false,
       };
       let layout = "grid";
@@ -1720,6 +1737,10 @@
       $("closeSetup").onclick = () => $("setupDialog").close();
       $("setupIphone").onclick = () => {
         $("setupDialog").close();
+        if (discovered.localIos === "simulator") {
+          notify("Install an iOS runtime in Xcode and Appium, run mobile-runner setup ios, then select a simulator in Saved devices.");
+          return;
+        }
         showVphoneAssistant();
       };
       $("setupRemote").onclick = () => openAddModal("connect_ios");
@@ -1822,6 +1843,68 @@
           notify("Copy manually from the dialog.", true);
         }
       };
+      function populatePair() {
+        const options = (id, items) => {
+          const field = $(id);
+          field.replaceChildren();
+          for (const [label, value] of items) {
+            const option = document.createElement("option");
+            option.textContent = label;
+            option.value = value;
+            field.append(option);
+          }
+          field.disabled = !items.length;
+        };
+        const phones = [
+          ...discovered.simulators.map((s) => [
+            s.device + " · iOS " + s.version + " · " + s.udid.slice(0, 8),
+            JSON.stringify({ udid: s.udid }),
+          ]),
+          ...discovered.vms.map((vm) => [vm.name + " · vphone", JSON.stringify({ path: vm.path })]),
+        ];
+        options("pairAvd", discovered.avds.map((name) => [name, name]));
+        options("pairIos", phones);
+        const issues = [];
+        if (!discovered.avds.length) issues.push("Create an AVD with mobile-runner setup android.");
+        if (!phones.length || (!discovered.vphone && !discovered.simulators.length))
+          issues.push(discovered.localIos === "simulator"
+            ? "Install an iOS Simulator in Xcode and run mobile-runner setup ios."
+            : "Run mobile-runner setup ios and prepare a local vphone VM.");
+        $("pairHint").textContent = issues.join(" ") || "Android uses a disposable copy. Changes on iOS persist. Use separate target names in your agent.";
+        $("submitPair").disabled = !!issues.length;
+      }
+      $("pairBtn").onclick = async () => {
+        $("submitPair").disabled = true;
+        $("pairHint").textContent = "Checking local devices…";
+        $("pairDialog").showModal();
+        await scanDevices();
+        populatePair();
+      };
+      $("cancelPair").onclick = () => $("pairDialog").close();
+      $("pairForm").onsubmit = async (e) => {
+        e.preventDefault();
+        if ($("submitPair").disabled) return;
+        const android_target = nextName("android");
+        const ios_target = nextName("vphone");
+        const args = { android_target, ios_target, avd: $("pairAvd").value, ios: JSON.parse($("pairIos").value) };
+        pendingTargets.add(android_target);
+        pendingTargets.add(ios_target);
+        $("pairDialog").close();
+        $("pairBtn").disabled = true;
+        notify("Starting " + android_target + " and " + ios_target + "…");
+        try {
+          const result = JSON.parse(await call("start_pair", args));
+          const failures = result.results.filter((r) => !r.ok).map((r) => r.target + " · " + r.error);
+          await refresh(false);
+          notify(failures.join(" / ") || "Both sessions connected. iOS may still be starting.", !!failures.length);
+        } catch (error) {
+          notify(error, true);
+        } finally {
+          pendingTargets.delete(android_target);
+          pendingTargets.delete(ios_target);
+          $("pairBtn").disabled = false;
+        }
+      };
       $("matrixBtn").onclick = () => {
         const box = $("matrixTargets");
         box.replaceChildren();
@@ -1896,8 +1979,11 @@
             vphone: !!d.vphone_launcher,
             vphonePath: d.vphone_launcher_path || null,
             vms: Array.isArray(d.vphone_vms) ? d.vphone_vms : [],
+            localIos: d.local_ios,
+            simulators: Array.isArray(d.ios_simulators) ? d.ios_simulators : [],
             appium: !!d.appium_configured,
           };
+          if (d.local_ios === "simulator") $("setupIphone").textContent = "Local iPhone setup · Xcode";
           renderCatalog();
         } catch (err) {
           notify(err, true);
@@ -2061,6 +2147,16 @@
                 },
                 avd,
               ),
+          });
+        }
+        for (const sim of discovered.simulators) {
+          saved.push({
+            name: sim.device,
+            ios: true,
+            sub: "iOS " + sim.version + " · Xcode",
+            hint: sim.udid,
+            action: "Start Simulator",
+            run: () => startDevice("start_ios", { udid: sim.udid, target: nextName("connect_ios") }, sim.device),
           });
         }
         for (const vm of discovered.vms) {
@@ -2675,6 +2771,18 @@
               (id) => interact("launch", { id }),
             ),
           );
+          addAction("tree", "Inspect visible elements", async () => {
+            if (!drawer.hidden) {
+              drawer.hidden = true;
+              drawer.textContent = "";
+              return;
+            }
+            const page = await cmd("snapshot");
+            if (page) {
+              drawer.textContent = JSON.stringify(JSON.parse(page), null, 2);
+              drawer.hidden = false;
+            }
+          });
           if (engine !== "vphone") {
             addAction("tree", "UI tree", async () => {
               if (!drawer.hidden) {

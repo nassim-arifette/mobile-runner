@@ -84,6 +84,7 @@ params!(Element { label: String });
 params!(Text { text: String });
 params!(Key { key: String });
 params!(Logs { lines: Option<u16> });
+params!(Ready { timeout_ms: Option<u32> });
 params!(Wait {
     label: String,
     timeout_ms: Option<u32>,
@@ -143,6 +144,7 @@ catalog! {
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
     start_ios(LocalIos)=>"Start iOS on this computer. Windows/Linux: path to a prepared vphone VM, optional QMP port. macOS: local Xcode simulator by device name and/or udid, requires Appium and XCUITest installed locally. Omit options for a single discovered VM or simulator.",
+    wait_ready(Ready)=>"Wait for the local vphoned app service after QMP connects. Call before installing on a cold iOS VM. Default 180s, max 600s. Android and Appium already wait during startup.",
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
     boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Omit port to choose a free port starting at 4455. Detach with stop to keep it running.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
@@ -319,34 +321,33 @@ impl Runner {
             };
             return self.boot_vphone(Vm { path, port: a.port });
         }
-        let (device, udid) = if let (Some(_), Some(name)) =
-            (std::env::var_os("MOBILE_APPIUM_BIN"), &a.device)
-        {
-            (name.clone(), a.udid)
-        } else {
-            ensure!(
+        let (device, udid) =
+            if let (Some(_), Some(name)) = (std::env::var_os("MOBILE_APPIUM_BIN"), &a.device) {
+                (name.clone(), a.udid)
+            } else {
+                ensure!(
                 cfg!(target_os = "macos"),
                 "Xcode Simulator requires macOS. On Windows/Linux use start_ios with a vphone path"
             );
-            let sims = simulators()?;
-            let mut matching = sims.iter().filter(|s| {
-                a.device
-                    .as_ref()
-                    .is_none_or(|name| s["device"] == name.as_str())
-                    && a.udid.as_ref().is_none_or(|id| s["udid"] == id.as_str())
-            });
-            let sim = matching
-                .next()
-                .context("no matching iOS Simulator. Check devices and installed Xcode runtimes")?;
-            ensure!(
-                matching.next().is_none(),
-                "multiple iOS Simulators. Choose a udid from devices"
-            );
-            (
-                sim["device"].as_str().unwrap().to_owned(),
-                Some(sim["udid"].as_str().unwrap().to_owned()),
-            )
-        };
+                let sims = simulators()?;
+                let mut matching = sims.iter().filter(|s| {
+                    a.device
+                        .as_ref()
+                        .is_none_or(|name| s["device"] == name.as_str())
+                        && a.udid.as_ref().is_none_or(|id| s["udid"] == id.as_str())
+                });
+                let sim = matching.next().context(
+                    "no matching iOS Simulator. Check devices and installed Xcode runtimes",
+                )?;
+                ensure!(
+                    matching.next().is_none(),
+                    "multiple iOS Simulators. Choose a udid from devices"
+                );
+                (
+                    sim["device"].as_str().unwrap().to_owned(),
+                    Some(sim["udid"].as_str().unwrap().to_owned()),
+                )
+            };
         let d = Appium::start_local(
             &device,
             udid.as_deref(),
@@ -607,7 +608,7 @@ impl Runner {
         match self.current()? {
             Device::Android(d) => d.launch(&a.id)?,
             Device::Remote(d) => {
-                d.mobile("activateApp", json!({"bundleId":a.id}))?;
+                d.mobile("launchApp", json!({"bundleId":a.id}))?;
             }
             Device::Vphone(d) => d.launch(&a.id)?,
         }
@@ -706,6 +707,13 @@ impl Runner {
             }
             Device::Remote(d) => d.tap_label(&a.label)?,
             Device::Vphone(d) => d.tap_label(&a.label)?,
+        }
+        Ok(done())
+    }
+    fn wait_ready(&mut self, a: Ready) -> Result<Reply> {
+        let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(180000).min(600000).into());
+        if let Device::Vphone(d) = self.current()? {
+            d.wait_ready(timeout)?;
         }
         Ok(done())
     }

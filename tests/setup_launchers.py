@@ -1,4 +1,4 @@
-"""Offline vphone setup tests. Run with python tests/setup_launchers.py."""
+"""Offline Android and vphone setup tests. Run with python tests/setup_launchers.py."""
 import os
 from pathlib import Path
 import shutil
@@ -98,6 +98,59 @@ class LauncherTest(unittest.TestCase):
                                 capture_output=True, timeout=8)
         self.assertNotEqual(result.returncode, 0, "double boot allowed")
         self.assertNotEqual(result.returncode, 7, "managed boot used global guard")
+
+    def test_android_custom_avd_and_interactive_license(self):
+        sdk = self.root / "Android SDK"
+        tools = sdk / "cmdline-tools/latest/bin"
+        tools.mkdir(parents=True)
+        (sdk / "emulator").mkdir()
+        avds = self.root / "custom devices"
+        env = dict(self.env, ANDROID_HOME=str(sdk), MOBILE_AVD="TestPixel",
+                   ANDROID_USER_HOME=str(self.root / "android-user"), ANDROID_AVD_HOME=str(avds),
+                   JAVA_HOME=str(self.root / "jdk"), PATH=str(tools) + os.pathsep + os.environ["PATH"])
+        if os.name == "nt":
+            # Mock the SDK's absolute emulator path without shipping a Windows binary.
+            java = self.root / "jdk/bin/java.exe"
+            java.parent.mkdir(parents=True)
+            java.touch()
+            wrapper = self.root / "mock-sdk.ps1"
+            wrapper.write_text(r"""
+param([string]$Setup, [string]$Runtime)
+function Get-TestEmulatorList { if ($args[0] -ne '-list-avds') { throw 'Unexpected command' } }
+Set-Alias -Name "$env:ANDROID_HOME\emulator\emulator.exe" -Value Get-TestEmulatorList
+& $Setup $Runtime
+exit $LASTEXITCODE
+""")
+            (tools / "sdkmanager.bat").write_text(r"""@echo off
+set /p answer=
+echo %answer%>>"%MOBILE_RUNNER_HOME%\answers"
+""")
+            (tools / "avdmanager.bat").write_text(r"""@echo off
+mkdir "%ANDROID_AVD_HOME%\%~4.avd"
+echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
+""")
+            command = PS_FILE + [wrapper, SETUP / "windows.ps1"]
+        else:
+            scripts = {
+                tools / "java": "exit 0",
+                sdk / "emulator/emulator": "exit 0",
+                tools / "sdkmanager": 'read -r answer\necho "$answer" >> "$MOBILE_RUNNER_HOME/answers"',
+                tools / "avdmanager": """
+                    mkdir -p "$ANDROID_AVD_HOME/$4.avd"
+                    echo hw.device.name=pixel > "$ANDROID_AVD_HOME/$4.avd/config.ini"
+                """,
+            }
+            for path, body in scripts.items():
+                path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+                path.chmod(0o700)
+            command = ["bash", SETUP / "linux.sh"]
+
+        # A forced yes, a suppressed prompt or a blanket --licenses pass must all fail.
+        subprocess.run(command + ["android"], input="user-choice\n", text=True, env=env,
+                       check=True, timeout=15)
+        self.assertEqual((self.root / "answers").read_text().splitlines(), ["user-choice"])
+        config = avds / "TestPixel.avd/config.ini"
+        self.assertIn("showDeviceFrame = no", config.read_text())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_reports_incompatible_qemu(self):

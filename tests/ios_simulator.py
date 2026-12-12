@@ -25,7 +25,8 @@ def choose_phone(binary, env):
         raise RuntimeError("No stopped iPhone found. Check xcrun simctl list devices available")
     sdk = subprocess.check_output(
         ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True, timeout=30).strip()
-    return max(phones, key=lambda s: (s["version"] == sdk, tuple(map(int, s["version"].split(".")))))
+    return max(phones, key=lambda s: (s["version"] == sdk, tuple(map(int, s["version"].split("."))),
+                                      s["device"].startswith("iPhone SE")))
 
 
 def exercise(binary, env, udid):
@@ -97,7 +98,8 @@ def main(binary):
         print(f"Testing {phone['device']} on iOS {phone['version']}", flush=True)
         try:
             # Keep first-boot setup outside the Appium session creation deadline.
-            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=240)
+            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=600)
+            print("Simulator ready. Starting the MCP session.", flush=True)
             exercise(binary, env, udid)
         finally:
             # Only shut down the simulator that was stopped when this test began.

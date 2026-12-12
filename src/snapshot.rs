@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     /// Omit the elements if this page still matches the previous tag.
-    previous: Option<String>,
+    pub(crate) previous: Option<String>,
     /// First matching element, zero based.
     offset: Option<usize>,
     /// Number to return, 1–250.

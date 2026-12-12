@@ -33,11 +33,14 @@ android)
     mv "$work/cmdline-tools" "$sdk/cmdline-tools/latest"
   fi
   export ANDROID_HOME="$sdk"
-  yes | "$tools/sdkmanager" --sdk_root="$sdk" --licenses >/dev/null 2>&1 || "$tools/sdkmanager" --sdk_root="$sdk" --licenses
+  # Let sdkmanager present only the terms needed for these packages.
+  export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$HOME/.android}"
+  export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$ANDROID_USER_HOME/avd}"
+  mkdir -p "$ANDROID_AVD_HOME"
   "$tools/sdkmanager" --sdk_root="$sdk" "platform-tools" "emulator" "$image"
   if ! "$sdk/emulator/emulator" -list-avds | grep -Fx "$name" >/dev/null; then
     echo no | "$tools/avdmanager" create avd --name "$name" --package "$image" --device pixel
-    cfg="$HOME/.android/avd/$name.avd/config.ini"
+    cfg="$ANDROID_AVD_HOME/$name.avd/config.ini"
     if [[ -f "$cfg" ]]; then
       {
         echo "hw.ramSize = 1024M"
@@ -85,7 +88,6 @@ ios)
     fi
     sed -e 's/SMP=${SMP:-8}/SMP=${SMP:-2}/g' \
         -e 's/MEM=${MEM:-8G}/MEM=${MEM:-4G}/g' \
-        -e 's/TB_SIZE:-2048/TB_SIZE:-512/g' \
         -e 's/\$GFX_RES@60/\$GFX_RES@${GFX_FPS:-30}/g' \
         "${edits[@]}" "$launcher" >"$staged" <<'LOCK'
 # Mobile Runner: VM disk locks

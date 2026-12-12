@@ -148,13 +148,18 @@ pub fn home() -> PathBuf {
 pub fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
-pub fn sdk_tool(dir: &str, name: &str) -> PathBuf {
-    let bin = executable(name);
+pub fn sdk_roots() -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = [env::var_os("ANDROID_HOME"), env::var_os("ANDROID_SDK_ROOT")]
         .into_iter()
         .flatten()
+        .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .collect();
+    bases.push(home().join("sdk"));
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        bases.push(PathBuf::from(local).join("Android/Sdk"));
+    }
     if let Some(h) = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
         let h = PathBuf::from(h);
         bases.push(h.join("Library/Android/sdk"));
@@ -162,8 +167,11 @@ pub fn sdk_tool(dir: &str, name: &str) -> PathBuf {
         bases.push(h.join("AppData/Local/Android/Sdk"));
         bases.push(h.join(".cache/mobile-qa/sdk"));
     }
-    bases.push(home().join("sdk"));
-    for base in bases {
+    bases
+}
+pub fn sdk_tool(dir: &str, name: &str) -> PathBuf {
+    let bin = executable(name);
+    for base in sdk_roots() {
         let path = base.join(dir).join(&bin);
         if path.is_file() {
             return path;

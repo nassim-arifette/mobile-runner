@@ -81,6 +81,13 @@ params!(Swipe {
     duration_ms: Option<u32>
 });
 params!(Element { label: String });
+params!(TapAndObserve {
+    label: Option<String>,
+    x: Option<u16>,
+    y: Option<u16>,
+    snapshot: Option<Snapshot>,
+    timeout_ms: Option<u32>
+});
 params!(Text { text: String });
 params!(Key { key: String });
 params!(Logs { lines: Option<u16> });
@@ -170,6 +177,7 @@ catalog! {
     press_key(Key)=>"Press a device hardware/navigation key: home, back, recents, power, lock, volume_up, volume_down, enter, backspace.",
     logcat(Logs)=>"Read the latest Android logcat lines. Defaults to 80, capped at 1000.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
+    tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
     wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android/Appium poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
     stop(Empty)=>"End the session. An attached Android device or booted vphone VM remains running."
 }
@@ -712,6 +720,71 @@ impl Runner {
             Device::Vphone(d) => d.tap_label(&a.label)?,
         }
         Ok(done())
+    }
+    fn tap_and_observe(&mut self, a: TapAndObserve) -> Result<Reply> {
+        let timeout = a.timeout_ms.unwrap_or(3000);
+        ensure!(timeout <= 15000, "timeout_ms must be 0–15000");
+        let mut page = a.snapshot.unwrap_or_default();
+        page.validate()?;
+        enum Target {
+            Label(Element),
+            Coordinates(Tap),
+        }
+        let mut target = match (a.label, a.x, a.y) {
+            (Some(label), None, None) if !label.trim().is_empty() => {
+                Target::Label(Element { label })
+            }
+            (None, Some(x), Some(y)) => Target::Coordinates(Tap { x, y }),
+            _ => bail!("supply either a non-empty label or both x and y"),
+        };
+        if let Some(tag) = &page.previous {
+            ensure!(
+                tag.len() == 16
+                    && tag
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "use the tag returned by snapshot as previous"
+            );
+        } else {
+            // Android resolves labels from the XML dump. Use the same dump
+            // for the baseline and hit test, so no second device read is needed.
+            let before =
+                if let (Target::Label(element), Device::Android(d)) = (&target, self.current()?) {
+                    let xml = d.source()?;
+                    let (x, y) = android::center(&xml, &element.label)?;
+                    target = Target::Coordinates(Tap {
+                        x: x.try_into()?,
+                        y: y.try_into()?,
+                    });
+                    snapshot::xml(&xml, None, &page)?
+                } else {
+                    self.inspect(&page)?
+                };
+            page.previous = Some(before["tag"].as_str().context("missing UI tag")?.to_owned());
+        }
+        match target {
+            Target::Label(element) => self.tap_element(element)?,
+            Target::Coordinates(coords) => self.tap(coords)?,
+        };
+        // Only reads may repeat. The response distinguishes an accepted tap
+        // from the resulting UI change, including when a guest disconnects.
+        let deadline = Instant::now() + Duration::from_millis(timeout.into());
+        let mut interval = Duration::from_millis(100);
+        loop {
+            let result = match self.inspect(&page) {
+                Ok(result) => result,
+                Err(e) => {
+                    return Ok(json!({"tapped":true,"observation_error":format!("{e:#}")}).into())
+                }
+            };
+            let changed = result["unchanged"] != true;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if changed || remaining < interval {
+                return Ok(json!({"tapped":true,"changed":changed,"snapshot":result}).into());
+            }
+            thread::sleep(interval);
+            interval = (interval * 2).min(Duration::from_millis(500));
+        }
     }
     fn wait_ready(&mut self, a: Ready) -> Result<Reply> {
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(180000).min(600000).into());

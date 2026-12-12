@@ -1,4 +1,4 @@
-use crate::proc::{output, output_with_input, read_limited, sdk_tool, OwnedChild};
+use crate::proc::{output, output_with_input, read_limited, sdk_roots, sdk_tool, OwnedChild};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
@@ -125,7 +125,7 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
             "abi.type" if !v.is_empty() => info.abi = Some(v.to_string()),
             "image.sysdir.1" => {
                 if let Some(api) = v
-                    .split('/')
+                    .split(['/', '\\'])
                     .find_map(|seg| seg.strip_prefix("android-"))
                     .and_then(|n| n.split('-').next())
                     .and_then(|n| n.parse::<u32>().ok())
@@ -190,24 +190,6 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn sdk_roots() -> Vec<std::path::PathBuf> {
-    let mut roots = Vec::new();
-    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-        if let Some(p) = std::env::var_os(var) {
-            roots.push(std::path::PathBuf::from(p));
-        }
-    }
-    if let Some(h) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        let h = std::path::PathBuf::from(h);
-        roots.push(h.join(".cache/mobile-qa/sdk"));
-        roots.push(h.join("Android/Sdk"));
-        roots.push(h.join("Library/Android/sdk"));
-        roots.push(h.join("AppData/Local/Android/Sdk"));
-    }
-    roots.push(crate::proc::home().join("sdk"));
-    roots
-}
-
 fn cmdline_tool(name: &str) -> std::path::PathBuf {
     let bin = if cfg!(windows) {
         format!("{name}.bat")
@@ -225,6 +207,21 @@ fn cmdline_tool(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(bin)
 }
 
+fn sdk_command(name: &str) -> Command {
+    let mut command = Command::new(cmdline_tool(name));
+    if cfg!(windows) && std::env::var_os("JAVA_HOME").is_none_or(|s| s.is_empty()) {
+        let fallback = std::env::var_os("LOCALAPPDATA")
+            .map(|dir| std::path::PathBuf::from(dir).join("mobile-runner/jdk"));
+        if let Some(jdk) = std::iter::once(crate::proc::home().join("jdk"))
+            .chain(fallback)
+            .find(|dir| dir.join("bin/java.exe").is_file())
+        {
+            command.env("JAVA_HOME", jdk);
+        }
+    }
+    command
+}
+
 pub fn host_abi() -> &'static str {
     if cfg!(target_arch = "aarch64") {
         "arm64-v8a"
@@ -234,7 +231,7 @@ pub fn host_abi() -> &'static str {
 }
 
 pub fn list_device_profiles() -> Vec<serde_json::Value> {
-    let mut cmd = Command::new(cmdline_tool("avdmanager"));
+    let mut cmd = sdk_command("avdmanager");
     cmd.args(["list", "device"]);
     let Ok(out) = output(&mut cmd, Duration::from_secs(15)) else {
         return Vec::new();
@@ -432,16 +429,23 @@ pub fn create_avd(
             download,
             "system image {pkg} is not installed (pass download: true to install via sdkmanager)"
         );
-        let mut sdk = Command::new(cmdline_tool("sdkmanager"));
+        let mut sdk = sdk_command("sdkmanager");
         sdk.args(["--install", &pkg]);
-        output_with_input(
-            &mut sdk,
-            Duration::from_secs(600),
-            b"y\ny\ny\ny\ny\ny\ny\ny\n",
-        )
-        .with_context(|| format!("failed to download Android image {pkg}"))?;
+        // An agent may download packages under a license the developer has
+        // reviewed. Only interactive setup may prompt for additional terms.
+        output(&mut sdk, Duration::from_secs(1200)).with_context(|| {
+            format!(
+                "failed to download {pkg}. Check SDK licenses using mobile-runner setup android"
+            )
+        })?;
+        ensure!(
+            installed_system_images()
+                .iter()
+                .any(|img| img["package"] == pkg),
+            "image {pkg} was skipped. Run sdkmanager interactively to review the required license"
+        );
     }
-    let mut avd = Command::new(cmdline_tool("avdmanager"));
+    let mut avd = sdk_command("avdmanager");
     avd.args([
         "create", "avd", "--force", "-n", name, "-k", &pkg, "-d", device,
     ]);
@@ -452,7 +456,7 @@ pub fn create_avd(
 
 pub fn delete_avd(name: &str) -> Result<()> {
     ensure!(valid_name(name), "invalid AVD name");
-    let mut avd = Command::new(cmdline_tool("avdmanager"));
+    let mut avd = sdk_command("avdmanager");
     avd.args(["delete", "avd", "-n", name]);
     output(&mut avd, Duration::from_secs(30))?;
     Ok(())

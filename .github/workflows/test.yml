@@ -17,7 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Pin the Apple host to the Xcode 16.4 / iOS 18.5 image. iOS 26.5
+        # first-boot migrations on macos-26 can outlive an entire test run.
+        os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
@@ -110,13 +112,14 @@ jobs:
           rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
           assert len({r["result"]["serial"] for r in rows if r["tool"] == "start_android"}) == 2, rows
           assert [r["result"]["ok"] for r in rows if r["tool"] == "run_matrix"] == [True], rows
+          assert [r["result"]["changed"] for r in rows if r["tool"] == "tap_and_observe"] == [True], rows
           images = [pathlib.Path(r["result"]["png"]).read_bytes() for r in rows if r["tool"] == "screenshot"]
           assert len(images) == 2 and images[0] != images[1]
           assert all(p.startswith(b"\x89PNG\r\n\x1a\n") and p.endswith(b"IEND\xaeB\x60\x82") for p in images)
           PY
       - name: Test MCP on a local Xcode iPhone Simulator
         if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success'"
-        timeout-minutes: 18
+        timeout-minutes: 23
         shell: bash
         run: |
           set -euo pipefail
@@ -127,7 +130,7 @@ jobs:
           npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@4.1.0
           appium driver install xcuitest@13.9.5
           appium driver list --installed
-          python3 tests/ios_simulator.py target/release/mobile-runner
+          python3 -u tests/ios_simulator.py target/release/mobile-runner
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-runner-${{ runner.os }}-${{ runner.arch }}

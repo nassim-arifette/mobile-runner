@@ -21,8 +21,31 @@ function Get-Zip($url,$sha,$dest) {
 
 switch ($Runtime) {
 'android' {
-    if (!(Get-Command java -ErrorAction SilentlyContinue)) {throw 'Install JDK 17 or newer first.'}
-    $sdk=if ($env:ANDROID_HOME) {$env:ANDROID_HOME} elseif ($env:ANDROID_SDK_ROOT) {$env:ANDROID_SDK_ROOT} else {Join-Path $root 'sdk'}
+    if (!$env:JAVA_HOME) {
+        $candidates=@(Join-Path $root 'jdk')
+        if ($env:LOCALAPPDATA) { $candidates+=Join-Path $env:LOCALAPPDATA 'mobile-runner\jdk' }
+        foreach ($candidate in $candidates) {
+            if (Test-Path -LiteralPath (Join-Path $candidate 'bin\java.exe') -PathType Leaf) {
+                $env:JAVA_HOME=$candidate
+                break
+            }
+        }
+    }
+    if ($env:JAVA_HOME) {
+        if (!(Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\java.exe') -PathType Leaf)) {
+            throw 'JAVA_HOME must point to a JDK 17 or newer.'
+        }
+    } elseif (!(Get-Command java.exe -ErrorAction SilentlyContinue)) {
+        throw "Install JDK 17 or newer, set JAVA_HOME or unpack the JDK into $root\jdk."
+    }
+    $sdk=if ($env:ANDROID_HOME) {$env:ANDROID_HOME} elseif ($env:ANDROID_SDK_ROOT) {$env:ANDROID_SDK_ROOT} else {
+        $managed=Join-Path $root 'sdk'
+        $manager='cmdline-tools\latest\bin\sdkmanager.bat'
+        if ($env:LOCALAPPDATA -and !(Test-Path -LiteralPath (Join-Path $managed $manager) -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Android\Sdk\$manager") -PathType Leaf)) {
+            Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+        } else { $managed }
+    }
     $env:ANDROID_HOME=$sdk
     $cmdlineDir=Join-Path $sdk 'cmdline-tools'
     $latestDir=Join-Path $cmdlineDir 'latest'
@@ -41,9 +64,8 @@ switch ($Runtime) {
     $image=$env:MOBILE_ANDROID_IMAGE
     if (!$image) {$image='system-images;android-35;google_apis;x86_64'}
     $name=$env:MOBILE_AVD
-    if (!$name) {$name='MobileRunner'}
-    & $sdkmanager "--sdk_root=$sdk" --licenses
-    if ($LASTEXITCODE) {exit $LASTEXITCODE}
+    if ([string]::IsNullOrWhiteSpace($name)) {$name='MobileRunner'}
+    # Ask only for licenses associated with the packages being installed.
     & $sdkmanager "--sdk_root=$sdk" 'platform-tools' 'emulator' $image
     if ($LASTEXITCODE) {exit $LASTEXITCODE}
     $avds=@(& $emuExe -list-avds)
@@ -51,9 +73,13 @@ switch ($Runtime) {
     if ($avds -notcontains $name) {
         'no' | & $avdmanager create avd --name $name --package $image --device pixel
         if ($LASTEXITCODE) {exit $LASTEXITCODE}
-        $cfg=Join-Path (Join-Path (Join-Path $env:USERPROFILE '.android') 'avd') ($name+'.avd\config.ini')
-        if (Test-Path $cfg) {
-            Add-Content -Path $cfg -Value @(
+        $avdDir=if ($env:ANDROID_AVD_HOME) { $env:ANDROID_AVD_HOME }
+            elseif ($env:ANDROID_USER_HOME) { Join-Path $env:ANDROID_USER_HOME 'avd' }
+            elseif ($env:HOME) { Join-Path $env:HOME '.android\avd' }
+            else { Join-Path $env:USERPROFILE '.android\avd' }
+        $cfg=Join-Path $avdDir ($name+'.avd\config.ini')
+        if (Test-Path -LiteralPath $cfg) {
+            Add-Content -LiteralPath $cfg -Value @(
                 'hw.ramSize = 1024M',
                 'hw.cpu.ncore = 2',
                 'vm.heapSize = 256M',
@@ -104,9 +130,8 @@ switch ($Runtime) {
     # The upstream launcher reads resource limits from -Smp, -Mem and VPHONE_TB_SIZE.
     # Forward the Studio display settings where the launcher builds its QEMU arguments.
     if (Test-Path -LiteralPath $launcher -PathType Leaf) {
-        $original = [IO.File]::ReadAllText($launcher)
-        # The upstream RAM-based calculation ends with a 1 GiB floor on explicit overrides.
-        $scriptText = $original.Replace('[Math]::Max(1024, [int]$env:VPHONE_TB_SIZE)', '[Math]::Max(512, [int]$env:VPHONE_TB_SIZE)')
+        # Preserve the upstream translation-cache sizing and its override limits.
+        $scriptText = [IO.File]::ReadAllText($launcher)
         if ($package) {
             # Keep the installed helpers, DLLs and BIOS next to their original launcher.
             # The runner owns only a patched copy in its own app directory.

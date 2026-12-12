@@ -63,6 +63,26 @@ class SharedFleet(unittest.TestCase):
             tag = ios["snapshot"]["tag"]
             self.assertEqual(self.call(owner, "snapshot", target="ios", previous=tag),
                              {"tag":tag, "unchanged":True})
+            guest.calls.clear()
+            for bad in ({"x": 4}, {"label": "submit", "y": 3, "x": 4},
+                        {"label": "commit", "snapshot": {"previous": "not-a-tag"}},
+                        {"label": "commit", "timeout_ms": 15001}):
+                self.assertTrue(owner.tool("tap_and_observe", target="ios", **bad)["isError"])
+            self.assertFalse(guest.calls)
+            changed = self.call(peer, "tap_and_observe", target="ios", label="commit",
+                                snapshot={"previous":tag})
+            self.assertTrue(changed["tapped"] and changed["changed"])
+            self.assertEqual(changed["snapshot"]["elements"][0]["label"], "Validé")
+            self.assertEqual([c[0] for c in guest.calls], ["ui.tap_element", "ui.tree", "ui.tree"])
+            unchanged = self.call(owner, "tap_and_observe", target="android", x=1, y=2, timeout_ms=0)
+            self.assertEqual(unchanged, {"tapped":True, "changed":False,
+                "snapshot":{"tag":android["snapshot"]["tag"], "unchanged":True}})
+            guest.disconnected = True
+            guest.calls.clear()
+            failed = self.call(peer, "tap_and_observe", target="ios", label="submit",
+                               snapshot={"previous":changed["snapshot"]["tag"]})
+            self.assertTrue(failed["tapped"] and failed["observation_error"])
+            self.assertEqual([c[0] for c in guest.calls], ["ui.tap_element", "ui.tree"])
             self.assertFalse(qmp.calls)
             for key in pair:
                 self.call(peer, "stop", target=key)

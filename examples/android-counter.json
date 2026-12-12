@@ -9,7 +9,7 @@
       {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":30000}}
     ]
   }},
-  {"name":"tap_element","arguments":{"target":"a","label":"Count 0"}},
+  {"name":"tap_and_observe","arguments":{"target":"a","label":"Count 0","timeout_ms":10000}},
   {"name":"wait_for","arguments":{"target":"a","label":"Count 1","timeout_ms":30000}},
   {"name":"wait_for","arguments":{"target":"b","label":"Count 0","timeout_ms":30000}},
   {"name":"screenshot","arguments":{"target":"a"}},

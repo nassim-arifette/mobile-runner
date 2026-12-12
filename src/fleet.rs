@@ -36,7 +36,7 @@ struct MatrixStep {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Pair {
-    /// Local Android profile. Defaults to MobileRunner.
+    /// Local Android profile. Defaults to MOBILE_AVD, then MobileRunner.
     avd: Option<String>,
     /// Defaults to true for a disposable worker.
     read_only: Option<bool>,
@@ -51,6 +51,12 @@ pub fn pair_names(args: &Value) -> Vec<String> {
         .into_iter()
         .map(|(key, fallback)| args[key].as_str().unwrap_or(fallback).to_owned())
         .collect()
+}
+
+fn pair_avd(explicit: Option<String>, configured: Option<String>) -> String {
+    explicit
+        .or_else(|| configured.filter(|name| !name.trim().is_empty()))
+        .unwrap_or_else(|| "MobileRunner".into())
 }
 
 fn valid_target(key: &str) -> bool {
@@ -88,7 +94,8 @@ impl Fleet {
         );
         let mut ios_args = serde_json::to_value(p.ios.unwrap_or_default())?;
         ios_args["target"] = json!(ios);
-        let args = json!({"target":android,"avd":p.avd.unwrap_or_else(||"MobileRunner".into()),"read_only":p.read_only.unwrap_or(true)});
+        let avd = pair_avd(p.avd, std::env::var("MOBILE_AVD").ok());
+        let args = json!({"target":android,"avd":avd,"read_only":p.read_only.unwrap_or(true)});
         let start = |name: &str, params: Value, target: &str| match self.call(name, params) {
             Ok(Reply::Text(s)) => {
                 json!({"target":target,"ok":true,"session":serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s))})
@@ -326,5 +333,21 @@ impl Fleet {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_uses_the_setup_profile_unless_overridden() {
+        assert_eq!(pair_avd(None, None), "MobileRunner");
+        assert_eq!(pair_avd(None, Some("  ".into())), "MobileRunner");
+        assert_eq!(pair_avd(None, Some("MyAvd".into())), "MyAvd");
+        assert_eq!(
+            pair_avd(Some("Pixel".into()), Some("MyAvd".into())),
+            "Pixel"
+        );
     }
 }

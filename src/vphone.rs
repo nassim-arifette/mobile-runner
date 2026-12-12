@@ -41,8 +41,6 @@ pub fn find_launcher() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-// Discover prepared vphone VM folders (containing Disk.img) in standard locations and MOBILE_VPHONE_VMS.
-
 fn read_vm_meta(canon: &Path) -> Value {
     let name = canon
         .file_name()
@@ -153,6 +151,7 @@ pub fn clone_vm(
         disk.is_file() && !disk.is_symlink(),
         "source VM needs its own Disk.img"
     );
+    ensure!(copy_complete(&src), "vphone image copy is incomplete");
     // The launcher locks the writable image. Never snapshot an image being
     // mutated by a managed guest. Concurrent readers can still share it.
     #[cfg(target_os = "linux")]
@@ -264,6 +263,45 @@ pub fn clone_vm(
     Ok(read_vm_meta(&dest.canonicalize().unwrap_or(dest)))
 }
 
+// vphone-make creates Disk.img before it has copied and verified all the data.
+// Older images and manually imported phones can have neither marker.
+fn copy_complete(path: &Path) -> bool {
+    !path.join(".vphone-copy-started").exists() || path.join(".vphone-copy-done").is_file()
+}
+
+#[cfg(any(windows, test))]
+fn registered_phones(dir: &Path) -> Vec<PathBuf> {
+    // PowerShell 5 writes UTF-8 with a BOM. Before v0.5.3 only vm-folder.txt
+    // existed. An empty phones.txt means the user deliberately cleared the list.
+    let text = fs::read_to_string(dir.join("phones.txt")).or_else(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            fs::read_to_string(dir.join("vm-folder.txt"))
+        } else {
+            Err(e)
+        }
+    });
+    let Ok(text) = text else { return vec![] };
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| {
+            // Only inspect absolute local folders from the GUI's registry.
+            #[cfg(windows)]
+            {
+                use std::path::{Component, Prefix};
+                if !matches!(
+                    p.components().next(),
+                    Some(Component::Prefix(prefix))
+                        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                ) {
+                    return false;
+                }
+            }
+            p.is_absolute()
+        })
+        .collect()
+}
+
 pub fn discover_vms() -> Vec<Value> {
     let mut roots = vec![home().join("vphone/vms"), home().join("vms")];
     #[cfg(windows)]
@@ -281,30 +319,45 @@ pub fn discover_vms() -> Vec<Value> {
             roots.push(p);
         }
     }
+    #[cfg(windows)]
+    let registered = env::var_os("APPDATA")
+        .map(|base| registered_phones(&PathBuf::from(base).join("vphone-windows")))
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let registered = Vec::new();
+    discover_folders(roots, registered)
+}
+
+fn discover_folders(roots: Vec<PathBuf>, registered: Vec<PathBuf>) -> Vec<Value> {
     let mut seen = std::collections::BTreeSet::new();
     let mut found = Vec::new();
-    for root in roots {
-        if root.join("Disk.img").is_file() {
-            if let Ok(canon) = root.canonicalize() {
+    let mut add = |path: &Path| {
+        if !path.join("Disk.img").is_file() {
+            return false;
+        }
+        if copy_complete(path) {
+            if let Ok(canon) = path.canonicalize() {
                 if seen.insert(canon.clone()) {
                     found.push(read_vm_meta(&canon));
                 }
             }
+        }
+        true
+    };
+    for root in roots {
+        if add(&root) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
         };
         for entry in entries.flatten() {
-            let p = entry.path();
-            if p.join("Disk.img").is_file() {
-                if let Ok(canon) = p.canonicalize() {
-                    if seen.insert(canon.clone()) {
-                        found.push(read_vm_meta(&canon));
-                    }
-                }
-            }
+            add(&entry.path());
         }
+    }
+    // Registered folders name one phone each, never a directory to scan.
+    for path in registered {
+        add(&path);
     }
     found
 }
@@ -371,6 +424,21 @@ fn powershell_path(path: &Path) -> &Path {
         .unwrap_or(path)
 }
 
+fn configure_translation_cache(cmd: &mut Command, size: Option<String>) {
+    // Keep host-specific settings or the upstream default. A tiny cache
+    // repeatedly discards the whole translated working set on a warm VM.
+    if let Some(size) = size.filter(|s| !s.trim().is_empty()) {
+        cmd.env(
+            if cfg!(windows) {
+                "VPHONE_TB_SIZE"
+            } else {
+                "TB_SIZE"
+            },
+            size,
+        );
+    }
+}
+
 impl Vphone {
     /// Boot a prepared vphone VM folder. Detaching on stop releases QMP and keeps the VM warm.
     pub fn boot(vm: &Path, port: Option<u16>) -> Result<(Self, u16)> {
@@ -379,6 +447,7 @@ impl Vphone {
             vm.join("Disk.img").is_file(),
             "a prepared vphone VM containing Disk.img is required"
         );
+        ensure!(copy_complete(&vm), "vphone image copy is incomplete");
         let launcher = find_launcher()
             .context("vphone launcher not found; run mobile-runner setup ios or set MOBILE_VPHONE_LAUNCHER")?
             .canonicalize()?;
@@ -387,7 +456,7 @@ impl Vphone {
         #[cfg(windows)]
         let mut cmd = {
             let mut c = Command::new("powershell.exe");
-            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            c.args(["-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File"])
                 .arg(powershell_path(&launcher))
                 .arg("-VM")
                 .arg(powershell_path(&vm))
@@ -408,18 +477,18 @@ impl Vphone {
         // Shared Eco & GPU optimizations for both Linux (vphone-linux) and Windows (vphone-windows)
         let mem = env::var("MOBILE_VPHONE_MEM").unwrap_or_else(|_| "4G".to_string());
         let smp = env::var("MOBILE_VPHONE_SMP").unwrap_or_else(|_| "2".to_string());
-        let tb = env::var("MOBILE_VPHONE_TB_SIZE").unwrap_or_else(|_| "512".to_string());
+        configure_translation_cache(&mut cmd, env::var("MOBILE_VPHONE_TB_SIZE").ok());
         let fps = env::var("MOBILE_VPHONE_FPS").unwrap_or_else(|_| "30".to_string());
         #[cfg(windows)]
         {
-            // vphone-windows takes PowerShell parameters and a separate TCG setting.
-            cmd.args(["-Smp", &smp, "-Mem", &mem])
-                .env("VPHONE_TB_SIZE", &tb);
+            if smp != "auto" {
+                cmd.args(["-Smp", &smp]);
+            }
+            cmd.args(["-Mem", &mem]);
         }
         cmd.env("MOBILE_VPHONE_MANAGED", "1")
             .env("MEM", &mem)
             .env("SMP", &smp)
-            .env("TB_SIZE", &tb)
             .env("GFX_FPS", &fps)
             .env(
                 "GFX_ISOLATION",
@@ -808,6 +877,67 @@ impl Vphone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_registered_phones_and_ignore_partial_copies() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path();
+        let legacy = base.join("old");
+        let imported = base.join("Téléphone de test");
+        let unfinished = base.join("in progress");
+        let nested = base.join("folder/another");
+        for path in [&legacy, &imported, &unfinished, &nested] {
+            fs::create_dir_all(path)?;
+            fs::write(path.join("Disk.img"), [])?;
+        }
+        fs::write(unfinished.join(".vphone-copy-started"), [])?;
+        fs::write(
+            base.join("vm-folder.txt"),
+            format!("\u{feff}{}\r\n", legacy.display()),
+        )?;
+        assert_eq!(registered_phones(base), [legacy]);
+        let list = base.join("phones.txt");
+        fs::write(&list, [])?;
+        assert!(registered_phones(base).is_empty());
+        fs::write(
+            &list,
+            format!(
+                "\u{feff} {} \r\n\r\n{}\r\n{}\r\n{}\r\nrelative\r\n\\\\server\\share\\vm\r\n",
+                imported.display(),
+                imported.display(),
+                unfinished.display(),
+                base.join("folder").display()
+            ),
+        )?;
+        let entries = registered_phones(base);
+        assert_eq!(entries.len(), 4);
+        let roots = vec![imported, unfinished.clone()];
+        let phones = discover_folders(roots.clone(), entries.clone());
+        assert_eq!(phones.len(), 1);
+        assert_eq!(phones[0]["name"], "Téléphone de test");
+        fs::write(unfinished.join(".vphone-copy-done"), [])?;
+        assert_eq!(discover_folders(roots, entries).len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_override_and_platform_defaults() {
+        let mut cmd = Command::new("launcher");
+        configure_translation_cache(&mut cmd, None);
+        assert_eq!(cmd.get_envs().count(), 0);
+        let key = if cfg!(windows) {
+            "VPHONE_TB_SIZE"
+        } else {
+            "TB_SIZE"
+        };
+        cmd.env(key, "2048");
+        configure_translation_cache(&mut cmd, Some("".into()));
+        assert_eq!(cmd.get_envs().next().unwrap().1.unwrap(), "2048");
+        configure_translation_cache(&mut cmd, Some("4096".into()));
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == key && v == Some("4096".as_ref())));
+    }
 
     #[test]
     fn preserve_test_geometry_unless_alignment_requested() -> Result<()> {

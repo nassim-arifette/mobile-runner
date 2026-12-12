@@ -56,6 +56,14 @@ class Guest(socketserver.StreamRequestHandler):
         self.server.calls.append((method, params))
         element = {"label": "Valider", "identifier": "submit", "role": "button",
                    "visible": True, "clickable": True, "x": 17, "y": 45}
+        if method == "ui.tap_element" and params.get("text") == "commit":
+            self.server.after_tap = 0
+        if method == "ui.tree" and hasattr(self.server, "after_tap"):
+            self.server.after_tap += 1
+            if self.server.after_tap >= 2:
+                element["label"] = "Validé"
+        if method == "ui.tree" and getattr(self.server, "disconnected", False):
+            return
         results = {
             "apps.list": {"apps": []},
             "ui.tree": {"elements": [element], "count": 1},

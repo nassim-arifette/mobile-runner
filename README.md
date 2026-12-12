@@ -1,0 +1,35 @@
+# Mobile Runner
+
+Ultra-lightweight multi-instance mobile studio and MCP server in Rust for **Android** and **modern iOS (vphone)** on **Windows**, **Linux**, and **macOS**.
+
+## Commands
+
+- `mobile-runner studio` — opens the multi-instance dashboard (Grid, Dense Grid, Spotlight, device frames, hardware keys, drag-and-drop `.apk`/`.ipa`, Device Creator, vphone assistant).
+- `mobile-runner mcp` — starts the stdio JSON-RPC MCP server (or `mcp --join` to share live Studio instances with your AI agent).
+- `mobile-runner setup android` — installs the Android SDK and creates the `MobileRunner` AVD.
+- `mobile-runner setup ios` — installs `vphone-linux` (Linux) or `vphone-windows` (Windows), checks host requirements, and prepares `vphone/vms/`.
+- `mobile-runner doctor` — discovers Android AVDs, ADB devices, vphone launcher, local iOS VMs (`Disk.img`), and Appium.
+- `mobile-runner run examples/android-settings.json` — executes a JSON scenario from the CLI.
+
+## Resource Optimization (Eco Defaults)
+
+- **Studio** uses Adaptive previews by default. It slows down when frames repeat and skips hidden cards. Idle local emulators pause after 20 seconds and resume on interaction. Select a fixed Live rate to keep a visible session awake, or set `MOBILE_IDLE_PAUSE_SECS=0` for long-running background tests.
+- **Android** uses two cores and 1024 MiB of guest RAM (`-qemu -m 1024`), with snapshots, audio and virtual cameras disabled. Set `MOBILE_ANDROID_RAM_MB` and `MOBILE_ANDROID_CORES` to adjust. The GPU defaults to `auto`. Set `MOBILE_ANDROID_GPU=host` before startup to request hardware rendering. Set `MOBILE_ANDROID_CONSOLE=0` to use ADB shell input and capture on local emulators.
+- **iOS (vphone)** uses 4 GiB of guest RAM, two vCPUs, a 512 MiB translation cache and a 30 Hz display. Override with `MOBILE_VPHONE_MEM`, `MOBILE_VPHONE_SMP`, `MOBILE_VPHONE_TB_SIZE` (MiB) and `MOBILE_VPHONE_FPS`. Run `mobile-runner.exe setup ios` again on Windows to update the launcher. Increasing the cache can reduce recompilation at the cost of host memory. The GPU handles graphics while QEMU translates ARM64 code on x64 CPUs.
+- Guest RAM excludes the emulator, translation cache and graphics buffers. Pausing saves CPU and retains memory for a quick resume. Studio streams APK and IPA uploads up to 256 MiB to temporary storage.
+
+## Local iOS Engine: Native Rust `vphone`
+
+- **Screen & touch**: direct QMP control (`screendump`, `input-send-event`, `send-key`, `stop`/`cont`).
+- **Native Rust `vphoned` client** (`src/vphoned.rs`): supports Linux `AF_VSOCK`, hybrid Unix sockets, and Windows TCP bridges.
+- **Native iOS actions**: streaming `.ipa` upload/install (`install`), launch by Bundle ID (`launch`), app listing (`vphone_apps`), unlock (`vphone_unlock`), hardware buttons (`press_key`: `home`, `lock`, `volume_up`, `volume_down`), and instant Btrfs CoW VM cloning (`clone_vphone`).
+- **Auto-discovery**: place iOS VM folders (containing `Disk.img`) in `<MOBILE_RUNNER_HOME>/vphone/vms/<name>/` or set `MOBILE_VPHONE_VMS`.
+
+> **Hardware note**: iOS system images are not bundled. Prepare a VM with `vphone-linux` or `vphone-windows` (Vulkan GPU required). For a macOS Xcode Simulator or USB iPhone, use `connect_ios` via Appium (`MOBILE_APPIUM_URL`).
+
+## Build
+
+```bash
+cargo build --release --locked
+cargo build --release --locked --target x86_64-pc-windows-gnu
+```

@@ -1,0 +1,129 @@
+"""Protocol regression test. Run with python tests/protocol.py PATH_TO_BINARY."""
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BINARY = str(Path(sys.argv.pop(1)).resolve())
+
+
+class Remote(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, value):
+        payload = json.dumps({"value": value}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/session":
+            caps = body["capabilities"]["alwaysMatch"]
+            self.reply({"sessionId": caps["appium:deviceName"], "capabilities": caps})
+        elif body["script"] == "mobile: deviceScreenInfo":
+            self.reply({"scale": 2})
+        elif body["script"] == "mobile: tap":
+            # Both devices must reach this point before either can complete.
+            self.server.taps.append((self.path, body["args"][0]))
+            self.server.barrier.wait(timeout=8)
+            self.reply(None)
+        else:
+            self.send_error(400)
+
+    def do_DELETE(self):
+        if self.server.fail_close:
+            self.server.fail_close = False
+            self.send_error(503)
+            return
+        self.server.closed.append(self.path)
+        self.reply(None)
+
+
+class Agent:
+    def __init__(self, mode, env):
+        self.proc = subprocess.Popen([BINARY, "mcp", mode], env={**os.environ, **env},
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
+        self.seq = 0
+
+    def send(self, msg):
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}) + "\n")
+        self.proc.stdin.flush()
+
+    def request(self, method, params):
+        self.seq += 1
+        self.send({"id": self.seq, "method": method, "params": params})
+        reply = json.loads(self.proc.stdout.readline())
+        assert reply["id"] == self.seq, reply
+        return reply["result"]
+
+    def tool(self, name, **args):
+        return self.request("tools/call", {"name": name, "arguments": args})
+
+    def close(self):
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=15)
+        finally:
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc.stdout.close()
+            self.proc.stderr.close()
+
+
+class ProtocolTest(unittest.TestCase):
+    def test_two_agents_share_two_isolated_targets_and_matrix(self):
+        with contextlib.ExitStack() as stack:
+            remote = ThreadingHTTPServer(("127.0.0.1", 0), Remote)
+            remote.taps, remote.closed = [], []
+            remote.fail_close = False
+            remote.barrier = threading.Barrier(2)
+            threading.Thread(target=remote.serve_forever, daemon=True).start()
+            stack.callback(remote.server_close)
+            stack.callback(remote.shutdown)
+            owner = Agent("--studio", {"MOBILE_APPIUM_URL": f"http://127.0.0.1:{remote.server_port}"})
+            stack.callback(owner.close)
+            url = owner.proc.stderr.readline().strip().split()[-1]
+            origin = url.split("/#")[0]
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                urllib.request.urlopen(urllib.request.Request(origin+"/call", data=b"{}"))
+            self.assertEqual(rejected.exception.code, 403)
+            hello = owner.request("initialize", {"protocolVersion": "2025-06-18"})
+            self.assertEqual(hello["protocolVersion"], "2025-06-18")
+            owner.send({"method": "notifications/initialized"})
+            tools = owner.request("tools/list", {})["tools"]
+            self.assertIn("run_matrix", [tool["name"] for tool in tools])
+            peer = Agent("--join", {"MOBILE_STUDIO_URL": url})
+            stack.callback(peer.close)
+            for key in ["phone-a", "phone-b"]:
+                self.assertNotIn("isError", owner.tool("connect_ios", target=key, device=key))
+            self.assertEqual(len(json.loads(peer.tool("sessions")["content"][0]["text"])), 2)
+            self.assertTrue(peer.tool("tap", target="missing", x=1, y=1)["isError"])
+            result = peer.tool("run_matrix", targets=["phone-a", "phone-b"],
+                               steps=[{"name":"tap","arguments":{"x":120,"y":240}}])
+            self.assertTrue(json.loads(result["content"][0]["text"])["ok"])
+            self.assertEqual(sorted(remote.taps), [
+                ("/session/phone-a/execute/sync", {"x":60,"y":120}),
+                ("/session/phone-b/execute/sync", {"x":60,"y":120})])
+            remote.fail_close = True
+            self.assertTrue(peer.tool("stop", target="phone-a")["isError"])
+            self.assertEqual(len(json.loads(owner.tool("sessions")["content"][0]["text"])), 2)
+            self.assertNotIn("isError", peer.tool("stop", target="phone-a"))
+            self.assertEqual(len(json.loads(owner.tool("sessions")["content"][0]["text"])), 1)
+        self.assertEqual(sorted(remote.closed), ["/session/phone-a","/session/phone-b"])
+
+
+if __name__ == "__main__":
+    unittest.main()

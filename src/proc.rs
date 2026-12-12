@@ -1,0 +1,179 @@
+use anyhow::{bail, Context, Result};
+use std::{
+    env,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
+};
+use wait_timeout::ChildExt;
+
+pub const LIMIT: usize = 32 * 1024 * 1024;
+
+// Use absolute deadlines so transport latency doesn't accumulate between moves.
+pub fn swipe_steps(
+    x: i32,
+    y: i32,
+    tx: i32,
+    ty: i32,
+    ms: u32,
+    mut send: impl FnMut(i32, i32) -> Result<()>,
+) -> Result<()> {
+    let start = std::time::Instant::now();
+    let steps = (ms / 20).clamp(1, 60) as i32;
+    for i in 1..=steps {
+        let due = Duration::from_millis(u64::from(ms)) * i as u32 / steps as u32;
+        if let Some(delay) = due.checked_sub(start.elapsed()) {
+            thread::sleep(delay);
+        } else if i < steps {
+            continue;
+        }
+        send(x + (tx - x) * i / steps, y + (ty - y) * i / steps)?;
+    }
+    Ok(())
+}
+
+pub fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= limit, "response exceeds {limit} bytes");
+    Ok(bytes)
+}
+
+pub fn output(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {name}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let out = thread::spawn(move || read_limited(stdout, LIMIT));
+    let err = thread::spawn(move || read_limited(stderr, 1024 * 1024));
+    let Some(status) = child.wait_timeout(timeout)? else {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("{name} timed out after {}s", timeout.as_secs());
+    };
+    let data = out.join().unwrap()?;
+    let error = err.join().unwrap()?;
+    if !status.success() {
+        let details = if error.is_empty() { &data } else { &error };
+        bail!(
+            "{name} exited with {status}: {}",
+            String::from_utf8_lossy(&details[..details.len().min(2048)]).trim()
+        );
+    }
+    Ok(data)
+}
+
+pub struct OwnedChild(pub Child);
+impl OwnedChild {
+    pub fn spawn(cmd: &mut Command) -> Result<Self> {
+        Ok(Self(
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .with_context(|| format!("starting {:?}", cmd.get_program()))?,
+        ))
+    }
+    pub fn alive(&mut self) -> Result<()> {
+        if let Some(s) = self.0.try_wait()? {
+            bail!("runtime exited with {s}; check its stderr");
+        }
+        Ok(())
+    }
+}
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+pub fn home() -> PathBuf {
+    env::var_os("MOBILE_RUNNER_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            env::var_os(if cfg!(windows) {
+                "LOCALAPPDATA"
+            } else {
+                "HOME"
+            })
+            .map(PathBuf::from)
+            .unwrap_or_else(env::temp_dir)
+            .join(if cfg!(windows) {
+                "mobile-runner"
+            } else {
+                ".local/share/mobile-runner"
+            })
+        })
+}
+pub fn executable(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+pub fn sdk_tool(dir: &str, name: &str) -> PathBuf {
+    let bin = executable(name);
+    let mut bases: Vec<PathBuf> = [env::var_os("ANDROID_HOME"), env::var_os("ANDROID_SDK_ROOT")]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .collect();
+    if let Some(h) = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+        let h = PathBuf::from(h);
+        bases.push(h.join("Library/Android/sdk"));
+        bases.push(h.join("Android/Sdk"));
+        bases.push(h.join("AppData/Local/Android/Sdk"));
+        bases.push(h.join(".cache/mobile-qa/sdk"));
+    }
+    bases.push(home().join("sdk"));
+    for base in bases {
+        let path = base.join(dir).join(&bin);
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from(bin)
+}
+
+pub fn setup_script(runtime: &str) -> Result<()> {
+    anyhow::ensure!(
+        matches!(runtime, "android" | "ios"),
+        "choose android or ios"
+    );
+    let script = if cfg!(windows) {
+        include_str!("../setup/windows.ps1")
+    } else {
+        include_str!("../setup/linux.sh")
+    };
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("powershell.exe");
+        // -File keeps the terminal available for SDK licence prompts.
+        c.args(["-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File"]);
+        c
+    } else {
+        Command::new("bash")
+    };
+    std::fs::create_dir_all(home())?;
+    let path = home().join(if cfg!(windows) {
+        "setup.ps1"
+    } else {
+        "setup.sh"
+    });
+    let mut f = std::fs::File::create(&path)?;
+    f.write_all(script.as_bytes())?;
+    drop(f);
+    let result = cmd
+        .arg(Path::new(&path))
+        .arg(runtime)
+        .env("MOBILE_RUNNER_HOME", home())
+        .status()?;
+    anyhow::ensure!(result.success(), "setup exited with {result}");
+    Ok(())
+}

@@ -1,0 +1,118 @@
+mod actions;
+mod android;
+mod appium;
+mod capture;
+mod fleet;
+mod mcp;
+mod proc;
+mod studio;
+mod vphone;
+mod vphoned;
+use actions::Reply;
+use anyhow::{bail, Context, Result};
+use fleet::Fleet;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{env, fs, path::PathBuf, thread};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    name: String,
+    #[serde(default = "empty")]
+    arguments: Value,
+}
+fn empty() -> Value {
+    json!({})
+}
+fn run_scenario(f: &Fleet, path: String, dir: PathBuf) -> Result<()> {
+    let steps: Vec<Step> = serde_json::from_slice(&fs::read(path)?)?;
+    for (i, step) in steps.into_iter().enumerate() {
+        let n = i + 1;
+        let result = f
+            .call(&step.name, step.arguments)
+            .with_context(|| format!("step {n} ({})", step.name))?;
+        let value = match result {
+            Reply::Text(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+            Reply::Image(bytes) => {
+                fs::create_dir_all(&dir)?;
+                let file = dir.join(format!("step-{n:03}.png"));
+                fs::write(&file, bytes)?;
+                json!({"png":file})
+            }
+        };
+        println!("{}", json!({"step":n,"tool":step.name,"result":value}));
+        if step.name == "run_matrix" && value["ok"] == false {
+            bail!("matrix failed at step {n}");
+        }
+    }
+    Ok(())
+}
+fn run() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let f = Fleet::default();
+    let command = args.next();
+    if matches!(command.as_deref(), Some("run" | "mcp" | "studio") | None) {
+        if command.as_deref() != Some("run") {
+            f.monitor_idle();
+        }
+        let sessions = f.clone();
+        ctrlc::set_handler(move || {
+            sessions.close_all();
+            std::process::exit(130);
+        })?;
+    }
+    match command.as_deref() {
+        Some("setup")=>proc::setup_script(&args.next().context("choose android or ios")?)?,
+        Some("doctor")=>println!("{}",serde_json::to_string_pretty(&actions::doctor())?),
+        Some("tools")=>println!("{}",serde_json::to_string_pretty(&fleet::catalog())?),
+        Some("mcp")=>{
+            match args.next().as_deref(){
+                Some("--join")=>{
+                    let studio=studio::Client::from_env()?;
+                    return mcp::serve(&|name,args|studio.call(name,args));
+                }
+                Some("--studio")=>{
+                    let s=studio::Studio::new()?;
+                    eprintln!("Mobile Runner Studio  {}",s.url);
+                    let shared=f.clone();
+                    thread::spawn(move||s.run(shared));
+                }
+                None=>{}
+                Some(_)=>bail!("use mcp [--studio | --join]"),
+            }
+            let result=mcp::serve(&|name,args|f.call(name,args));
+            f.close_all();
+            result?;
+        }
+        Some("studio")|None=>{
+            let no_browser=args.any(|a|a=="--no-browser");
+            let s=studio::Studio::new()?;
+            eprintln!("Open Mobile Runner Studio  {}",s.url);
+            if !no_browser {
+                #[cfg(target_os="linux")]
+                let _=std::process::Command::new("xdg-open").arg(&s.url).spawn();
+                #[cfg(target_os="macos")]
+                let _=std::process::Command::new("open").arg(&s.url).spawn();
+                #[cfg(windows)]
+                let _=std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler",&s.url]).spawn();
+            }
+            s.run(f);
+        }
+        Some("run")=>{
+            let path=args.next().context("provide a JSON scenario")?;
+            let dir=args.next().map(PathBuf::from).unwrap_or_else(||"artifacts".into());
+            run_scenario(&f,path,dir)?;
+        }
+        Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | setup android|ios | tools | run SCENARIO.json [ARTIFACT_DIR]]"),
+        Some(other)=>bail!("unknown command {other}; use --help")
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+}

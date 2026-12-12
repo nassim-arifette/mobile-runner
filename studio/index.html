@@ -1,0 +1,2682 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Mobile Runner Studio</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg transform='skewX(-14) translate(4 0)' stroke='%23b9a4ff' stroke-width='2.4' fill='%2317171e'%3E%3Crect x='3' y='6' width='14' height='22' rx='4' stroke='%238b70eb'/%3E%3Crect x='14' y='3' width='14' height='22' rx='4'/%3E%3Cpath d='M19 21h4'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #101015;
+        --surface: #17171e;
+        --elev: #24242e;
+        --line: #2a2a35;
+        --line-strong: #3c3c4a;
+        --ink: #f4f3fa;
+        --muted: #b1b0c1;
+        --dim: #9190a4;
+        --accent: #b9a4ff;
+        --accent-hi: #d1c2ff;
+        --accent-soft: #ae92ff17;
+        --accent-line: #b599ff52;
+        --green: #65dfb3;
+        --danger: #ff939f;
+        --danger-soft: #ff939f18;
+        --font:
+          Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          sans-serif;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+        scrollbar-width: thin;
+        scrollbar-color: var(--line-strong) transparent;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 13px/1.5 var(--font);
+        -webkit-font-smoothing: antialiased;
+        overflow: hidden;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        accent-color: var(--accent);
+      }
+      button,
+      .fps-select {
+        background: transparent;
+        border: 1px solid transparent;
+        color: var(--muted);
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          color 0.15s,
+          border-color 0.15s;
+      }
+      button:disabled {
+        opacity: 0.42;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+      }
+      svg {
+        width: 17px;
+        height: 17px;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+        flex: none;
+      }
+      .icon-btn,
+      .btn,
+      .fps-select {
+        display: inline-flex;
+        justify-content: center;
+        align-items: center;
+        height: 34px;
+        padding: 0;
+        border-radius: 9px;
+        gap: 7px;
+        flex: none;
+      }
+      .icon-btn {
+        width: 34px;
+      }
+      .icon-btn.sm {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+      }
+      .icon-btn.sm svg {
+        width: 16px;
+        height: 16px;
+      }
+      .btn,
+      .fps-select {
+        padding: 0 13px;
+        font-weight: 550;
+        font-size: 13px;
+        white-space: nowrap;
+        color: var(--ink);
+        background: var(--elev);
+        border-color: var(--line-strong);
+      }
+      .btn svg {
+        width: 16px;
+        height: 16px;
+      }
+      button:enabled:hover,
+      .fps-select:hover {
+        background: #ffffff0e;
+        color: white;
+      }
+      .icon-btn.on {
+        background: var(--accent-soft);
+        color: var(--accent-hi);
+      }
+      .icon-btn.danger:hover {
+        color: var(--danger);
+        background: var(--danger-soft);
+      }
+      .btn.primary {
+        color: #1c1139;
+        background: var(--accent);
+        border-color: #c8b6ff;
+        font-weight: 650;
+        box-shadow: 0 2px 6px #0003;
+      }
+      .btn.primary:enabled:hover {
+        background: var(--accent-hi);
+        color: #1c1139;
+      }
+      .app {
+        display: grid;
+        grid-template-columns: 276px minmax(0, 1fr);
+        height: 100vh;
+        height: 100dvh;
+      }
+      .app.collapsed {
+        grid-template-columns: 0 minmax(0, 1fr);
+      }
+      .collapsed .sidebar {
+        visibility: hidden;
+      }
+      .sidebar,
+      .main {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
+      }
+      .sidebar {
+        background: var(--surface);
+        border-right: 1px solid var(--line);
+      }
+      .brand-bar,
+      .topbar,
+      .status-bar,
+      .top-left,
+      .top-right,
+      .seg,
+      .search-row,
+      .group-head,
+      .dev-row,
+      .row-actions,
+      .tools-link {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .brand-bar,
+      .topbar {
+        padding: 0 20px;
+        min-height: 66px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .brand-bar,
+      .top-left {
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: -0.035em;
+        white-space: nowrap;
+      }
+      .logo {
+        width: 30px;
+        height: 30px;
+        color: var(--accent);
+        stroke-width: 2.4;
+      }
+      .search-row {
+        padding: 19px 15px 4px;
+        gap: 5px;
+      }
+      .search-box {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+      }
+      .search-box svg {
+        position: absolute;
+        left: 11px;
+        top: 10px;
+        width: 15px;
+        height: 15px;
+        color: var(--dim);
+      }
+      .search-box input {
+        width: 100%;
+        height: 35px;
+        padding: 0 8px 0 34px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: #101015;
+        color: var(--ink);
+      }
+      .search-box input::placeholder {
+        color: var(--dim);
+      }
+      .catalog {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 0 12px 16px;
+      }
+      .group-head {
+        margin: 23px 7px 8px;
+        font-size: 11px;
+        font-weight: 650;
+        text-transform: uppercase;
+        letter-spacing: 0.085em;
+        color: var(--dim);
+        gap: 8px;
+      }
+      .group-head span:last-child {
+        font: 11px var(--mono);
+        color: var(--muted);
+      }
+      .dev-row {
+        cursor: pointer;
+        border-radius: 11px;
+        padding: 10px 6px 10px 9px;
+        margin-bottom: 4px;
+        border: 1px solid transparent;
+      }
+      .dev-row:hover {
+        background: #ffffff06;
+      }
+      .dev-row.active {
+        background: #21212c;
+        border-color: #323241;
+      }
+      .dev-row.focused {
+        border-color: var(--accent-line);
+        background: var(--accent-soft);
+      }
+      .dev-ico {
+        position: relative;
+        width: 33px;
+        height: 36px;
+        border-radius: 9px;
+        background: #79dfb314;
+        color: #7fdeb1;
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+      .dev-ico.ios {
+        background: #ab9bff1c;
+        color: #bca8ff;
+      }
+      .dev-ico svg {
+        width: 20px;
+        height: 20px;
+      }
+      .dot,
+      .active .dev-ico::after {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--green);
+      }
+      .active .dev-ico::after {
+        content: "";
+        position: absolute;
+        bottom: -2px;
+        right: -2px;
+        border: 2px solid #21212c;
+        box-sizing: content-box;
+      }
+      .paused .dot,
+      .paused .dev-ico::after {
+        background: #f7bb69;
+      }
+      .dev-meta {
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        text-align: left;
+      }
+      .dev-name,
+      .dev-sub,
+      .card-title,
+      .spec-tag {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .dev-name {
+        font-size: 13px;
+        font-weight: 550;
+        color: var(--ink);
+      }
+      .dev-meta .dev-sub {
+        white-space: normal;
+        text-wrap: pretty;
+        overflow-wrap: anywhere;
+      }
+      .dev-sub,
+      .catalog-note {
+        color: var(--dim);
+        font-size: 12px;
+      }
+      .catalog-note {
+        margin: 16px 8px;
+      }
+      .row-actions {
+        gap: 0;
+      }
+      .sidebar-foot {
+        padding: 12px;
+        border-top: 1px solid var(--line);
+      }
+      .tools-link {
+        width: 100%;
+        border-radius: 9px;
+        padding: 10px;
+        font-weight: 500;
+      }
+      .tools-link svg:last-child,
+      .tools-link .dot {
+        margin-left: auto;
+      }
+      .topbar,
+      .status-bar {
+        justify-content: space-between;
+      }
+      .topbar {
+        padding-left: 14px;
+      }
+      .count-badge {
+        font-size: 12px;
+        letter-spacing: 0;
+        font-weight: 500;
+        color: var(--muted);
+        padding: 2px 9px;
+        border-radius: 6px;
+        background: #ffffff0b;
+      }
+      .toast:not(:empty) {
+        position: fixed;
+        z-index: 12;
+        bottom: 70px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 11px 18px;
+        width: max-content;
+        max-width: min(480px, 90vw);
+        overflow-wrap: anywhere;
+        background: var(--elev);
+        border: 1px solid var(--line-strong);
+        border-radius: 12px;
+        box-shadow: 0 12px 30px #0006;
+      }
+      .toast.err {
+        color: var(--danger);
+      }
+      .seg {
+        padding: 3px;
+        border-radius: 10px;
+        gap: 2px;
+        background: #0e0e14;
+        border: 1px solid var(--line);
+      }
+      .seg .on {
+        background: #302a43;
+      }
+      .status-bar {
+        padding: 8px 20px;
+        border-top: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .fps-select {
+        background: var(--surface);
+        padding: 0 6px;
+        height: 30px;
+        font-size: 12px;
+      }
+      .status-bar label {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .stage {
+        position: relative;
+        flex: 1;
+        overflow: auto;
+        isolation: isolate;
+        background:
+          radial-gradient(circle, #b7b6ed15 1px, transparent 1.1px) center /
+            22px 22px,
+          radial-gradient(ellipse at 50% 42%, #201d2f 0, transparent 75%),
+          var(--bg);
+        container-type: size;
+      }
+      .grid {
+        display: grid;
+        align-items: start;
+        justify-content: center;
+        grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
+        gap: 30px 16px;
+        padding: 0 22px;
+        max-width: 100%;
+        margin: auto;
+      }
+      .grid.dense {
+        grid-template-columns: repeat(auto-fit, minmax(min(238px, 100%), 1fr));
+        gap: 14px;
+      }
+      .grid.spotlight:has(.spotlight-rail) {
+        grid-template-columns: minmax(0, 1fr) minmax(238px, 27%);
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        position: relative;
+        min-width: 0;
+        padding: 20px 0;
+        gap: 16px;
+        outline: none;
+        container-type: inline-size;
+      }
+      .card.drop-hover {
+        background: var(--accent-soft);
+      }
+      .drop-veil {
+        position: absolute;
+        inset: 0;
+        background: rgba(10, 18, 16, 0.84);
+        backdrop-filter: blur(4px);
+        display: none;
+        place-items: center;
+        z-index: 10;
+        color: var(--accent-hi);
+        font-weight: 600;
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .card.drop-hover .drop-veil {
+        display: grid;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        max-width: 100%;
+        min-height: 44px;
+      }
+      .card-meta {
+        min-width: 0;
+        text-align: center;
+      }
+      .card-title {
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        margin: 0;
+      }
+      .spec-tag {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .card-title .dot {
+        margin-right: 8px;
+        vertical-align: 2px;
+      }
+      .viewport {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: max(280px, calc(100cqh - 162px));
+        position: relative;
+        user-select: none;
+      }
+      .dense .viewport,
+      .spotlight-rail .viewport {
+        height: min(390px, max(270px, 100cqh - 162px));
+      }
+      .grid:not(.dense):has(> .card:nth-child(3)) .viewport {
+        height: clamp(320px, 100cqh - 162px, 600px);
+      }
+      .card-tools {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 5px;
+        max-width: 100%;
+        height: 46px;
+        border: 1px solid #ffffff21;
+        border-radius: 15px;
+        background: #22222c;
+        box-shadow: 0 6px 16px #0003;
+      }
+      .card-tools > .icon-btn.sm {
+        width: 34px;
+        height: 34px;
+        color: #d2d1de;
+        border-radius: 10px;
+      }
+      .card-tools .icon-btn:hover {
+        color: white;
+        background: #ffffff12;
+      }
+      .card:focus-within .card-tools {
+        border-color: var(--accent-line);
+      }
+      .action-list {
+        display: grid;
+        position: absolute;
+        bottom: 54px;
+        z-index: 6;
+        width: min(232px, 100cqw);
+        max-height: calc(100cqh - 100px);
+        overflow: auto;
+        border-radius: 14px;
+        border: 1px solid var(--line-strong);
+        padding: 6px;
+        background: var(--elev);
+        box-shadow: 0 16px 32px #0007;
+      }
+      .action-list button.icon-btn {
+        justify-content: flex-start;
+        width: 100%;
+        height: 37px;
+        padding: 0 10px;
+        gap: 10px;
+      }
+      .action-list .danger {
+        border-top: 1px solid var(--line-strong);
+        color: var(--danger);
+      }
+      .action-list .on {
+        color: var(--accent-hi);
+      }
+      @container (max-width: 280px) {
+        .card-tools {
+          gap: 0;
+        }
+        .card-tools > .icon-btn.sm {
+          width: min(13cqw, 32px);
+        }
+        .card-title {
+          font-size: 14px;
+        }
+      }
+      .bezel {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        max-height: 100%;
+        max-width: 100%;
+        transition:
+          padding 0.16s,
+          border-radius 0.16s,
+          box-shadow 0.16s;
+      }
+      .bezel.framed {
+        padding: 9px;
+        border-radius: 34px;
+        background: linear-gradient(
+          160deg,
+          #353c48 0%,
+          #1d222a 38%,
+          #151920 100%
+        );
+        box-shadow:
+          0 18px 42px rgba(0, 0, 0, 0.62),
+          0 0 0 1px rgba(255, 255, 255, 0.12),
+          inset 0 0 0 1.5px rgba(0, 0, 0, 0.85);
+      }
+      .bezel.framed.android {
+        border-radius: 28px;
+        padding: 8px;
+        background: linear-gradient(
+          160deg,
+          #2d333d 0%,
+          #191d24 45%,
+          #12151b 100%
+        );
+      }
+      .bezel.framed::before,
+      .bezel.framed::after {
+        content: "";
+        position: absolute;
+        width: 2.5px;
+        border-radius: 2px;
+        background: #3a4250;
+      }
+      .bezel.framed::before {
+        right: -3px;
+        top: 22%;
+        height: 46px;
+      }
+      .bezel.framed::after {
+        left: -3px;
+        top: 19%;
+        height: 34px;
+        box-shadow: 0 44px 0 #3a4250;
+      }
+      .screen-wrap {
+        position: relative;
+        overflow: hidden;
+        background: #000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 6px;
+        max-height: 100%;
+        max-width: 100%;
+      }
+      .bezel.framed .screen-wrap {
+        border-radius: 25px;
+      }
+      .bezel.framed.android .screen-wrap {
+        border-radius: 20px;
+      }
+      .screen-wrap img {
+        display: block;
+        width: auto;
+        height: 100%;
+        object-fit: contain;
+        cursor: crosshair;
+        touch-action: none;
+      }
+      .viewport {
+        container-type: size;
+      }
+      .bezel {
+        height: min(100cqh, calc((100cqw - 18px) / var(--ratio, 0.5) + 18px));
+      }
+      .screen-wrap {
+        height: 100%;
+      }
+      .bezel:not(.framed) {
+        height: min(100cqh, calc(100cqw / var(--ratio, 0.5)));
+      }
+      .bezel:has(img[hidden]) {
+        display: none;
+      }
+      .viewport:has(img[hidden])::before {
+        content: "Waiting for display…";
+        color: var(--muted);
+      }
+      .card.paused .bezel {
+        opacity: 0.7;
+      }
+      .ripple {
+        position: absolute;
+        width: 24px;
+        height: 24px;
+        border-radius: 99px;
+        border: 2px solid var(--accent-hi);
+        background: var(--accent-soft);
+        transform: translate(-50%, -50%) scale(0.4);
+        pointer-events: none;
+        animation: rip 0.42s ease-out forwards;
+        z-index: 5;
+      }
+      @keyframes rip {
+        to {
+          transform: translate(-50%, -50%) scale(1.7);
+          opacity: 0;
+        }
+      }
+      .card-drawer {
+        max-width: 100%;
+        border-top: 1px solid var(--line);
+        background: var(--bg);
+        padding: 8px 10px;
+        font: 11px/1.4 var(--mono);
+        color: #c2ccd9;
+        max-height: 170px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .card-note {
+        position: absolute;
+        bottom: 76px;
+        z-index: 4;
+        border-radius: 8px;
+        max-height: 140px;
+        overflow: auto;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        padding: 4px 10px 6px;
+        font-size: 11.5px;
+        color: var(--muted);
+        border-top: 1px solid var(--line);
+        background: #0e1117;
+        display: none;
+      }
+      .card-note.show {
+        display: block;
+      }
+      .card-note.err {
+        color: var(--danger);
+      }
+      .empty {
+        min-height: 100%;
+        display: grid;
+        place-items: center;
+        text-align: center;
+        padding: 28px 16px;
+      }
+      .empty-box {
+        max-width: 420px;
+      }
+      .empty-box h2 {
+        margin: 34px 0 6px;
+        font-size: 27px;
+        font-weight: 600;
+        letter-spacing: -0.04em;
+      }
+      .empty-box p {
+        margin: 0 auto 22px;
+        color: var(--muted);
+        font-size: 14px;
+        max-width: 336px;
+      }
+      .empty-actions {
+        display: flex;
+        justify-content: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .empty-actions .btn {
+        height: 38px;
+      }
+      .phones {
+        width: 200px;
+        height: 166px;
+        position: relative;
+        margin: auto;
+      }
+      .phones::before,
+      .phones::after {
+        content: "";
+        position: absolute;
+        left: 28px;
+        top: 8px;
+        width: 82px;
+        height: 149px;
+        border-radius: 19px;
+        border: 4px solid #171623;
+        box-shadow:
+          0 0 0 1px #88839e,
+          1px 2px 0 2px #454053,
+          0 18px 32px #07060f88;
+        transform: rotate(-13deg);
+        background:
+          radial-gradient(circle at 50% 6%, #141321 3px, transparent 3.5px),
+          radial-gradient(
+            ellipse 140% 80% at -13% 43%,
+            #11343f 5%,
+            #5eeac2 64%,
+            #c2ffed 65%,
+            transparent 66%
+          ),
+          linear-gradient(135deg, #28174f, #37609c 66%, #aee2fc);
+      }
+      .phones::after {
+        left: 93px;
+        top: 0;
+        transform: rotate(11deg);
+        height: 162px;
+        width: 85px;
+        background:
+          linear-gradient(#12111d 0 0) center 7px/24px 6px no-repeat,
+          radial-gradient(
+            ellipse 120% 84% at 109% 86%,
+            #301465 10%,
+            #884ee5 51%,
+            #efb6fa 64%,
+            transparent 65%
+          ),
+          radial-gradient(
+            ellipse 135% 76% at -10% 13%,
+            #402780 5%,
+            #8264f9 60%,
+            #cdbeff 68%,
+            transparent 69%
+          ),
+          linear-gradient(140deg, #c3aaff, #312052 70%);
+      }
+      #createPhoneBtn {
+        margin-right: auto;
+      }
+      .dialog-status {
+        color: var(--danger);
+        overflow-wrap: anywhere;
+      }
+      .scrim,
+      #closeLibrary {
+        display: none;
+      }
+      @media (max-width: 970px) {
+        .app {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .app.collapsed {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .sidebar {
+          position: absolute;
+          inset: 0 auto 0 0;
+          z-index: 10;
+          width: min(300px, 92vw);
+        }
+        .scrim {
+          display: block;
+          position: fixed;
+          inset: 0;
+          z-index: 9;
+          background: #0008;
+        }
+        .collapsed .scrim {
+          display: none;
+        }
+        #closeLibrary {
+          display: inline-flex;
+          margin-left: auto;
+        }
+      }
+      @media (max-width: 620px) {
+        .topbar,
+        .status-bar {
+          padding-inline: 10px;
+        }
+        .top-left,
+        .top-right {
+          gap: 5px;
+        }
+        .topbar .btn {
+          padding-inline: 10px;
+        }
+        .count-badge,
+        .status-bar label span,
+        #matrixBtn span {
+          display: none;
+        }
+        .grid {
+          padding: 0 12px;
+        }
+        .modal-foot {
+          flex-wrap: wrap;
+        }
+      }
+      @container (max-width: 615px) {
+        .grid.spotlight:has(.spotlight-rail) {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      dialog {
+        background: var(--surface);
+        color: var(--ink);
+        border: 1px solid var(--line-strong);
+        border-radius: 19px;
+        padding: 24px;
+        width: min(470px, 94vw);
+        box-shadow: 0 28px 70px rgba(0, 0, 0, 0.72);
+      }
+      dialog::backdrop {
+        background: rgba(4, 6, 9, 0.72);
+        backdrop-filter: blur(4px);
+      }
+      dialog h2 {
+        margin: 0 0 12px;
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        margin-bottom: 11px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .field input,
+      .field select,
+      .field textarea {
+        width: 100%;
+        background: var(--bg);
+        border: 1px solid var(--line-strong);
+        border-radius: 8px;
+        color: var(--ink);
+        font: 12.5px var(--font);
+        padding: 8px 10px;
+        outline: none;
+      }
+      .field textarea {
+        font-family: var(--mono);
+        min-height: 110px;
+        resize: vertical;
+      }
+      .field input:focus,
+      .field select:focus,
+      .field textarea:focus {
+        border-color: var(--accent);
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .tab-btn {
+        flex: 1;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--elev);
+        color: var(--muted);
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .tab-btn.on {
+        border-color: var(--accent);
+        color: var(--ink);
+        background: var(--accent-soft);
+      }
+      .hint-box {
+        font-size: 11px;
+        color: var(--muted);
+        background: var(--elev);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin: 8px 0 10px;
+        line-height: 1.45;
+      }
+      .modal-foot {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      .check-inline {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 10px;
+        cursor: pointer;
+      }
+      .check-inline input {
+        accent-color: var(--accent);
+      }
+      .checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .checks label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--line-strong);
+        background: var(--bg);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      pre.code-box {
+        background: #090c10;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font: 11.5px/1.45 var(--mono);
+        color: #c8d3e1;
+        max-height: 220px;
+        overflow: auto;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app" id="app">
+      <div class="scrim" id="scrim"></div>
+      <aside class="sidebar" aria-label="Device library" id="library">
+        <div class="brand-bar">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <g transform="skewX(-14) translate(4 0)">
+              <rect
+                x="3"
+                y="6"
+                width="14"
+                height="22"
+                rx="4"
+                stroke="#8b70eb"
+              />
+              <rect x="14" y="3" width="14" height="22" rx="4" fill="#17171e" />
+              <path d="M19 21h4" />
+            </g>
+          </svg>
+          Mobile Runner
+          <button
+            id="closeLibrary"
+            class="icon-btn"
+            title="Close device library"
+          >
+            <svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></svg>
+          </button>
+        </div>
+        <div class="search-row">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="20" y1="20" x2="16.2" y2="16.2" />
+            </svg>
+            <input id="search" type="search" placeholder="Search devices…" />
+          </div>
+          <button class="icon-btn" id="scanBtn" title="Refresh devices">
+            <svg viewBox="0 0 24 24">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+        </div>
+        <div class="catalog" id="catalog"></div>
+        <div class="sidebar-foot">
+          <button class="tools-link" id="setupBtn">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 7h4m4 0h8M4 17h8m4 0h4" />
+              <circle cx="10" cy="7" r="2.5" />
+              <circle cx="14" cy="17" r="2.5" />
+            </svg>
+            Setup &amp; connections
+            <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></svg>
+          </button>
+          <button
+            class="tools-link"
+            id="copyMcp"
+            title="View agent configuration"
+          >
+            <svg viewBox="0 0 24 24"><path d="m4 7 5 5-5 5m8 0h8" /></svg>
+            Agent setup
+            <span id="mcpLabel" class="dev-sub">MCP</span>
+          </button>
+        </div>
+      </aside>
+      <main class="main">
+        <header class="topbar">
+          <div class="top-left">
+            <button class="icon-btn" id="toggleSidebar" title="Toggle sidebar">
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <line x1="9" y1="4" x2="9" y2="20" />
+              </svg>
+            </button>
+            Studio
+            <span class="count-badge" id="count">0 devices</span>
+          </div>
+          <div class="top-right">
+            <button
+              class="btn"
+              id="matrixBtn"
+              title="Run a test across devices"
+              disabled
+            >
+              <svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" /></svg>
+              <span>Run test</span>
+            </button>
+            <button class="btn primary" id="newInst">
+              <svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></svg>
+              Add device
+            </button>
+          </div>
+        </header>
+        <span class="toast" id="toast" role="status"></span>
+        <section class="stage">
+          <div class="empty" id="empty">
+            <div class="empty-box">
+              <div class="phones" aria-hidden="true"></div>
+              <h2>Start a session</h2>
+              <p>
+                Open a saved device from the library or create a phone to test
+                your app.
+              </p>
+              <div class="empty-actions">
+                <button class="btn primary" id="emptyAdd">Create phone</button>
+                <button class="btn" id="openAdd">Connect device</button>
+              </div>
+            </div>
+          </div>
+          <div class="grid" id="grid" hidden></div>
+        </section>
+        <footer class="status-bar">
+          <div class="seg" role="group" aria-label="Layout">
+            <button class="icon-btn sm on" data-layout="grid" title="Grid view">
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                <rect x="14" y="14" width="7" height="7" rx="1.5" />
+              </svg>
+            </button>
+            <button class="icon-btn sm" data-layout="dense" title="Dense grid">
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="3" width="4" height="7" rx="1" />
+                <rect x="10" y="3" width="4" height="7" rx="1" />
+                <rect x="17" y="3" width="4" height="7" rx="1" />
+                <rect x="3" y="14" width="4" height="7" rx="1" />
+                <rect x="10" y="14" width="4" height="7" rx="1" />
+                <rect x="17" y="14" width="4" height="7" rx="1" />
+              </svg>
+            </button>
+            <button
+              class="icon-btn sm"
+              data-layout="spotlight"
+              title="Spotlight view"
+            >
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="4" width="12" height="16" rx="1.5" />
+                <rect x="18" y="4" width="3" height="6" rx="1" />
+                <rect x="18" y="14" width="3" height="6" rx="1" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="top-right">
+            <label
+              ><span>Preview</span>
+              <select class="fps-select" id="fps" title="Refresh rate">
+                <option value="-1">Adaptive</option>
+                <option value="0">Manual</option>
+                <option value="1000">Live · 1 fps</option>
+                <option value="500">Live · 2 fps</option>
+                <option value="250">Live · 4 fps</option>
+              </select>
+            </label>
+            <button
+              class="icon-btn"
+              id="shotAll"
+              title="Refresh all screenshots"
+            >
+              <svg viewBox="0 0 24 24">
+                <path
+                  d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"
+                />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
+          </div>
+        </footer>
+      </main>
+    </div>
+    <dialog id="setupDialog">
+      <h2>Setup &amp; connections</h2>
+      <button class="tools-link" id="setupIphone">
+        Local iPhone setup · vphone
+      </button>
+      <button class="tools-link" id="setupRemote">
+        Remote iPhone · Appium
+      </button>
+      <button class="tools-link" id="setupAdb">Connect Android · ADB</button>
+      <div class="modal-foot">
+        <button class="btn" id="closeSetup">Close</button>
+      </div>
+    </dialog>
+    <dialog id="addDialog">
+      <h2>Add device</h2>
+      <form id="addForm">
+        <label class="field"
+          >Target name<input id="fTarget" value="pixel-1" required
+        /></label>
+        <label class="field"
+          >Engine<select id="fBackend">
+            <option value="start_android">Android · Boot an AVD</option>
+            <option value="attach_android">Android · Attach via ADB</option>
+            <option value="boot_vphone">iPhone · Boot vphone VM</option>
+            <option value="attach_vphone">
+              iPhone · Attach to vphone (QMP)
+            </option>
+
+            <option value="connect_ios">iPhone · Appium XCUITest</option>
+          </select></label
+        >
+        <div id="fFields"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="createPhoneBtn">
+            Create phone
+          </button>
+          <button type="button" class="btn" id="cancelAdd">Cancel</button
+          ><button type="submit" class="btn primary" id="submitAdd">
+            Start
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="createDialog">
+      <h2>Create Phone</h2>
+      <div class="tabs">
+        <button type="button" class="tab-btn on" id="tabAndroid">
+          Android (AVD)
+        </button>
+        <button type="button" class="tab-btn" id="tabIphone">
+          iPhone (vphone)
+        </button>
+      </div>
+      <form id="createAndroidForm">
+        <label class="field">Phone model<select id="cDevice"></select></label>
+        <label class="field">Android version<select id="cApi"></select></label>
+        <label class="field"
+          >System image<select id="cVariant">
+            <option value="default">AOSP (lightweight, default)</option>
+            <option value="google_apis">Google APIs</option>
+            <option value="google_apis_playstore">Google Play Store</option>
+          </select></label
+        >
+        <label class="field"
+          >Device name<input id="cName" value="Pixel_7_Pro" required
+        /></label>
+        <label
+          class="field"
+          style="flex-direction: row; align-items: center; gap: 8px"
+          ><input
+            type="checkbox"
+            id="cDownload"
+            checked
+            style="width: auto"
+          />Auto-download system image if missing</label
+        >
+        <label
+          class="field"
+          style="flex-direction: row; align-items: center; gap: 8px"
+          ><input
+            type="checkbox"
+            id="cAutoStart"
+            checked
+            style="width: auto"
+          />Boot phone immediately after creation</label
+        >
+        <div class="hint-box" id="cAndroidHint">
+          Loading Android device catalog…
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="cancelCreateA">Cancel</button
+          ><button type="submit" class="btn primary" id="submitCreateA">
+            Create Phone
+          </button>
+        </div>
+      </form>
+      <form id="createIphoneForm" hidden>
+        <label class="field"
+          >Base iPhone VM<select id="cVmSource"></select
+        ></label>
+        <label class="field"
+          >iPhone screen profile<select id="cIphonePreset"></select
+        ></label>
+        <label class="field"
+          >New VM name<input id="cVmName" value="iPhone-16-Pro" required
+        /></label>
+        <div class="hint-box">
+          Instant CoW clone on Btrfs (0 extra disk bytes) with an auto-assigned
+          vsock CID and custom screen resolution.
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="cancelCreateI">Cancel</button
+          ><button type="submit" class="btn primary" id="submitCreateI">
+            Clone iPhone
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="promptDialog">
+      <h2 id="promptTitle">Action</h2>
+      <form id="promptForm">
+        <label class="field"
+          ><span id="promptLabel">Value</span><input id="promptInput" required
+        /></label>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="cancelPrompt">Cancel</button
+          ><button type="submit" class="btn primary">Run</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="matrixDialog">
+      <h2>Run test</h2>
+      <form id="matrixForm">
+        <div class="checks" id="matrixTargets"></div>
+        <label class="field"
+          >Steps JSON<textarea id="matrixSteps">
+[
+  {"name": "press_key", "arguments": {"key": "home"}}
+]</textarea
+          >
+        </label>
+        <pre class="code-box" id="matrixReport" hidden></pre>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="cancelMatrix">Close</button
+          ><button type="submit" class="btn primary">Run in Parallel</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="vphoneDialog">
+      <h2>Local iPhone Assistant (vphone)</h2>
+      <p style="margin: 0 0 10px; font-size: 12px; color: var(--muted)">
+        Mobile Runner drives vphone natively in Rust (QMP for display/touch +
+        built-in <code>vphoned</code> protocol to install and launch
+        <code>.ipa</code> apps, with no Python or Mac).
+      </p>
+      <pre class="code-box" id="vphoneStatus"></pre>
+      <div style="margin: 12px 0 4px; font-size: 12px; color: var(--muted)">
+        1. Install the engine: <code>mobile-runner setup ios</code><br />
+        2. Prepare an iOS VM (<code>Disk.img</code>) with
+        <code>vphone-linux</code> or <code>vphone-windows</code> (Vulkan GPU
+        required).<br />
+        3. Place the VM folder in <code>vphone/vms/&lt;name&gt;/</code> or set
+        <code>MOBILE_VPHONE_VMS</code> — it will appear in the sidebar with a ▶
+        button.
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="closeVphone">Close</button
+        ><button type="button" class="btn" id="vphoneAttachBtn">
+          Attach (QMP)</button
+        ><button type="button" class="btn primary" id="vphoneBootBtn">
+          Boot VM
+        </button>
+      </div>
+    </dialog>
+    <dialog id="mcpDialog">
+      <h2>Agent setup · MCP</h2>
+      <p style="margin: 0 0 10px; font-size: 12px; color: var(--muted)">
+        Paste this block into Claude Code, Cursor, Codex, or your MCP client to
+        control the same live instances open in Studio.
+      </p>
+      <pre class="code-box" id="mcpCode"></pre>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="closeMcp">Close</button
+        ><button type="button" class="btn primary" id="copyMcpBtn">Copy</button>
+      </div>
+    </dialog>
+    <script>
+      const token = location.hash.slice(1);
+      const $ = (id) => document.getElementById(id);
+      const cards = new Map();
+      let discovered = {
+        avds: [],
+        adb: [],
+        vphone: false,
+        vphonePath: null,
+        vms: [],
+        appium: false,
+      };
+      let layout = "grid";
+      let heroTarget = null;
+      let syncing = false;
+      let toastTimer = null;
+      const ICONS = {
+        android:
+          '<svg viewBox="0 0 24 24"><path d="M3 17a9 9 0 0 1 18 0H3Zm2-12 3 4m11-4-3 4"/><path d="M8.5 13h.1m6.8 0h.1" stroke-width="2.5"/></svg>',
+        pause:
+          '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></svg>',
+        more: '<svg viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3"/></svg>',
+        phone:
+          '<svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/></svg>',
+        play: '<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+        plus: '<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+        stop: '<svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
+        back: '<svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>',
+        home: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>',
+        recents:
+          '<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>',
+        bezel:
+          '<svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10" y1="5.5" x2="14" y2="5.5"/></svg>',
+        install:
+          '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        launch:
+          '<svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
+        tree: '<svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+        camera:
+          '<svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+        expand:
+          '<svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>',
+        unlock:
+          '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>',
+        apps: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+        wrench:
+          '<svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+        close:
+          '<svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+      };
+      const BACKEND_FIELDS = {
+        start_android: [
+          ["avd", "AVD name", "MobileRunner"],
+          ["read_only", "Multi-instance mode (-read-only)", false],
+        ],
+        attach_android: [["serial", "ADB serial", "emulator-5554"]],
+        boot_vphone: [
+          ["path", "VM folder (containing Disk.img)", ""],
+          ["port", "Local QMP port", "4455"],
+        ],
+        attach_vphone: [
+          ["endpoint", "Local QMP endpoint", "tcp:127.0.0.1:4455"],
+          [
+            "control",
+            "vphoned control: CID, vsock port, or tcp:/unix: (optional)",
+            "",
+          ],
+        ],
+        connect_ios: [
+          ["device", "iPhone / Simulator model", "iPhone 16"],
+          ["bundle_id", "Bundle ID (optional)", ""],
+          ["udid", "UDID (optional)", ""],
+        ],
+      };
+      function notify(msg, isErr) {
+        const dialog = document.querySelector("dialog[open]");
+        if (dialog && msg) {
+          let status = dialog.querySelector(".dialog-status");
+          if (!status) {
+            status = document.createElement("div");
+            status.className = "dialog-status";
+            status.setAttribute("role", "status");
+            dialog.append(status);
+            dialog.addEventListener("close", () => status.remove(), {
+              once: true,
+            });
+          }
+          status.style.color = isErr ? "var(--danger)" : "var(--muted)";
+          status.textContent = String(msg.message || msg);
+          return;
+        }
+        const t = $("toast");
+        t.textContent = msg ? String(msg.message || msg) : "";
+        t.className = isErr ? "toast err" : "toast";
+        clearTimeout(toastTimer);
+        if (msg)
+          toastTimer = setTimeout(() => {
+            t.textContent = "";
+          }, 6000);
+      }
+      async function call(name, args) {
+        const res = await fetch("/call", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Mobile-Token": token,
+          },
+          body: JSON.stringify({ name, arguments: args || {} }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        return res.headers.get("Content-Type") === "image/png"
+          ? await res.blob()
+          : await res.text();
+      }
+      function iconBtn(icon, title, onClick, extraClass) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = ("icon-btn sm " + (extraClass || "")).trim();
+        b.title = title;
+        b.setAttribute("aria-label", title);
+        b.innerHTML = ICONS[icon];
+        b.onclick = onClick;
+        return b;
+      }
+      function renderBackendFields() {
+        const wrap = $("fFields");
+        wrap.replaceChildren();
+        for (const [k, label, def] of BACKEND_FIELDS[$("fBackend").value]) {
+          if (typeof def === "boolean") {
+            const l = document.createElement("label");
+            l.className = "check-inline";
+            const i = document.createElement("input");
+            i.type = "checkbox";
+            i.name = k;
+            i.checked = def;
+            l.append(i, document.createTextNode(label));
+            wrap.append(l);
+          } else {
+            const l = document.createElement("label");
+            l.className = "field";
+            l.textContent = label;
+            const i = document.createElement("input");
+            i.name = k;
+            i.value =
+              k === "avd" && discovered.avds.length ? discovered.avds[0] : def;
+            i.required = !["bundle_id", "udid", "control"].includes(k);
+            l.append(i);
+            wrap.append(l);
+          }
+        }
+      }
+      $("fBackend").onchange = () => {
+        renderBackendFields();
+        if (/^(pixel|iphone)-\d+$/.test($("fTarget").value)) {
+          $("fTarget").value = nextName($("fBackend").value);
+        }
+      };
+      function nextName(base) {
+        const prefix = base.includes("android")
+          ? "pixel"
+          : base.includes("vphone") || base === "connect_ios"
+            ? "iphone"
+            : "device";
+        for (let i = 1; i < 64; i++) {
+          const cand = prefix + "-" + i;
+          if (!cards.has(cand) && !pendingTargets.has(cand)) return cand;
+        }
+        return prefix + "-" + (Date.now() % 1000);
+      }
+      function openAddModal(presetBackend, presetTarget) {
+        $("setupDialog").close();
+        if (presetBackend) $("fBackend").value = presetBackend;
+        renderBackendFields();
+        $("fTarget").value = presetTarget || nextName($("fBackend").value);
+        $("addDialog").showModal();
+      }
+
+      let deviceCatalog = null;
+      async function openCreateDialog(tab = "android") {
+        $("addDialog").close();
+        $("createDialog").showModal();
+        const setTab = (t) => {
+          $("tabAndroid").classList.toggle("on", t === "android");
+          $("tabIphone").classList.toggle("on", t === "iphone");
+          $("createAndroidForm").hidden = t !== "android";
+          $("createIphoneForm").hidden = t !== "iphone";
+        };
+        setTab(tab);
+        $("tabAndroid").onclick = () => setTab("android");
+        $("tabIphone").onclick = () => setTab("iphone");
+        try {
+          deviceCatalog = JSON.parse(await call("device_catalog"));
+          const profiles =
+            (deviceCatalog.android && deviceCatalog.android.profiles) || [];
+          const devSel = $("cDevice");
+          devSel.replaceChildren();
+          for (const p of profiles) {
+            const o = document.createElement("option");
+            o.value = p.id;
+            o.textContent = p.oem
+              ? p.oem + " " + p.name + " (" + p.id + ")"
+              : p.name;
+            if (p.id === "pixel_7_pro") o.selected = true;
+            devSel.append(o);
+          }
+          const apis =
+            (deviceCatalog.android && deviceCatalog.android.available_apis) ||
+            [];
+          const apiSel = $("cApi");
+          apiSel.replaceChildren();
+          for (const a of apis) {
+            const o = document.createElement("option");
+            o.value = String(a.api);
+            const inst = a.installed_variants && a.installed_variants.length;
+            o.textContent =
+              a.label +
+              (inst
+                ? " · Installed (" + a.installed_variants.join(", ") + ")"
+                : " · Auto-download");
+            if (inst) o.selected = true;
+            apiSel.append(o);
+          }
+          const syncName = () => {
+            const id = devSel.value || "pixel";
+            const api = apiSel.value || "34";
+            $("cName").value =
+              id.replace(/[^a-zA-Z0-9._-]+/g, "_") + "_API" + api;
+            const curApi = apis.find((x) => String(x.api) === api);
+            const v = $("cVariant").value;
+            const ready =
+              curApi &&
+              curApi.installed_variants &&
+              curApi.installed_variants.includes(v);
+            $("cAndroidHint").textContent = ready
+              ? "System image already installed locally: instant creation (< 2s)."
+              : "System image not installed: sdkmanager will download it (~1 GB) and create the AVD.";
+          };
+          devSel.onchange = syncName;
+          apiSel.onchange = syncName;
+          $("cVariant").onchange = syncName;
+          syncName();
+
+          const vmSel = $("cVmSource");
+          vmSel.replaceChildren();
+          const vms = deviceCatalog.vphone_vms || [];
+          for (const vm of vms) {
+            const o = document.createElement("option");
+            o.value = vm.path;
+            o.textContent = vm.name + (vm.summary ? " · " + vm.summary : "");
+            vmSel.append(o);
+          }
+          const preSel = $("cIphonePreset");
+          preSel.replaceChildren();
+          for (const p of deviceCatalog.iphone_presets || []) {
+            const o = document.createElement("option");
+            o.value = p.width + "x" + p.height;
+            o.textContent = p.label;
+            preSel.append(o);
+          }
+        } catch (err) {
+          notify(err, true);
+        }
+      }
+      $("createPhoneBtn").onclick = () =>
+        openCreateDialog(
+          $("fBackend").value.includes("android") ? "android" : "iphone",
+        );
+      $("cancelCreateA").onclick = () => $("createDialog").close();
+      $("cancelCreateI").onclick = () => $("createDialog").close();
+      $("createAndroidForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $("submitCreateA");
+        btn.disabled = true;
+        const name = $("cName").value.trim();
+        const device = $("cDevice").value;
+        const api = Number($("cApi").value);
+        const variant = $("cVariant").value;
+        const download = $("cDownload").checked;
+        const autoStart = $("cAutoStart").checked;
+        notify("Creating " + name + " (" + device + ", API " + api + ")…");
+        try {
+          await call("create_android_avd", {
+            name,
+            device,
+            api,
+            variant,
+            download,
+          });
+          $("createDialog").close();
+          await scanDevices();
+          if (autoStart) {
+            notify("Booting " + name + "…");
+            await call("start_android", {
+              avd: name,
+              target: name,
+              read_only: false,
+            });
+            await refresh(true);
+            await scanDevices();
+          }
+          notify(name + " ready!");
+        } catch (err) {
+          notify(err, true);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      $("createIphoneForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $("submitCreateI");
+        btn.disabled = true;
+        const source = $("cVmSource").value;
+        const name = $("cVmName").value.trim();
+        const [w, h] = $("cIphonePreset").value.split("x").map(Number);
+        notify("Cloning iPhone VM " + name + "…");
+        try {
+          await call("clone_vphone", { source, name, width: w, height: h });
+          $("createDialog").close();
+          await scanDevices();
+          notify("iPhone VM " + name + " cloned and ready!");
+        } catch (err) {
+          notify(err, true);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+
+      $("setupBtn").onclick = () => $("setupDialog").showModal();
+      $("closeSetup").onclick = () => $("setupDialog").close();
+      $("setupIphone").onclick = () => {
+        $("setupDialog").close();
+        showVphoneAssistant();
+      };
+      $("setupRemote").onclick = () => openAddModal("connect_ios");
+      $("setupAdb").onclick = () => openAddModal("attach_android");
+      $("openAdd").onclick = () => openAddModal("attach_android");
+      $("newInst").onclick = () => openAddModal();
+      $("emptyAdd").onclick = () => openCreateDialog();
+      $("cancelAdd").onclick = () => $("addDialog").close();
+      $("addForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $("submitAdd");
+        btn.disabled = true;
+        btn.textContent = "Starting…";
+        try {
+          const backend = $("fBackend").value;
+          const args = { target: $("fTarget").value.trim() };
+          for (const i of $("fFields").querySelectorAll("input")) {
+            if (i.type === "checkbox") {
+              if (i.checked) args[i.name] = true;
+            } else if (i.value.trim()) {
+              args[i.name] =
+                i.name === "port" ? Number(i.value) : i.value.trim();
+            }
+          }
+          $("addDialog").close();
+          notify("Starting " + args.target + "…");
+          await call(backend, args);
+          notify(args.target + " ready.");
+          await refresh(true);
+        } catch (err) {
+          notify(err, true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Start";
+        }
+      };
+      let promptCb = null;
+      function ask(title, label, cb) {
+        $("promptTitle").textContent = title;
+        $("promptLabel").textContent = label;
+        $("promptInput").value = "";
+        promptCb = cb;
+        $("promptDialog").showModal();
+        $("promptInput").focus();
+      }
+      $("cancelPrompt").onclick = () => $("promptDialog").close();
+      $("promptForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const val = $("promptInput").value.trim();
+        $("promptDialog").close();
+        if (val && promptCb) await promptCb(val);
+      };
+      async function showMcpModal() {
+        try {
+          const res = await fetch("/mcp-config", {
+            headers: { "X-Mobile-Token": token },
+          });
+          if (!res.ok) throw new Error(await res.text());
+          $("mcpCode").textContent = await res.text();
+          $("mcpDialog").showModal();
+        } catch (err) {
+          notify(err, true);
+        }
+      }
+      $("copyMcp").onclick = showMcpModal;
+
+      $("closeMcp").onclick = () => $("mcpDialog").close();
+      function showVphoneAssistant() {
+        const lines = [
+          "vphone launcher: " +
+            (discovered.vphone
+              ? "detected (" + discovered.vphonePath + ")"
+              : "not installed — run mobile-runner setup ios"),
+          "iOS VMs found: " +
+            (discovered.vms.length
+              ? discovered.vms
+                  .map((v) => v.name + " (" + v.path + ")")
+                  .join(", ")
+              : "none (folder containing Disk.img)"),
+          "vphoned protocol: native Rust (AF_VSOCK / Unix / TCP)",
+        ];
+        $("vphoneStatus").textContent = lines.join("\n");
+        $("vphoneDialog").showModal();
+      }
+      $("closeVphone").onclick = () => $("vphoneDialog").close();
+      $("vphoneAttachBtn").onclick = () => {
+        $("vphoneDialog").close();
+        openAddModal("attach_vphone");
+      };
+      $("vphoneBootBtn").onclick = () => {
+        $("vphoneDialog").close();
+        openAddModal("boot_vphone");
+      };
+      $("copyMcpBtn").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText($("mcpCode").textContent);
+          notify("MCP config copied.");
+          $("mcpDialog").close();
+        } catch {
+          notify("Copy manually from the dialog.", true);
+        }
+      };
+      $("matrixBtn").onclick = () => {
+        const box = $("matrixTargets");
+        box.replaceChildren();
+        for (const key of cards.keys()) {
+          const l = document.createElement("label");
+          const i = document.createElement("input");
+          i.type = "checkbox";
+          i.value = key;
+          i.checked = true;
+          l.append(i, document.createTextNode(key));
+          box.append(l);
+        }
+        $("matrixReport").hidden = true;
+        $("matrixDialog").showModal();
+      };
+      $("cancelMatrix").onclick = () => $("matrixDialog").close();
+      $("matrixForm").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const targets = [
+            ...$("matrixTargets").querySelectorAll("input:checked"),
+          ].map((i) => i.value);
+          const steps = JSON.parse($("matrixSteps").value);
+          const res = JSON.parse(await call("run_matrix", { targets, steps }));
+          const rep = $("matrixReport");
+          rep.textContent = JSON.stringify(res, null, 2);
+          rep.hidden = false;
+          await refresh(true);
+        } catch (err) {
+          notify(err, true);
+        }
+      };
+      async function scanDevices() {
+        try {
+          const d = JSON.parse(await call("devices"));
+          const avds =
+            d.avds && d.avds.ok
+              ? d.avds.output
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [];
+          const adb =
+            d.adb && d.adb.ok
+              ? d.adb.output
+                  .split(/\r?\n/)
+                  .slice(1)
+                  .map((l) => l.trim())
+                  .filter(Boolean)
+                  .map((line) => {
+                    const parts = line.split(/\s+/);
+                    const m = parts.find((p) => p.startsWith("model:"));
+                    return {
+                      serial: parts[0],
+                      avd: d.running_avds?.[parts[0]],
+                      state: parts[1] || "",
+                      model: m ? m.slice(6) : parts[0],
+                    };
+                  })
+              : [];
+          const avdDetails = Object.create(null);
+          if (Array.isArray(d.avd_details)) {
+            for (const info of d.avd_details) {
+              if (info && info.name) avdDetails[info.name] = info;
+            }
+          }
+          discovered = {
+            avds,
+            avdDetails,
+            adb,
+            vphone: !!d.vphone_launcher,
+            vphonePath: d.vphone_launcher_path || null,
+            vms: Array.isArray(d.vphone_vms) ? d.vphone_vms : [],
+            appium: !!d.appium_configured,
+          };
+          renderCatalog();
+        } catch (err) {
+          notify(err, true);
+        }
+      }
+      const narrow = matchMedia("(max-width: 970px)");
+      function setLibrary(open) {
+        $("app").classList.toggle("collapsed", !open);
+        $("toggleSidebar").setAttribute("aria-expanded", String(open));
+        document.querySelector(".main").inert = narrow.matches && open;
+      }
+      function closeDrawer() {
+        if (narrow.matches) setLibrary(false);
+      }
+      narrow.addEventListener("change", () => setLibrary(!narrow.matches));
+      setLibrary(!narrow.matches);
+      $("scrim").onclick = $("closeLibrary").onclick = closeDrawer;
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !document.querySelector("dialog[open]"))
+          closeDrawer();
+      });
+      const starting = new Set();
+      const pendingTargets = new Set();
+      async function startDevice(action, args, name) {
+        if (pendingTargets.has(args.target)) return;
+        pendingTargets.add(args.target);
+        starting.add(name);
+        renderCatalog();
+        closeDrawer();
+        notify("Starting " + name + "…");
+        try {
+          await call(action, args);
+          await refresh(false);
+          await scanDevices();
+          notify(name + " connected.");
+        } catch (err) {
+          notify(err, true);
+        } finally {
+          pendingTargets.delete(args.target);
+          starting.delete(name);
+          renderCatalog();
+        }
+      }
+      function renderCatalog() {
+        const query = $("search").value.trim().toLowerCase();
+        const catalog = $("catalog");
+        catalog.replaceChildren();
+        function addGroup(title, items) {
+          const matches = items.filter((item) =>
+            [item.name, item.sub, item.hint]
+              .join(" ")
+              .toLowerCase()
+              .includes(query),
+          );
+          if (!matches.length) return;
+          const group = document.createElement("section");
+          group.innerHTML =
+            '<div class="group-head"><span></span><span></span></div>';
+          const labels = group.querySelectorAll("span");
+          labels[0].textContent = title;
+          labels[1].textContent = matches.length;
+          for (const item of matches) {
+            const row = document.createElement("div");
+            row.className = "dev-row";
+            row.classList.toggle("active", !!item.active);
+            row.classList.toggle("paused", !!item.paused);
+            row.classList.toggle(
+              "focused",
+              !!item.active &&
+                layout === "spotlight" &&
+                heroTarget === item.name,
+            );
+            row.innerHTML =
+              '<span class="dev-ico"></span><div class="dev-meta"><span class="dev-name"></span><span class="dev-sub"></span></div><div class="row-actions"></div>';
+            const icon = row.querySelector(".dev-ico");
+            icon.classList.toggle("ios", !!item.ios);
+            icon.innerHTML = item.ios ? ICONS.bezel : ICONS.android;
+            row.querySelector(".dev-name").textContent = item.name;
+            const pending = starting.has(item.key || item.name);
+            row.querySelector(".dev-sub").textContent = pending
+              ? "Starting…"
+              : item.sub;
+            row.title = item.hint || item.sub;
+            const go = iconBtn(
+              item.active ? "expand" : "play",
+              item.action + " · " + item.name,
+              item.run,
+            );
+            go.disabled = pending;
+            row.querySelector(".row-actions").append(go);
+            row.onclick = (event) => {
+              if (!go.contains(event.target)) go.click();
+            };
+            group.append(row);
+          }
+          catalog.append(group);
+        }
+        const sessions = Array.from(cards.values());
+        addGroup(
+          "In session",
+          sessions.map((c) => ({
+            name: c.target,
+            sub: c.paused ? "Paused · " + c.label : c.label,
+            hint: [c.detail, c.serial, c.engine].filter(Boolean).join(" · "),
+            active: true,
+            paused: c.paused,
+            ios: c.engine !== "Android",
+            action: "Focus",
+            run() {
+              closeDrawer();
+              setSpotlight(c.target);
+            },
+          })),
+        );
+        const used = new Set(sessions.map((c) => c.serial));
+        const available = discovered.adb.filter((dev) => !used.has(dev.serial));
+        addGroup(
+          "Available via ADB",
+          available.map((dev) => ({
+            key: dev.serial,
+            name:
+              discovered.avdDetails?.[dev.avd]?.model || dev.avd || dev.model,
+            sub: dev.avd || dev.serial + " · " + dev.state,
+            hint: [dev.serial, discovered.avdDetails?.[dev.avd]?.summary]
+              .filter(Boolean)
+              .join(" · "),
+            action: "Attach via ADB",
+            run: () =>
+              startDevice(
+                "attach_android",
+                { serial: dev.serial, target: nextName("android") },
+                dev.serial,
+              ),
+          })),
+        );
+        const saved = [];
+        for (const avd of discovered.avds) {
+          const meta = discovered.avdDetails?.[avd];
+          if (
+            available.some((dev) => dev.avd === avd) ||
+            sessions.some((c) => c.engine === "Android" && c.profile === avd)
+          )
+            continue;
+          saved.push({
+            name: avd,
+            sub:
+              [
+                meta?.model,
+                meta?.android_version && "Android " + meta.android_version,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "Android",
+            hint: meta?.summary,
+            action: "Start device",
+            run: () =>
+              startDevice(
+                "start_android",
+                {
+                  avd,
+                  target: nextName("android"),
+                },
+                avd,
+              ),
+          });
+        }
+        for (const vm of discovered.vms) {
+          if (
+            sessions.some((c) => c.engine === "vphone" && c.profile === vm.path)
+          )
+            continue;
+          saved.push({
+            name: vm.name,
+            ios: true,
+            sub: vm.ios_version ? "iOS " + vm.ios_version : "iPhone · vphone",
+            hint: vm.summary,
+            action: "Start iPhone",
+            run: () =>
+              startDevice(
+                "boot_vphone",
+                { path: vm.path, target: nextName("vphone") },
+                vm.name,
+              ),
+          });
+        }
+        addGroup("Saved devices", saved);
+        if (!catalog.children.length) {
+          const note = document.createElement("p");
+          note.className = "catalog-note";
+          note.textContent = query ? "No matching devices" : "No devices found";
+          catalog.append(note);
+        }
+      }
+      function applyLayout() {
+        closeActions();
+        const grid = $("grid");
+        grid.className =
+          "grid" +
+          (layout === "dense"
+            ? " dense"
+            : layout === "spotlight"
+              ? " spotlight"
+              : "");
+        for (const b of document.querySelectorAll("[data-layout]"))
+          b.classList.toggle("on", b.dataset.layout === layout);
+        const all = [...cards.values()];
+        grid.replaceChildren();
+        if (layout === "spotlight" && all.length > 0) {
+          if (!heroTarget || !cards.has(heroTarget)) heroTarget = all[0].target;
+          const hero = cards.get(heroTarget);
+          hero.el.classList.add("hero");
+          grid.append(hero.el);
+          const rail = document.createElement("div");
+          rail.className = "spotlight-rail";
+          for (const c of all) {
+            if (c.target === heroTarget) continue;
+            c.el.classList.remove("hero");
+            rail.append(c.el);
+          }
+          if (rail.children.length) grid.append(rail);
+        } else {
+          for (const c of all) {
+            c.el.classList.remove("hero");
+            grid.append(c.el);
+          }
+        }
+        renderCatalog();
+      }
+      function setSpotlight(target) {
+        heroTarget = target;
+        layout = "spotlight";
+        applyLayout();
+      }
+      for (const b of document.querySelectorAll("[data-layout]"))
+        b.onclick = () => {
+          layout = b.dataset.layout;
+          applyLayout();
+        };
+      $("toggleSidebar").onclick = () =>
+        setLibrary($("app").classList.contains("collapsed"));
+      $("scanBtn").onclick = () => scanDevices();
+      $("search").oninput = () => renderCatalog();
+      function closeActions() {
+        const menu = document.querySelector(".action-list:not([hidden])");
+        if (menu) {
+          menu.hidden = true;
+          menu.parentNode
+            .querySelector(".more")
+            .setAttribute("aria-expanded", "false");
+        }
+      }
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".more")) closeActions();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeActions();
+      });
+      function createCard({ target, engine, detail, serial, profile, paused }) {
+        const el = document.createElement("article");
+        el.className = "card";
+        el.tabIndex = 0;
+        const isAndroid = engine === "Android";
+        const isModernIos = engine === "vphone" || engine === "Appium";
+        el.innerHTML = `
+          <div class="drop-veil">Drop an .apk or .ipa to install</div>
+          <div class="card-head">
+            <div class="card-meta">
+              <h3 class="card-title"><span class="dot"></span><span class="model"></span></h3>
+              <span class="spec-tag"></span>
+            </div>
+          </div>
+          <div class="viewport">
+            <div class="bezel">
+              <div class="screen-wrap">
+                <img alt="Device screen" draggable="false" hidden/>
+              </div>
+            </div>
+          </div>
+          <div class="card-tools"><div class="action-list" hidden></div></div>
+          <div class="card-note" role="status"></div>
+          <pre class="card-drawer" hidden></pre>`;
+        const img = el.querySelector("img"),
+          bezel = el.querySelector(".bezel"),
+          screenWrap = el.querySelector(".screen-wrap");
+        bezel.classList.add("framed");
+        bezel.classList.toggle("android", isAndroid);
+        img.alt = target + " screen";
+        img.onload = () =>
+          bezel.style.setProperty(
+            "--ratio",
+            img.naturalWidth / img.naturalHeight,
+          );
+        const menu = el.querySelector(".action-list");
+        function addAction(icon, label, handler, extraClass) {
+          const button = iconBtn(icon, label, handler, extraClass);
+          button.append(document.createTextNode(label));
+          menu.append(button);
+          return button;
+        }
+        const tools = el.querySelector(".card-tools"),
+          note = el.querySelector(".card-note"),
+          drawer = el.querySelector(".card-drawer");
+        const c = {
+          target,
+          engine,
+          detail: detail || "",
+          profile,
+          paused: !!paused,
+          serial: serial || null,
+          el,
+          url: null,
+          drag: null,
+          busy: false,
+          framed: true,
+        };
+        const specs = c.detail.split(" · ");
+        const model = isAndroid
+          ? specs.shift() || target
+          : /^iphone-\d+$/.test(target)
+            ? "iPhone"
+            : target;
+        const os = (
+          specs.find((s) => /^(Android|iOS)/.test(s)) ||
+          (isAndroid ? "Android" : "iOS")
+        ).split(" (")[0];
+        c.label = [model, os].join(" · ");
+        function updateHeading() {
+          el.classList.toggle("paused", c.paused);
+          el.querySelector(".model").textContent = c.label;
+          const resolution = img.naturalWidth
+            ? img.naturalWidth + "×" + img.naturalHeight
+            : specs.find((s) => /^\d+×\d+$/.test(s));
+          const tag = el.querySelector(".spec-tag");
+          tag.textContent = [
+            c.paused ? "Paused" : "",
+            model !== target ? target : engine,
+            resolution,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          el.querySelector(".card-head").title = [target, c.detail, serial]
+            .filter(Boolean)
+            .join(" · ");
+        }
+        updateHeading();
+        img.addEventListener("load", updateHeading);
+        const setNote = (msg, isErr) => {
+          clearTimeout(c.noteTimer);
+          delete note.dataset.failedShot;
+          if (msg && (!isErr || c.url))
+            c.noteTimer = setTimeout(() => setNote(""), 6000);
+          note.textContent = msg || "";
+          note.className =
+            "card-note" + (msg ? " show" : "") + (isErr ? " err" : "");
+        };
+        const cmd = async (name, args) => {
+          try {
+            return await call(name, { ...(args || {}), target });
+          } catch (err) {
+            setNote(err.message, true);
+            return null;
+          }
+        };
+        let previous = null;
+        let pending = false;
+        let delay = 150;
+        let lastRequest = 0;
+        let timer;
+        let visible = false;
+        const observer = new IntersectionObserver(([entry]) => {
+          visible = entry.isIntersecting;
+          c.schedule();
+        });
+        observer.observe(el);
+        c.schedule = () => {
+          clearTimeout(timer);
+          const ms = Number($("fps").value);
+          if (!visible || document.hidden || c.paused || !ms || c.busy) return;
+          // Count capture time toward the selected rate. Only one request per card.
+          const interval = ms < 0 ? delay : ms;
+          const remaining = interval - (performance.now() - lastRequest);
+          timer = setTimeout(() => c.shot(true), Math.max(32, remaining));
+        };
+        c.dispose = () => {
+          observer.disconnect();
+          clearTimeout(timer);
+          clearTimeout(c.noteTimer);
+          if (c.url) URL.revokeObjectURL(c.url);
+          c.el.remove();
+        };
+        c.shot = async (passive = false) => {
+          if (c.busy) {
+            if (!passive) pending = true;
+            return;
+          }
+          clearTimeout(timer);
+          c.busy = true;
+          lastRequest = performance.now();
+          try {
+            let blob;
+            if (passive) {
+              const res = await fetch("/preview", {
+                method: "POST",
+                headers: { "X-Mobile-Token": token, "Content-Type": "application/json" },
+                body: JSON.stringify({ target, previous, live: Number($("fps").value) > 0 }),
+              });
+              if (!res.ok) throw new Error(await res.text());
+              if (res.status === 204) {
+                delay = Math.min(2400, delay * 2);
+                return;
+              }
+              blob = await res.blob();
+              previous = res.headers.get("X-Mobile-Frame");
+            } else {
+              blob = await call("screenshot", { target });
+              previous = null;
+              if (c.paused && c.setPaused) {
+                c.setPaused(false);
+                renderCatalog();
+              }
+            }
+            if (cards.get(target) !== c) return;
+            delay = isAndroid ? 220 : 120;
+            if (c.url) URL.revokeObjectURL(c.url);
+            c.url = URL.createObjectURL(blob);
+            img.src = c.url;
+            img.hidden = false;
+            if (note.dataset.failedShot) setNote("");
+          } catch (err) {
+            delay = 2400;
+            setNote(err.message, true);
+            note.dataset.failedShot = "true";
+          } finally {
+            c.busy = false;
+            if (cards.get(target) === c) {
+              if (pending) {
+                pending = false;
+                await c.shot();
+              } else c.schedule();
+            }
+          }
+        };
+        const ripple = (e) => {
+          const r = screenWrap.getBoundingClientRect();
+          const dot = document.createElement("span");
+          dot.className = "ripple";
+          dot.style.left = e.clientX - r.left + "px";
+          dot.style.top = e.clientY - r.top + "px";
+          screenWrap.append(dot);
+          setTimeout(() => dot.remove(), 440);
+        };
+        const point = (e) => {
+          const r = img.getBoundingClientRect();
+          return [
+            Math.min(
+              img.naturalWidth - 1,
+              Math.max(
+                0,
+                Math.floor(((e.clientX - r.left) * img.naturalWidth) / r.width),
+              ),
+            ),
+            Math.min(
+              img.naturalHeight - 1,
+              Math.max(
+                0,
+                Math.floor(
+                  ((e.clientY - r.top) * img.naturalHeight) / r.height,
+                ),
+              ),
+            ),
+          ];
+        };
+        img.onpointerdown = (e) => {
+          el.focus();
+          img.setPointerCapture(e.pointerId);
+          c.drag = [...point(e), Date.now()];
+          ripple(e);
+        };
+        img.onpointercancel = () => {
+          c.drag = null;
+        };
+        img.onpointerup = async (e) => {
+          if (!c.drag) return;
+          const [x, y, t] = c.drag;
+          const [to_x, to_y] = point(e);
+          c.drag = null;
+          if (Math.hypot(x - to_x, y - to_y) < 6) await cmd("tap", { x, y });
+          else
+            await cmd("swipe", {
+              x,
+              y,
+              to_x,
+              to_y,
+              duration_ms: Math.min(3000, Math.max(50, Date.now() - t)),
+            });
+          await c.shot();
+        };
+        el.onkeydown = async (e) => {
+          if (
+            e.target !== el ||
+            !isAndroid ||
+            e.metaKey ||
+            e.ctrlKey ||
+            e.altKey
+          )
+            return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            await cmd("press_key", { key: "enter" });
+            await c.shot();
+          } else if (e.key === "Backspace") {
+            e.preventDefault();
+            await cmd("press_key", { key: "backspace" });
+            await c.shot();
+          } else if (
+            e.key.length === 1 &&
+            e.key.charCodeAt(0) >= 32 &&
+            e.key.charCodeAt(0) <= 126
+          ) {
+            e.preventDefault();
+            await cmd("type_text", { text: e.key });
+            await c.shot();
+          }
+        };
+        el.ondragover = (e) => {
+          if (!["Android", "vphone"].includes(engine)) return;
+          e.preventDefault();
+          el.classList.add("drop-hover");
+        };
+        el.ondragleave = () => el.classList.remove("drop-hover");
+        el.ondrop = async (e) => {
+          e.preventDefault();
+          el.classList.remove("drop-hover");
+          const file =
+            e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+          if (!file) return;
+          const ext = (file.name.split(".").pop() || "").toLowerCase();
+          if (!["apk", "ipa"].includes(ext)) {
+            setNote("Drop an .apk or .ipa file", true);
+            return;
+          }
+          setNote("Installing " + file.name + "…");
+          try {
+            const res = await fetch("/upload", {
+              method: "POST",
+              headers: {
+                "X-Mobile-Token": token,
+                "X-Mobile-Target": target,
+                "X-Mobile-Ext": ext,
+              },
+              body: file,
+            });
+            if (!res.ok) throw new Error(await res.text());
+            setNote(file.name + " installed.");
+            await c.shot();
+          } catch (err) {
+            setNote(err.message, true);
+          }
+        };
+        if (isAndroid) {
+          if (profile) {
+            addAction("plus", "Start read-only copy", () =>
+              startDevice(
+                "start_android",
+                { avd: profile, read_only: true, target: nextName("android") },
+                profile,
+              ),
+            );
+          }
+          tools.append(
+            iconBtn("back", "Back", async () => {
+              await cmd("press_key", { key: "back" });
+              await c.shot();
+            }),
+            iconBtn("home", "Home", async () => {
+              await cmd("press_key", { key: "home" });
+              await c.shot();
+            }),
+            iconBtn("recents", "Recents", async () => {
+              await cmd("press_key", { key: "recents" });
+              await c.shot();
+            }),
+          );
+        } else if (isModernIos) {
+          tools.append(
+            iconBtn("home", "iPhone Home", async () => {
+              await cmd("press_key", { key: "home" });
+              await c.shot();
+            }),
+          );
+          if (engine === "vphone") {
+            addAction("unlock", "Unlock screen", async () => {
+              if (await cmd("vphone_unlock")) await c.shot();
+            });
+            addAction("apps", "Installed apps", async () => {
+              if (!drawer.hidden) {
+                drawer.hidden = true;
+                return;
+              }
+              const response = await cmd("vphone_apps");
+              if (response) {
+                drawer.textContent = JSON.stringify(
+                  JSON.parse(response),
+                  null,
+                  2,
+                );
+                drawer.hidden = false;
+              }
+            });
+          }
+        }
+        if (engine === "vphone" || isAndroid) {
+          const pauseBtn = iconBtn("pause", "Pause", async () => {
+            const pause = !c.paused;
+            if (await cmd(pause ? "pause_device" : "resume_device")) {
+              c.setPaused(pause);
+              renderCatalog();
+              if (!pause) await c.shot();
+            }
+          });
+          c.setPaused = (value) => {
+            c.paused = value;
+            c.schedule();
+            pauseBtn.title = value ? "Resume" : "Pause";
+            pauseBtn.setAttribute("aria-label", pauseBtn.title);
+            pauseBtn.innerHTML = value ? ICONS.play : ICONS.pause;
+            pauseBtn.classList.toggle("on", value);
+            updateHeading();
+          };
+          c.setPaused(c.paused);
+          tools.append(pauseBtn);
+        }
+        const bezelBtn = addAction(
+          "bezel",
+          "Device frame",
+          () => {
+            c.framed = !c.framed;
+            bezel.classList.toggle("framed", c.framed);
+            bezelBtn.classList.toggle("on", c.framed);
+            bezelBtn.setAttribute("aria-pressed", c.framed);
+          },
+          c.framed ? "on" : "",
+        );
+        bezelBtn.setAttribute("aria-pressed", c.framed);
+        if (isAndroid || isModernIos) {
+          addAction("install", "Install app", () =>
+            ask(
+              "Install app",
+              isAndroid
+                ? "Local APK path"
+                : engine === "vphone"
+                  ? "Local IPA path"
+                  : "Path on Appium server",
+              async (path) => {
+                setNote("Installing…");
+                if (await cmd("install", { path })) setNote("App installed.");
+              },
+            ),
+          );
+          addAction("launch", "Launch app", () =>
+            ask(
+              "Launch app",
+              isAndroid ? "Android package" : "iOS bundle ID",
+              async (id) => {
+                if (await cmd("launch", { id })) await c.shot();
+              },
+            ),
+          );
+          if (engine !== "vphone") {
+            addAction("tree", "UI tree", async () => {
+              if (!drawer.hidden) {
+                drawer.hidden = true;
+                return;
+              }
+              const xml = await cmd("source");
+              if (xml) {
+                drawer.textContent = xml;
+                drawer.hidden = false;
+              }
+            });
+          }
+        }
+        addAction(
+          "stop",
+          engine === "vphone" ? "Disconnect" : "Stop / disconnect",
+          async () => {
+            await cmd("stop");
+            await refresh(false);
+            await scanDevices();
+          },
+          "danger",
+        );
+        const more = iconBtn(
+          "more",
+          "More actions",
+          () => {
+            const open = menu.hidden;
+            closeActions();
+            menu.hidden = !open;
+            more.setAttribute("aria-expanded", String(open));
+            if (open)
+              menu.querySelector("button").focus({ preventScroll: true });
+          },
+          "more",
+        );
+        more.setAttribute("aria-expanded", "false");
+        tools.append(
+          iconBtn("camera", "Refresh screenshot", () => c.shot()),
+          iconBtn("expand", "Toggle spotlight", () => {
+            if (layout === "spotlight" && heroTarget === target) {
+              layout = "grid";
+              applyLayout();
+            } else setSpotlight(target);
+          }),
+          more,
+        );
+        return c;
+      }
+      async function refresh(frames) {
+        if (syncing) return;
+        syncing = true;
+        try {
+          const sessions = JSON.parse(await call("sessions"));
+          const active = new Set(sessions.map((s) => s.target));
+          let changed = false;
+          for (const [key, c] of cards) {
+            if (!active.has(key)) {
+              c.dispose();
+              cards.delete(key);
+              changed = true;
+            }
+          }
+          const jobs = [];
+          for (const s of sessions) {
+            let c = cards.get(s.target);
+            if (s.engine === "Busy") continue;
+            if (
+              c &&
+              (c.engine !== s.engine ||
+                c.profile !== s.profile ||
+                c.serial !== s.serial ||
+                c.detail !== (s.detail || ""))
+            ) {
+              c.dispose();
+              cards.delete(s.target);
+              c = null;
+            }
+            if (!c) {
+              c = createCard(s);
+              cards.set(s.target, c);
+              changed = true;
+              if (!c.paused) jobs.push(c.shot(!frames));
+            } else {
+              const stateChange = c.setPaused && !!s.paused !== c.paused;
+              if (stateChange) {
+                c.setPaused(!!s.paused);
+                renderCatalog();
+              }
+              if (!c.paused && (frames || stateChange)) jobs.push(c.shot(!frames));
+            }
+          }
+          if (changed) applyLayout();
+          $("empty").hidden = cards.size > 0;
+          $("grid").hidden = cards.size === 0;
+          $("count").textContent =
+            cards.size + (cards.size === 1 ? " device" : " devices");
+          $("shotAll").disabled = $("matrixBtn").disabled = !cards.size;
+          await Promise.all(jobs);
+        } catch (err) {
+          notify(err, true);
+        } finally {
+          syncing = false;
+        }
+      }
+      function setPolling() {
+        for (const c of cards.values()) c.schedule();
+      }
+      document.addEventListener("visibilitychange", () => {
+        setPolling();
+        if (!document.hidden) refresh(false);
+      });
+      setInterval(() => {
+        if (!document.hidden) refresh(false);
+      }, 2000);
+      $("fps").onchange = setPolling;
+      $("shotAll").onclick = () => refresh(true);
+      renderBackendFields();
+      scanDevices();
+      refresh(false);
+    </script>
+  </body>
+</html>

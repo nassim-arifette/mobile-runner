@@ -1,0 +1,245 @@
+use crate::{actions::Reply, fleet::Fleet, proc::read_limited};
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{io::Read, sync::Arc, thread};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+#[derive(Deserialize)]
+struct Call {
+    name: String,
+    #[serde(default = "empty")]
+    arguments: Value,
+}
+#[derive(Deserialize)]
+struct Preview {
+    target: String,
+    previous: Option<String>,
+    #[serde(default)]
+    live: bool,
+}
+fn empty() -> Value {
+    json!({})
+}
+pub struct Client {
+    agent: ureq::Agent,
+    url: String,
+    token: String,
+}
+impl Client {
+    pub fn from_env() -> Result<Self> {
+        let link = std::env::var("MOBILE_STUDIO_URL")
+            .context("use the MCP configuration copied from Studio")?;
+        let (base, token) = link
+            .strip_prefix("http://")
+            .and_then(|s| s.split_once("/#"))
+            .context("invalid Studio URL")?;
+        let addr: std::net::SocketAddr = base.parse()?;
+        anyhow::ensure!(
+            addr.ip().is_loopback()
+                && token.len() == 48
+                && token.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid local Studio address"
+        );
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(std::time::Duration::from_secs(630))
+            .build();
+        Ok(Self {
+            agent,
+            url: format!("http://{addr}/call"),
+            token: token.to_owned(),
+        })
+    }
+    pub fn call(&self, name: &str, args: Value) -> Result<Reply> {
+        let result = self
+            .agent
+            .post(&self.url)
+            .set("X-Mobile-Token", &self.token)
+            .send_json(json!({"name":name,"arguments":args}));
+        let r = match result {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => anyhow::bail!("{}", r.into_string()?),
+            Err(e) => return Err(e.into()),
+        };
+        let image = r.header("Content-Type") == Some("image/png");
+        let bytes = read_limited(r.into_reader(), crate::proc::LIMIT)?;
+        Ok(if image {
+            Reply::Image(bytes)
+        } else {
+            Reply::Text(String::from_utf8(bytes)?)
+        })
+    }
+}
+fn send(req: Request, status: u16, mime: &str, bytes: Vec<u8>) {
+    let mut res = Response::from_data(bytes).with_status_code(StatusCode(status));
+    for (k, v) in [
+        ("Content-Type", mime),
+        ("Cache-Control", "no-store"),
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "DENY"),
+    ] {
+        res.add_header(Header::from_bytes(k, v).unwrap());
+    }
+    let _ = req.respond(res);
+}
+fn route(mut req: Request, f: &Fleet, token: &str, host: &str) {
+    let get = |k: &'static str| {
+        req.headers()
+            .iter()
+            .find(|h| h.field.equiv(k))
+            .map(|h| h.value.as_str())
+    };
+    if get("Host") != Some(host) {
+        return send(req, 403, "text/plain", b"Invalid host".to_vec());
+    }
+    if req.method() == &Method::Get && req.url() == "/" {
+        return send(
+            req,
+            200,
+            "text/html; charset=utf-8",
+            include_bytes!("../studio/index.html").to_vec(),
+        );
+    }
+    if get("X-Mobile-Token") != Some(token) {
+        return send(req, 403, "text/plain", b"Session token required".to_vec());
+    }
+    if req.method() == &Method::Post && req.url() == "/preview" {
+        let result = (|| -> Result<_> {
+            let preview: Preview = serde_json::from_slice(&read_limited(req.as_reader(), 2048)?)?;
+            let Some(frame) = f.preview(&preview.target, preview.live)? else {
+                return Ok(None);
+            };
+            let tag = frame.fingerprint();
+            if preview.previous.as_ref() == Some(&tag) {
+                return Ok(None);
+            }
+            Ok(Some((tag, frame.png()?)))
+        })();
+        return match result {
+            Ok(Some((tag, bytes))) => {
+                let res = Response::from_data(bytes)
+                    .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
+                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+                    .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
+                let _ = req.respond(res);
+            }
+            Ok(None) => send(req, 204, "text/plain", vec![]),
+            Err(e) => send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
+        };
+    }
+    if req.method() != &Method::Post || req.url() != "/call" {
+        if req.method() == &Method::Get && req.url() == "/mcp-config" {
+            let exe = std::env::current_exe().unwrap_or_else(|_| "mobile-runner".into());
+            let cfg = json!({"mcpServers":{"mobile-runner":{"command":exe,"args":["mcp","--join"],"env":{"MOBILE_STUDIO_URL":format!("http://{host}/#{token}")}}}});
+            return send(
+                req,
+                200,
+                "application/json",
+                serde_json::to_vec_pretty(&cfg).unwrap(),
+            );
+        }
+        if req.method() == &Method::Post && req.url() == "/upload" {
+            let target = get("X-Mobile-Target").unwrap_or("main").to_owned();
+            let ext = get("X-Mobile-Ext").unwrap_or("apk").to_ascii_lowercase();
+            if !matches!(ext.as_str(), "apk" | "ipa") {
+                return send(
+                    req,
+                    400,
+                    "text/plain; charset=utf-8",
+                    b"Only .apk or .ipa files are supported".to_vec(),
+                );
+            }
+            let result = (|| -> Result<Reply> {
+                const MAX: u64 = 256 * 1024 * 1024;
+                let expected = req.body_length().map(|len| len as u64);
+                anyhow::ensure!(
+                    expected.is_none_or(|len| len <= MAX),
+                    "upload exceeds 256 MiB"
+                );
+                let mut tmp = tempfile::Builder::new()
+                    .suffix(&format!(".{ext}"))
+                    .tempfile()?;
+                let bytes = std::io::copy(&mut req.as_reader().take(MAX + 1), tmp.as_file_mut())?;
+                anyhow::ensure!(bytes <= MAX, "upload exceeds 256 MiB");
+                anyhow::ensure!(expected.is_none_or(|len| len == bytes), "incomplete upload");
+                let tmp = tmp.into_temp_path();
+                let path = tmp.to_string_lossy().into_owned();
+                f.call("install", json!({"target": target, "path": path}))
+            })();
+            return match result {
+                Ok(Reply::Text(s)) => send(req, 200, "text/plain; charset=utf-8", s.into_bytes()),
+                Ok(Reply::Image(png)) => send(req, 200, "image/png", png),
+                Err(e) => send(
+                    req,
+                    400,
+                    "text/plain; charset=utf-8",
+                    format!("{e:#}").into_bytes(),
+                ),
+            };
+        }
+        return send(req, 404, "text/plain", vec![]);
+    }
+    let result = (|| -> Result<Reply> {
+        let call: Call = serde_json::from_slice(&read_limited(req.as_reader(), 64 * 1024)?)?;
+        f.call(&call.name, call.arguments)
+    })();
+    match result {
+        Ok(Reply::Image(png)) => send(req, 200, "image/png", png),
+        Ok(Reply::Text(s)) => send(req, 200, "text/plain; charset=utf-8", s.into_bytes()),
+        Err(e) => send(
+            req,
+            400,
+            "text/plain; charset=utf-8",
+            format!("{e:#}").into_bytes(),
+        ),
+    }
+}
+pub struct Studio {
+    pub url: String,
+    server: Arc<Server>,
+    token: String,
+    host: String,
+}
+impl Studio {
+    pub fn new() -> Result<Self> {
+        let server = Arc::new(Server::http(("127.0.0.1", 0)).map_err(|e| anyhow::anyhow!("{e}"))?);
+        let host = server
+            .server_addr()
+            .to_ip()
+            .context("missing loopback address")?
+            .to_string();
+        let mut bytes = [0u8; 24];
+        getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        Ok(Self {
+            url: format!("http://{host}/#{token}"),
+            server,
+            token,
+            host,
+        })
+    }
+    pub fn run(self, f: Fleet) {
+        // Independent device requests can run concurrently. No work while idle.
+        let mut workers = vec![];
+        for _ in 0..3 {
+            let (s, t, h, f) = (
+                self.server.clone(),
+                self.token.clone(),
+                self.host.clone(),
+                f.clone(),
+            );
+            workers.push(thread::spawn(move || {
+                for req in s.incoming_requests() {
+                    route(req, &f, &t, &h);
+                }
+            }));
+        }
+        for req in self.server.incoming_requests() {
+            route(req, &f, &self.token, &self.host);
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    }
+}

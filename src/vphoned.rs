@@ -1,0 +1,562 @@
+//! Native Rust client for the vphone guest daemon (vphoned, guest port 1339).
+//! Supports Windows/Linux TCP vsock bridges, Linux hybrid Unix sockets, and kernel AF_VSOCK.
+
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::Path,
+    time::Duration,
+};
+
+#[cfg(unix)]
+use std::path::PathBuf;
+
+const GUEST_PORT: u32 = 1339;
+// A cold two-vCPU TCG guest can take over a minute to unlock or launch.
+// Give the initial request time to finish without replaying it.
+const GUEST_UI_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+trait Transport: Read + Write + Send {}
+impl<T: Read + Write + Send> Transport for T {}
+
+#[derive(Clone, Debug)]
+pub enum Endpoint {
+    Tcp(SocketAddr),
+    #[cfg(unix)]
+    Unix(PathBuf),
+    #[cfg(target_os = "linux")]
+    Vsock(u32),
+}
+
+impl Endpoint {
+    pub fn from_control_id(id: u32) -> Self {
+        #[cfg(windows)]
+        {
+            Self::Tcp(SocketAddr::from(([127, 0, 0, 1], id as u16)))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let dir = std::env::var_os("VSOCK_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp/vphone-vsock"));
+            let uds = dir.join(format!("{id}.sock"));
+            if uds.exists() {
+                Self::Unix(uds)
+            } else {
+                Self::Vsock(id)
+            }
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            let dir = std::env::var_os("VSOCK_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp/vphone-vsock"));
+            Self::Unix(dir.join(format!("{id}.sock")))
+        }
+    }
+
+    pub fn parse(spec: &str) -> Result<Self> {
+        if let Some(addr) = spec.strip_prefix("tcp:") {
+            let addr: SocketAddr = addr.parse().context("invalid vphoned TCP address")?;
+            ensure!(
+                addr.ip().is_loopback(),
+                "vphoned TCP endpoint must be local"
+            );
+            return Ok(Self::Tcp(addr));
+        }
+        #[cfg(unix)]
+        if let Some(path) = spec.strip_prefix("unix:") {
+            ensure!(!path.is_empty(), "empty Unix socket path");
+            return Ok(Self::Unix(PathBuf::from(path)));
+        }
+        let id: u32 = spec
+            .parse()
+            .context("expected tcp:127.0.0.1:PORT, unix:/path.sock, or numeric CID/port")?;
+        Ok(Self::from_control_id(id))
+    }
+
+    fn connect(&self, timeout: Duration) -> Result<Box<dyn Transport>> {
+        match self {
+            Self::Tcp(addr) => {
+                let mut s = TcpStream::connect_timeout(addr, timeout)
+                    .with_context(|| format!("connecting to vphoned bridge at {addr}"))?;
+                s.set_nodelay(true)?;
+                s.set_read_timeout(Some(timeout))?;
+                s.set_write_timeout(Some(timeout))?;
+                hybrid_handshake(&mut s)?;
+                Ok(Box::new(s))
+            }
+            #[cfg(unix)]
+            Self::Unix(path) => {
+                let mut s = std::os::unix::net::UnixStream::connect(path)
+                    .with_context(|| format!("connecting to vphoned socket {}", path.display()))?;
+                s.set_read_timeout(Some(timeout))?;
+                s.set_write_timeout(Some(timeout))?;
+                hybrid_handshake(&mut s)?;
+                Ok(Box::new(s))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Vsock(cid) => Ok(Box::new(connect_af_vsock(*cid, GUEST_PORT, timeout)?)),
+        }
+    }
+}
+
+fn hybrid_handshake(s: &mut (impl Read + Write)) -> Result<()> {
+    writeln!(s, "CONNECT {GUEST_PORT}")?;
+    s.flush()?;
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        if s.read(&mut b)? == 0 {
+            bail!("vphoned bridge closed connection (is iOS guest vphoned up yet?)");
+        }
+        line.push(b[0]);
+        ensure!(
+            line.len() <= MAX_HEADER_BYTES,
+            "vphoned bridge reply too large"
+        );
+        if b[0] == b'\n' {
+            break;
+        }
+    }
+    ensure!(
+        line.starts_with(b"OK"),
+        "vphoned bridge rejected connection: {}",
+        String::from_utf8_lossy(&line).trim()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn connect_af_vsock(cid: u32, port: u32, timeout: Duration) -> Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    const AF_VSOCK: libc::c_int = 40;
+    const SO_VM_SOCKETS_BUFFER_SIZE: libc::c_int = 0;
+    const SO_VM_SOCKETS_BUFFER_MAX_SIZE: libc::c_int = 2;
+
+    #[repr(C)]
+    struct SockAddrVm {
+        svm_family: libc::sa_family_t,
+        svm_reserved1: u16,
+        svm_port: u32,
+        svm_cid: u32,
+        svm_flags: u8,
+        svm_zero: [u8; 3],
+    }
+
+    unsafe {
+        let fd = libc::socket(AF_VSOCK, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("creating AF_VSOCK socket");
+        }
+        // Wrap in File immediately so fd is closed on any error path.
+        let file = File::from_raw_fd(fd);
+        // 4 MiB vsock credit window prevents stalls on IPA uploads > 256 KiB.
+        let buf_size: u64 = 4 * 1024 * 1024;
+        for opt in [SO_VM_SOCKETS_BUFFER_MAX_SIZE, SO_VM_SOCKETS_BUFFER_SIZE] {
+            let _ = libc::setsockopt(
+                fd,
+                AF_VSOCK,
+                opt,
+                (&buf_size as *const u64).cast(),
+                std::mem::size_of::<u64>() as libc::socklen_t,
+            );
+        }
+        let tv = libc::timeval {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
+        };
+        for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+            let _ = libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                opt,
+                (&tv as *const libc::timeval).cast(),
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
+        }
+        let addr = SockAddrVm {
+            svm_family: AF_VSOCK as libc::sa_family_t,
+            svm_reserved1: 0,
+            svm_port: port,
+            svm_cid: cid,
+            svm_flags: 0,
+            svm_zero: [0; 3],
+        };
+        if libc::connect(
+            fd,
+            (&addr as *const SockAddrVm).cast(),
+            std::mem::size_of::<SockAddrVm>() as libc::socklen_t,
+        ) < 0
+        {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("connecting AF_VSOCK CID {cid}:{port}"));
+        }
+        Ok(file)
+    }
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
+    let mut s = std::io::BufReader::new(s);
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut b)? == 0 {
+            bail!("incomplete HTTP response headers from vphoned");
+        }
+        head.push(b[0]);
+        ensure!(
+            head.len() <= MAX_HEADER_BYTES,
+            "vphoned HTTP headers too large"
+        );
+    }
+    let header_str = std::str::from_utf8(&head).context("non-UTF8 HTTP headers from vphoned")?;
+    let mut lines = header_str.split("\r\n");
+    let status_line = lines.next().context("missing HTTP status line")?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .context("malformed HTTP status line")?
+        .parse()
+        .context("invalid HTTP status code")?;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = Some(v.trim().parse().context("invalid Content-Length")?);
+            }
+        }
+    }
+    let len = content_length.context("missing Content-Length from vphoned")?;
+    ensure!(
+        len <= MAX_BODY_BYTES,
+        "vphoned response exceeds {MAX_BODY_BYTES} bytes"
+    );
+    let mut body = vec![0u8; len];
+    s.read_exact(&mut body)
+        .context("incomplete HTTP body from vphoned")?;
+    if !(200..300).contains(&status) {
+        bail!(
+            "vphoned HTTP {status}: {}",
+            String::from_utf8_lossy(&body[..body.len().min(1024)]).trim()
+        );
+    }
+    Ok((status, body))
+}
+
+#[derive(Clone, Debug)]
+pub struct Client {
+    endpoint: Endpoint,
+}
+
+impl Client {
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self { endpoint }
+    }
+
+    pub fn rpc(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let payload = serde_json::to_vec(&json!({
+            "method": method,
+            "params": params,
+            "id": 1
+        }))?;
+        let mut s = self.endpoint.connect(timeout)?;
+        // Never half-close the write side: vphoned drops half-closed connections before replying.
+        let mut packet = format!(
+            "POST /v1/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        ).into_bytes();
+        packet.extend_from_slice(&payload);
+        s.write_all(&packet)?;
+        s.flush()?;
+        let (_, body) = read_http_response(&mut *s)
+            .with_context(|| format!("waiting for vphoned response to {method}"))?;
+        let mut reply: Value =
+            serde_json::from_slice(&body).context("invalid JSON from vphoned")?;
+        if let Some(err) = reply.get("error").filter(|v| !v.is_null()) {
+            bail!("vphoned {method} failed: {err}");
+        }
+        Ok(reply.get_mut("result").map(Value::take).unwrap_or(reply))
+    }
+
+    pub fn upload(&self, local: &Path, guest_path: &str, timeout: Duration) -> Result<Value> {
+        let file = File::open(local).with_context(|| format!("opening {}", local.display()))?;
+        let size = file.metadata()?.len();
+        let uri = format!("/v1/files/content?path={}", percent_encode(guest_path));
+        let mut s = self.endpoint.connect(timeout)?;
+        write!(
+            s,
+            "PUT {uri} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\n\r\n"
+        )?;
+        let sent = std::io::copy(&mut file.take(size), &mut s)?;
+        ensure!(sent == size, "IPA file truncated during upload");
+        s.flush()?;
+        let (_, body) = read_http_response(&mut *s)?;
+        Ok(serde_json::from_slice(&body).unwrap_or(json!({"uploaded": sent})))
+    }
+
+    pub fn install_ipa(&self, local: &Path) -> Result<Value> {
+        let path = local.canonicalize().context("IPA path")?;
+        ensure!(
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ipa")),
+            "expected a local .ipa file"
+        );
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("invalid IPA filename")?;
+        let guest = format!("/var/root/Library/Caches/{name}");
+        self.upload(&path, &guest, Duration::from_secs(300))?;
+        self.rpc(
+            "apps.install",
+            json!({"path": guest}),
+            Duration::from_secs(600),
+        )
+    }
+
+    pub fn launch(&self, bundle_id: &str) -> Result<Value> {
+        ensure!(
+            !bundle_id.is_empty()
+                && bundle_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
+            "invalid iOS bundle identifier"
+        );
+        let result = self.rpc(
+            "apps.launch",
+            json!({"bundle_id": bundle_id}),
+            GUEST_UI_TIMEOUT,
+        )?;
+        ensure!(
+            result["frontmost_verified"] != false,
+            "vphoned could not confirm that {bundle_id} reached the foreground"
+        );
+        Ok(result)
+    }
+
+    pub fn list_apps(&self) -> Result<Value> {
+        self.rpc("apps.list", json!({}), GUEST_UI_TIMEOUT)
+    }
+
+    pub fn trim_services(&self, enable_trim: bool) -> Result<Value> {
+        let profile = if enable_trim { "trimmed" } else { "none" };
+        self.rpc(
+            "services.profile.apply",
+            json!({
+                "profile": profile,
+                "allow": ["com.apple.generativeexperiencesd"],
+                "force": true
+            }),
+            Duration::from_secs(180),
+        )
+    }
+    /// Native Rust port of vphone-linux/tools/app-logs.py (logs.syslog)
+    pub fn app_logs(&self, process: &str, subsystem: Option<&str>, seconds: u64) -> Result<Value> {
+        let secs = seconds.clamp(1, 60);
+        let res = self.rpc(
+            "logs.syslog",
+            json!({"seconds": secs, "process": process, "max_lines": 5000}),
+            Duration::from_secs(secs + 60),
+        )?;
+        let mut entries = res
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(sub) = subsystem {
+            entries.retain(|e| e.get("subsystem").and_then(Value::as_str) == Some(sub));
+        }
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let date = e.get("date").and_then(Value::as_str).unwrap_or("");
+                let when = date.get(11..19).unwrap_or(date);
+                let level = e.get("level").and_then(Value::as_str).unwrap_or("");
+                let sub = e.get("subsystem").and_then(Value::as_str).unwrap_or("");
+                let cat = e.get("category").and_then(Value::as_str).unwrap_or("");
+                let where_ = match (sub.is_empty(), cat.is_empty()) {
+                    (false, false) => format!("{sub}/{cat}"),
+                    (false, true) => sub.to_string(),
+                    (true, false) => cat.to_string(),
+                    (true, true) => String::new(),
+                };
+                let msg = e.get("message").and_then(Value::as_str).unwrap_or("");
+                format!("{when} {level} {where_}: {msg}")
+            })
+            .collect();
+        Ok(json!({
+            "process": process,
+            "count": lines.len(),
+            "truncated": res.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            "lines": lines
+        }))
+    }
+
+    /// Native Rust port of vphone-linux/tools/guest-top.py (processes.list delta)
+    pub fn guest_top(&self, seconds: u64, top: usize) -> Result<Value> {
+        let secs = seconds.clamp(1, 30);
+        let snap = || -> Result<std::collections::HashMap<(i64, String), f64>> {
+            let res = self.rpc("processes.list", json!({}), Duration::from_secs(30))?;
+            let mut map = std::collections::HashMap::new();
+            if let Some(arr) = res.get("processes").and_then(Value::as_array) {
+                for p in arr {
+                    let pid = p.get("pid").and_then(Value::as_i64).unwrap_or(0);
+                    let name = p
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                        .to_string();
+                    let cpu = p.get("cpu_seconds").and_then(Value::as_f64).unwrap_or(0.0);
+                    map.insert((pid, name), cpu);
+                }
+            }
+            Ok(map)
+        };
+        let t0 = std::time::Instant::now();
+        let s0 = snap()?;
+        std::thread::sleep(Duration::from_secs(secs));
+        let s1 = snap()?;
+        let wall = t0.elapsed().as_secs_f64().max(0.001);
+        let mut rows: Vec<(f64, i64, String)> = s1
+            .iter()
+            .map(|((pid, name), cpu)| {
+                let prev = s0.get(&(*pid, name.clone())).copied().unwrap_or(0.0);
+                ((cpu - prev).max(0.0), *pid, name.clone())
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let total: f64 = rows.iter().map(|r| r.0).sum();
+        let top_rows: Vec<Value> = rows
+            .into_iter()
+            .take(top.clamp(1, 50))
+            .filter(|r| r.0 > 0.0)
+            .map(|(d, pid, name)| {
+                json!({
+                    "pid": pid,
+                    "name": name,
+                    "cpu_seconds": (d * 100.0).round() / 100.0,
+                    "cpu_percent": (1000.0 * d / wall).round() / 10.0,
+                    "share_percent": (1000.0 * d / total.max(1e-9)).round() / 10.0
+                })
+            })
+            .collect();
+        Ok(json!({
+            "window_seconds": (wall * 10.0).round() / 10.0,
+            "total_cpu_seconds": (total * 100.0).round() / 100.0,
+            "busy_cpus": (100.0 * total / wall).round() / 100.0,
+            "process_count": s1.len(),
+            "top": top_rows
+        }))
+    }
+
+    pub fn unlock(&self) -> Result<Value> {
+        self.rpc("screen.unlock", json!({}), GUEST_UI_TIMEOUT)
+    }
+
+    pub fn button(&self, name: &str) -> Result<Value> {
+        self.rpc(
+            "input.button",
+            json!({"name": name}),
+            Duration::from_secs(15),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn native_vphoned_tcp_upload_and_rpc() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+
+        let server = thread::spawn(move || -> Result<()> {
+            for expected in ["PUT", "POST", "POST", "POST"] {
+                let (mut s, _) = listener.accept()?;
+                let mut line = Vec::new();
+                let mut b = [0u8; 1];
+                while !line.ends_with(b"\n") {
+                    s.read_exact(&mut b)?;
+                    line.push(b[0]);
+                }
+                assert_eq!(line, b"CONNECT 1339\n");
+                s.write_all(b"OK 1339\n")?;
+                s.flush()?;
+
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    s.read_exact(&mut b)?;
+                    head.push(b[0]);
+                }
+                let head_str = String::from_utf8(head)?;
+                assert!(head_str.starts_with(expected), "head: {head_str}");
+                let len: usize = head_str
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .unwrap()
+                    .trim()
+                    .parse()?;
+                let mut body = vec![0u8; len];
+                s.read_exact(&mut body)?;
+                let resp = if expected == "PUT" {
+                    assert_eq!(body, b"FAKE-IPA-BYTES");
+                    r#"{"ok":true}"#.to_string()
+                } else {
+                    let v: Value = serde_json::from_slice(&body)?;
+                    let m = v["method"].as_str().unwrap();
+                    assert!(matches!(m, "apps.install" | "apps.launch"));
+                    if v["params"]["bundle_id"] == "dev.example.stalled" {
+                        r#"{"id":1,"result":{"frontmost_verified":false,"pid":449}}"#.to_string()
+                    } else {
+                        r#"{"id":1,"result":{"ok":true}}"#.to_string()
+                    }
+                };
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                )?;
+                s.flush()?;
+            }
+            Ok(())
+        });
+
+        let dir = tempfile::tempdir()?;
+        let ipa = dir.path().join("demo.ipa");
+        std::fs::write(&ipa, b"FAKE-IPA-BYTES")?;
+
+        let client = Client::new(Endpoint::Tcp(addr));
+        let inst = client.install_ipa(&ipa)?;
+        assert_eq!(inst["ok"], true);
+        let launched = client.launch("dev.example.demo")?;
+        assert_eq!(launched["ok"], true);
+        assert!(client.launch("dev.example.stalled").is_err());
+
+        server.join().unwrap()?;
+        Ok(())
+    }
+}

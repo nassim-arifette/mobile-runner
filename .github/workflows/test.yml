@@ -1,0 +1,64 @@
+name: Test mobile runner
+on:
+  push:
+    branches: [perf/agent-device-runner, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-runner-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Native release
+        run: |
+          rustc -Vv
+          cargo build --release --locked
+          cargo test --release --locked
+      - name: Agent integration
+        run: |
+          bin=target/release/mobile-runner
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          python tests/protocol.py "$bin"
+          if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
+          for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py; do
+            if [[ -f "$test" ]]; then python "$test" "$bin"; fi
+          done
+          node --test tests/studio.mjs
+          python tests/benchmark.py "$bin" --targets 4 --rounds 20 --delay-ms 25
+      - name: Managed VM launchers
+        if: runner.os != 'macOS'
+        run: python tests/setup_launchers.py
+      - name: Static checks
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-runner-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/mobile-runner
+            target/release/mobile-runner.exe
+          if-no-files-found: error

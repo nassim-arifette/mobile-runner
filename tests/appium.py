@@ -116,7 +116,8 @@ def serve():
         server.serve_forever()
 
 
-def run_calls(*steps, parallel=False, predicates=True, headless=False, install_wda=False):
+def run_calls(*steps, parallel=False, predicates=True, headless=False, install_wda=False,
+              installed_udid=""):
     frames = [{"jsonrpc": "2.0", "id": index, "method": "tools/call",
                "params": {"name": name, "arguments": args}}
               for index, (name, args) in enumerate(steps)]
@@ -133,7 +134,8 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
         log = root / "calls.jsonl"
         if install_wda:
             (root / "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app").mkdir(parents=True)
-            env.update(MOBILE_WDA_PREBUILT=str(root), MOBILE_WDA_INSTALL="1")
+            env.update(MOBILE_WDA_PREBUILT=str(root), MOBILE_WDA_INSTALL="1",
+                       MOBILE_WDA_INSTALLED_UDID=installed_udid)
         try:
             proc = subprocess.run([BINARY, "mcp"], env=env, cwd=folder, capture_output=True,
                                   input=b"".join(json.dumps(f).encode()+b"\n" for f in frames), timeout=40)
@@ -198,6 +200,19 @@ class AppiumTests(unittest.TestCase):
         self.assertIs(caps["appium:usePreinstalledWDA"], True)
         self.assertNotIn("appium:usePrebuiltWDA", caps)
         self.assertEqual(Path(caps["appium:prebuiltWDAPath"]).name, "WebDriverAgentRunner-Runner.app")
+
+    def test_skip_wda_install_only_on_explicitly_prepared_simulator(self):
+        prepared = "12345678-2222-3333-4444-ABCDEF012345"
+        other = "12345678-2222-3333-4444-ABCDEF012346"
+        replies, events = run_calls(
+            ("start_ios", {"device": "sim", "udid": prepared}), ("stop", {}),
+            ("start_ios", {"device": "sim", "udid": other}), ("stop", {}),
+            install_wda=True, installed_udid=prepared)
+        self.assertFalse(any(r.get("isError") for r in replies), replies)
+        first, second = [e["body"]["capabilities"]["alwaysMatch"] for e in events if e["route"] == "/session"]
+        self.assertIs(first["appium:usePreinstalledWDA"], True)
+        self.assertNotIn("appium:prebuiltWDAPath", first)
+        self.assertIn("appium:prebuiltWDAPath", second)
 
     def test_reject_duplicate_and_release_for_reuse(self):
         sim = "12345678-2222-3333-4444-ABCDEF012345"

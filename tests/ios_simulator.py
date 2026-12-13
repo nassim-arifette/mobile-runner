@@ -144,8 +144,10 @@ def main(binary, app=None, apk=None):
         raise SystemExit("This smoke test requires Xcode on macOS")
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, MOBILE_RUNNER_HOME=home, MOBILE_MCP_WORKERS="1")
+        # MCP can park the idle Android emulator while Appium starts. The
+        # first matrix step resumes it before the two apps run concurrently.
         if apk:
-            env["MOBILE_IDLE_PAUSE_SECS"] = "0"
+            env.setdefault("MOBILE_IDLE_PAUSE_SECS", "10")
         for key in ("MOBILE_APPIUM_BIN", "MOBILE_APPIUM_URL", "MOBILE_APPIUM_PREDICATES"):
             env.pop(key, None)
         phone = choose_phone(binary, env)
@@ -159,6 +161,13 @@ def main(binary, app=None, apk=None):
                 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"],
                                stdout=subprocess.DEVNULL, check=True, timeout=900)
                 if apk:
+                    if env.get("MOBILE_WDA_INSTALL") == "1" and env.get("MOBILE_WDA_PREBUILT"):
+                        runner = (Path(env["MOBILE_WDA_PREBUILT"]) / "Build/Products"
+                                  / "Debug-iphonesimulator/WebDriverAgentRunner-Runner.app")
+                        subprocess.run(["xcrun", "simctl", "install", udid, str(runner)],
+                                       check=True, timeout=360)
+                        env["MOBILE_WDA_INSTALLED_UDID"] = udid
+                        print("WebDriverAgent installed before starting Android", flush=True)
                     # CoreSimulator and its background services can starve the
                     # first Android boot on a small Intel VM. Keep the migrated
                     # data, release the simulator, then start both via MCP.

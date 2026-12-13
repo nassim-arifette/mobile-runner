@@ -325,8 +325,12 @@ impl Appium {
                 // XCUITest can install a simulator runner directly on iOS 17+
                 // without a second xcodebuild during the cold boot.
                 caps["appium:usePreinstalledWDA"] = json!(true);
-                caps["appium:prebuiltWDAPath"] = json!(path
-                    .join("Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"));
+                let prepared = env::var("MOBILE_WDA_INSTALLED_UDID").ok();
+                if udid.is_none() || udid != prepared.as_deref() {
+                    caps["appium:prebuiltWDAPath"] = json!(path.join(
+                        "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
+                    ));
+                }
             } else {
                 caps["appium:usePrebuiltWDA"] = json!(true);
             }
@@ -342,7 +346,8 @@ impl Appium {
         caps["appium:wdaBindingIP"] = json!("127.0.0.1");
         caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
         caps["appium:wdaLaunchTimeout"] = if caps["appium:usePreinstalledWDA"] == true {
-            json!(240000)
+            // Simulator startup and WDA launch run inside the same 900 s POST.
+            json!(480000)
         } else {
             json!(120000)
         };

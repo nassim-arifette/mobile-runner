@@ -18,6 +18,8 @@ On an iOS 17+ simulator, set `MOBILE_WDA_INSTALL=1` together with `MOBILE_WDA_PR
 
 For a combined test on a small Mac, run `tests/ios_simulator.py` with `--pair-android` and `IOS_TEST_PREBOOT=1`. With the two settings above, the script installs WebDriverAgent during simulator preparation, then shuts down that simulator before Android's first boot. It sets `MOBILE_WDA_INSTALLED_UDID` for the MCP child to skip reinstalling the same runner on that specific simulator. A different or implicit simulator still gets a fresh installation. The Android emulator can pause while Appium connects and resumes for the parallel scenario.
 
+If Android leaves too little memory for WebDriverAgent to launch, set `IOS_TEST_FIRST=1` for this test. It opens the local Xcode session first, with Appium managing the runner, then starts a read-only Android instance. The Intel CI job prepares a disposable Android Quick Boot template before this test. Both startup orders execute the same parallel `run_matrix` with the same checks.
+
 ### Android on Windows with WHPX
 
 On one Intel Core 7 350 PC with 16 GB RAM, WHPX and Intel Graphics, the Android 15 Pixel AVD ran at 1080 × 1920 with 2 vCPUs, 2048 MiB RAM and the host GPU. An agent waited for the current count, tapped the matching button, waited for the next count and read the resulting page. Median times were **10,462.8 ms** with four separate MCP requests and **4,836.0 ms** in one `run_matrix`. Both used the same release binary and running emulator. All 14 increments were checked. Each mode had one warm-up and six timed samples in balanced order. This measures the test sequence on a small app, excluding boot and installation.

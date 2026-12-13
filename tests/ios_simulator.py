@@ -34,7 +34,7 @@ def choose_phone(binary, env):
                                       s["device"].startswith("iPhone SE")))
 
 
-def counter_steps(app, apk, udid):
+def counter_steps(app, apk, udid, ios_first=False):
     scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
     steps = [(s["name"], s["arguments"]) for s in json.loads(scenario.read_text())]
     matrix = steps[1][1]
@@ -44,6 +44,10 @@ def counter_steps(app, apk, udid):
             step["arguments"]["path"] = str(paths[step["only"][0]])
     if apk:
         # Both sessions share this host and run the matrix concurrently.
+        if ios_first:
+            return [("start_ios", {"target": "ios", "udid": udid}),
+                    ("start_android", {"target": "android", "avd": steps[0][1]["avd"],
+                                       "read_only": True}), *steps[1:]]
         # Keep first-boot migrations off Android's startup critical path.
         steps[0][1].update(ios={"udid": udid}, stagger_boot=True)
         return steps
@@ -61,7 +65,8 @@ def run_mcp(binary, env, steps):
     with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           start_new_session=True) as proc:
         try:
-            output, _ = proc.communicate(data, timeout=1800 if steps[0][0] == "start_pair" else 1170)
+            paired = any(name in ("start_pair", "start_android") for name, _ in steps)
+            output, _ = proc.communicate(data, timeout=1800 if paired else 1170)
         except BaseException:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -103,7 +108,8 @@ def verify_screen(page, image, engine, title, role):
 
 def exercise(binary, env, udid, app, apk=None):
     title = "Count 1" if app else env.get("IOS_SETTINGS_TITLE", "Settings")
-    steps = counter_steps(app, apk, udid) if app else [
+    ios_first = env.get("IOS_TEST_FIRST") == "1"
+    steps = counter_steps(app, apk, udid, ios_first) if app else [
         ("start_ios", {"udid": udid}),
         ("launch", {"id": "com.apple.Preferences"}),
         ("wait_for", {"label": title, "timeout_ms": 20000}),
@@ -115,10 +121,14 @@ def exercise(binary, env, udid, app, apk=None):
     replies = run_mcp(binary, env, steps)
     assert replies[len(steps) - 1] == [], "MCP stop left a session active"
     if apk:
-        sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
+        if ios_first:
+            sessions = {"ios": replies[0], "android": replies[1]}
+        else:
+            sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
         assert sessions.keys() == {"android", "ios"} and sessions["android"]["owned"], sessions
         session = sessions["ios"]
-        pages = {r["target"]: r["snapshot"] for r in replies[1]["results"]}
+        matrix = next(replies[i] for i, (name, _) in enumerate(steps) if name == "run_matrix")
+        pages = {r["target"]: r["snapshot"] for r in matrix["results"]}
         images = {args["target"]: replies[i] for i, (name, args) in enumerate(steps) if name == "screenshot"}
         assert pages.keys() == images.keys() == {"android", "ios"}
         android_png = verify_screen(pages["android"], images["android"], "android", title, "Button")
@@ -160,7 +170,7 @@ def main(binary, app=None, apk=None):
                 print("Waiting for CoreSimulator first-boot migrations", flush=True)
                 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"],
                                stdout=subprocess.DEVNULL, check=True, timeout=900)
-                if apk:
+                if apk and env.get("IOS_TEST_FIRST") != "1":
                     if env.get("MOBILE_WDA_INSTALL") == "1" and env.get("MOBILE_WDA_PREBUILT"):
                         runner = (Path(env["MOBILE_WDA_PREBUILT"]) / "Build/Products"
                                   / "Debug-iphonesimulator/WebDriverAgentRunner-Runner.app")

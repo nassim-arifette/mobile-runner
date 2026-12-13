@@ -28,6 +28,7 @@ params!(NewAvd {
     device: String,
     api: u32,
     api_minor: Option<u32>,
+    preview: Option<String>,
     variant: Option<String>,
     download: Option<bool>
 });
@@ -100,6 +101,7 @@ params!(TapAndObserve {
 params!(Text { text: String });
 params!(Key { key: String });
 params!(Logs { lines: Option<u16> });
+params!(DeviceLogs { lines: Option<u16>, process: Option<String> });
 params!(Ready { timeout_ms: Option<u32> });
 params!(Wait {
     label: String,
@@ -108,7 +110,7 @@ params!(Wait {
 });
 
 enum Device {
-    Android(Android),
+    Android(Box<Android>),
     Isim(Box<Isim>),
     Remote(Appium),
     Vphone(Vphone),
@@ -211,8 +213,9 @@ macro_rules! catalog {
 catalog! {
     devices(Empty)=>"Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
     list_x86sim(Empty)=>"List phones in the configured local x86Sim installation on Linux or Windows with WSL2. Does not boot a device.",
+    check_x86sim(Empty)=>"Check the configured x86Sim host and runtime prerequisites on Linux or Windows with WSL2. Does not start a phone. Inspect ready and individual checks.",
     device_catalog(Empty)=>"List available Android phone/tablet hardware profiles, installed/downloadable Android versions, and iPhone vphone presets.",
-    create_android_avd(NewAvd)=>"Create an Android AVD. Use api 37 for Android 17 (4 GiB minimum), api 36 for Android 16, or api 36 with api_minor 1 for API 36.1. Only downloads if requested.",
+    create_android_avd(NewAvd)=>"Create an Android AVD. Choose api, api_minor, preview and variant from device_catalog. Android 17 QPR2 uses api 37, api_minor 2 and google_apis_ps16k (4 GiB minimum). Android 18 Beta 1 requires api 38 and preview beta1. Only downloads if requested.",
     delete_android_avd(AvdName)=>"Delete an Android AVD by name.",
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
@@ -242,6 +245,7 @@ catalog! {
     type_text(Text)=>"Type into the focused field. Android supports printable ASCII with spaces. Appium accepts Unicode. vphone requires a guest supporting input.paste.",
     press_key(Key)=>"Press a device hardware/navigation key: home, back, recents, power, lock, volume_up, volume_down, enter, backspace.",
     logcat(Logs)=>"Read the latest Android logcat lines. Defaults to 80, capped at 1000.",
+    device_logs(DeviceLogs)=>"Read the latest device or application logs for this session. Defaults to 80 lines, capped at 1000 and 64 KiB. Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. vphone requires process and samples for two seconds.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
     tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
     wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android/Appium poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
@@ -399,6 +403,33 @@ impl Runner {
             "-t",
             &a.lines.unwrap_or(80).clamp(1, 1000).to_string(),
         ])?))
+    }
+    fn device_logs(&mut self, a: DeviceLogs) -> Result<Reply> {
+        let log = self.recent_logs(a.lines.unwrap_or(80), a.process.as_deref())?;
+        Ok(json!({"engine":self.engine(), "log":log}).into())
+    }
+    pub(crate) fn recent_logs(&mut self, lines: u16, process: Option<&str>) -> Result<String> {
+        let lines = lines.clamp(1, 1000);
+        let text = match self.current()? {
+            Device::Android(d) => d.text(&["shell", "logcat", "-d", "-t", &lines.to_string()])?,
+            Device::Isim(d) => d.logs(lines)?,
+            Device::X86Sim(d) => d.logs(lines)?,
+            Device::Remote(d) => d.syslog(lines)?,
+            Device::Vphone(d) => {
+                let process = process
+                    .filter(|p| !p.trim().is_empty())
+                    .context("provide the vphone process name to sample its logs")?;
+                let data = d.app_logs(process, None, 2)?;
+                data["lines"]
+                    .as_array()
+                    .context("missing vphone log lines")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        };
+        Ok(crate::evidence::tail(&text, usize::from(lines)).to_owned())
     }
     fn start_ios(&mut self, a: LocalIos) -> Result<Reply> {
         self.free()?;
@@ -690,6 +721,9 @@ impl Runner {
     fn list_x86sim(&mut self, _: Empty) -> Result<Reply> {
         Ok(x86sim::list_phones()?.into())
     }
+    fn check_x86sim(&mut self, _: Empty) -> Result<Reply> {
+        Ok(x86sim::check_host()?.into())
+    }
     fn device_catalog(&mut self, _: Empty) -> Result<Reply> {
         Ok(json!({
             "android": android::catalog(),
@@ -704,7 +738,8 @@ impl Runner {
             &a.device,
             a.api,
             a.api_minor.unwrap_or(0),
-            a.variant.as_deref().unwrap_or("default"),
+            a.preview.as_deref(),
+            a.variant.as_deref(),
             a.download.unwrap_or(false),
         )?;
         Ok(json!({"created":true,"name":a.name,"info":info}).into())
@@ -725,12 +760,12 @@ impl Runner {
             a.read_only.unwrap_or(false),
         )?;
         let result = json!({"serial":d.serial,"owned":true,"info":d.info});
-        self.device = Some(Device::Android(d));
+        self.device = Some(Device::Android(Box::new(d)));
         Ok(result.into())
     }
     fn attach_android(&mut self, a: Serial) -> Result<Reply> {
         self.free()?;
-        self.device = Some(Device::Android(Android::attach(a.serial)?));
+        self.device = Some(Device::Android(Box::new(Android::attach(a.serial)?)));
         Ok(json!({"attached":true}).into())
     }
     fn connect_ios(&mut self, a: Remote) -> Result<Reply> {
@@ -795,7 +830,7 @@ impl Runner {
         }
         Ok(frame)
     }
-    fn frame(&mut self) -> Result<crate::capture::Frame> {
+    pub(crate) fn frame(&mut self) -> Result<crate::capture::Frame> {
         Ok(crate::capture::Frame::Png(match self.current()? {
             Device::Android(d) => d.screenshot()?,
             Device::Vphone(d) => {

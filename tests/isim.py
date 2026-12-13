@@ -15,9 +15,7 @@ import time
 import zlib
 
 
-def screenshot(image, name, out):
-    assert image["mimeType"] == "image/png"
-    png = base64.b64decode(image["data"], validate=True)
+def screenshot(png, name, out):
     assert png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
     width, height = struct.unpack_from(">II", png, 16)
     assert width and height
@@ -61,11 +59,23 @@ def exercise(call, args):
         for step in run["arguments"]["steps"]:
             if step["name"] == "install":
                 step["arguments"]["path"] = str(paths[step["only"][0]].resolve())
+        if args.out:
+            run["arguments"]["evidence"] = {"when": "always"}
         matrix = call(run["name"], **run["arguments"])
         assert matrix["ok"], matrix
         assert {r["target"] for r in matrix["results"]} == set(targets), matrix
         for result in matrix["results"]:
             counter(result["snapshot"], targets[result["target"]], "Count 1")
+        if args.out:
+            report = Path(matrix["report"])
+            data = json.loads(report.read_bytes())
+            assert data["schema"] == 1 and data["ok"] and len(data["results"]) == 2, data
+            for entry, result in zip(data["results"], matrix["results"]):
+                assert entry == {k: v for k, v in result.items() if k != "snapshot"}, entry
+                assert entry["completed"] == len(entry["steps"]) and entry["steps"], entry
+                assert set(entry["evidence"]) == {"screenshot"}, entry
+                png = (report.parent / entry["evidence"]["screenshot"]).read_bytes()
+                screenshot(png, targets[entry["target"]], args.out)
     else:
         targets = {"main": "isim"}
         call("start_ios", target="main", **ios)
@@ -78,8 +88,11 @@ def exercise(call, args):
         assert result.get("tapped") and result.get("changed"), result
         call("wait_for", label="Count 1", timeout_ms=30000)
         counter(call("snapshot"), "isim", "Count 1")
-    for target, name in targets.items():
-        screenshot(call("screenshot", target=target), name, args.out)
+    if not (args.pair and args.out):
+        for target, name in targets.items():
+            image = call("screenshot", target=target)
+            assert image["mimeType"] == "image/png"
+            screenshot(base64.b64decode(image["data"], validate=True), name, args.out)
     for target in targets:
         call("stop", target=target)
     assert call("sessions") == [], "stop left a session active"

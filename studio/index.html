@@ -957,6 +957,21 @@
         overflow: auto;
         overflow-wrap: anywhere;
       }
+      .host-report {
+        max-height: min(230px, 30vh);
+        overflow: auto;
+        overflow-wrap: anywhere;
+        font-size: 12px;
+        line-height: 1.5;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+      }
+      .host-report > div {
+        margin-top: 8px;
+        color: var(--muted);
+      }
+      .host-report strong { color: var(--text); }
       .field input:focus,
       .field select:focus,
       .field textarea:focus {
@@ -1032,6 +1047,76 @@
         background: var(--bg);
         font-size: 12px;
         cursor: pointer;
+      }
+      #matrixDialog {
+        width: min(660px, 94vw);
+        max-height: 92dvh;
+        padding: 20px;
+      }
+      #matrixInputs {
+        border: 0;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+      }
+      .matrix-head, .matrix-path, .matrix-result summary {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        justify-content: space-between;
+      }
+      .matrix-head { flex-wrap: wrap; margin-bottom: 12px; }
+      .matrix-head h2, .matrix-head .tabs { margin: 0; }
+      .matrix-head .tab-btn { white-space: nowrap; padding: 6px 12px; }
+      #matrixTargets { max-height: 100px; overflow: auto; }
+      #matrixTargets label { overflow-wrap: anywhere; }
+      #matrixTargets label:has(:checked) {
+        border-color: var(--accent-line);
+        background: var(--accent-soft);
+      }
+      .matrix-fields {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+        gap: 10px;
+      }
+      .matrix-fields .field { min-width: 0; }
+      .matrix-checks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .matrix-help {
+        margin: 0 0 10px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      #matrixEvidenceRow { border-top: 1px solid var(--line); padding-top: 10px; }
+      #matrixEvidenceRow .check-inline { align-self: end; min-height: 34px; }
+      #matrixSteps { min-height: 155px; }
+      #matrixStatus { color: var(--accent); overflow-wrap: anywhere; }
+      #matrixStatus:empty { display: none; }
+      #matrixReport {
+        background: var(--bg);
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        padding: 12px;
+        margin: 10px 0;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      #matrixReport summary { cursor: pointer; }
+      .matrix-result { border-top: 1px solid var(--line); padding: 6px 0; }
+      .matrix-result summary strong { margin-right: auto; }
+      .matrix-result:has(p) summary::before { content: "▸"; color: var(--muted); }
+      .matrix-result[open]:has(p) summary::before { content: "▾"; }
+      .matrix-result summary span { color: var(--muted); text-align: right; }
+      .matrix-result p { white-space: pre-wrap; margin: 5px 0; }
+      #matrixDialog .test-failed { color: var(--danger); }
+      #matrixDialog .test-passed { color: var(--green); }
+      #matrixRows { margin-top: 8px; }
+      .matrix-path { margin: 8px 0; }
+      .matrix-path code { font: 11.5px var(--mono); user-select: all; }
+      #copyScenario { margin-right: auto; }
+      @media (max-width: 540px) {
+        #matrixDialog { padding: 14px; }
+        .matrix-fields { grid-template-columns: minmax(0, 1fr); gap: 0; }
+        #matrixDialog .modal-foot { flex-wrap: wrap; }
       }
       pre.code-box {
         background: #090c10;
@@ -1313,11 +1398,7 @@
         <label class="field">Phone model<select id="cDevice"></select></label>
         <label class="field">Android version<select id="cApi"></select></label>
         <label class="field"
-          >System image<select id="cVariant">
-            <option value="default">AOSP (lightweight, default)</option>
-            <option value="google_apis">Google APIs</option>
-            <option value="google_apis_playstore">Google Play Store</option>
-          </select></label
+          >System image<select id="cVariant" required></select></label
         >
         <label class="field"
           >Device name<input id="cName" required
@@ -1386,20 +1467,91 @@
       </form>
     </dialog>
     <dialog id="matrixDialog">
-      <h2>Run test</h2>
       <form id="matrixForm">
-        <div class="checks" id="matrixTargets"></div>
-        <label class="field"
-          >Steps JSON<textarea id="matrixSteps">
+        <fieldset id="matrixInputs">
+          <div class="matrix-head">
+            <h2>Run test</h2>
+            <div class="tabs">
+              <button type="button" class="tab-btn on" id="matrixGuided" aria-pressed="true">Guided</button>
+              <button type="button" class="tab-btn" id="matrixAdvanced" aria-pressed="false">Advanced JSON</button>
+            </div>
+          </div>
+          <div class="checks" id="matrixTargets" role="group" aria-label="Test targets"></div>
+          <div id="matrixBuilds">
+            <p class="matrix-help">Leave the build path empty to launch an installed app.</p>
+            <div class="matrix-fields" id="matrixAndroid">
+              <label class="field">Android APK path
+                <input id="matrixAndroidPath" placeholder="app-debug.apk" spellcheck="false" />
+              </label>
+              <label class="field">Android package
+                <input id="matrixAndroidId" placeholder="com.example.app" spellcheck="false" />
+              </label>
+            </div>
+            <div id="matrixIos">
+              <div class="matrix-fields">
+                <label class="field">iOS build path
+                  <input id="matrixIosPath" placeholder="MyApp.app" spellcheck="false" aria-describedby="matrixIosHint" />
+                </label>
+                <label class="field">iOS bundle ID
+                  <input id="matrixIosId" placeholder="com.example.app" spellcheck="false" />
+                </label>
+              </div>
+              <p class="matrix-help" id="matrixIosHint"></p>
+            </div>
+            <div class="matrix-fields matrix-checks">
+              <label class="field">Wait for
+                <input id="matrixBefore" placeholder="Initial label" />
+              </label>
+              <label class="field">Tap
+                <input id="matrixTap" placeholder="Button label" />
+              </label>
+              <label class="field">Expect
+                <input id="matrixExpected" placeholder="Final label" />
+              </label>
+            </div>
+            <p class="matrix-help">All three steps are optional. Use labels shared by the selected apps.</p>
+          </div>
+          <label class="field" id="matrixJson" hidden>Steps JSON<textarea id="matrixSteps" spellcheck="false">
 [
   {"name": "press_key", "arguments": {"key": "home"}}
-]</textarea
-          >
+]</textarea>
+          </label>
+          <div class="matrix-fields" id="matrixEvidenceRow">
+            <label class="field">Save screenshots and step timings
+              <select id="matrixEvidence">
+                <option value="failure">On failure</option>
+                <option value="always">Every run</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <label class="check-inline"><input type="checkbox" id="matrixLogs" />Include device logs</label>
+          </div>
+          <label class="field" id="matrixProcessField" hidden>vphone process name for logs
+            <input id="matrixProcess" placeholder="MyApp" spellcheck="false" />
+          </label>
+          <p class="matrix-help">Reports stay on this computer. Screenshots and logs may contain sensitive data.</p>
+        </fieldset>
+        <div id="matrixStatus" role="status"></div>
+        <label class="field" id="matrixManualCopy" hidden>Copy the scenario manually
+          <textarea id="matrixScenario" readonly></textarea>
         </label>
-        <pre class="code-box" id="matrixReport" hidden></pre>
+        <section id="matrixReport" hidden aria-label="Test results">
+          <strong id="matrixSummary"></strong>
+          <div id="matrixRows"></div>
+          <div class="matrix-path" id="matrixPath" hidden>
+            <code id="matrixReportPath"></code>
+            <button type="button" class="btn" id="copyReportPath">Copy path</button>
+          </div>
+          <p class="test-failed" id="matrixReportError" hidden></p>
+          <details id="matrixDetails">
+            <summary>Full JSON result</summary>
+            <pre class="code-box" id="matrixRawResult"></pre>
+          </details>
+        </section>
         <div class="modal-foot">
+          <button type="button" class="btn" id="copyScenario" title="Copy a scenario for mobile-runner run --join">Copy scenario</button>
           <button type="button" class="btn" id="cancelMatrix">Close</button
-          ><button type="submit" class="btn primary">Run in Parallel</button>
+          ><button type="submit" class="btn primary" id="submitMatrix">Run test</button>
         </div>
       </form>
     </dialog>
@@ -1586,7 +1738,42 @@
         const list = document.createElement("div");
         list.className = "phone-list";
         list.setAttribute("aria-live", "polite");
-        picker.append(find, list);
+        const check = document.createElement("button");
+        check.type = "button";
+        check.className = "btn check-x86sim";
+        check.textContent = "Check x86Sim requirements";
+        const report = document.createElement("div");
+        report.hidden = true;
+        report.className = "host-report";
+        report.setAttribute("aria-live", "polite");
+        picker.append(find, list, check, report);
+        check.onclick = async () => {
+          check.disabled = true;
+          report.hidden = false;
+          report.textContent = "Checking host, graphics and installed runtimes…";
+          try {
+            const data = JSON.parse(await call("check_x86sim"));
+            const summary = document.createElement("strong");
+            summary.textContent = data.ready
+              ? "Host checks passed. No phone was started."
+              : "Some requirements are missing. No phone was started.";
+            report.replaceChildren(summary);
+            for (const level of ["fail", "warn", "ok"]) {
+              for (const item of [...data.checks, ...data.phones].filter((c) => c.level === level)) {
+                const line = document.createElement("div");
+                const title = document.createElement("strong");
+                title.textContent = ({ fail: "Missing", warn: "Check", ok: "OK" })[level] + " · " + item.name;
+                line.append(title, document.createElement("br"), document.createTextNode(item.detail));
+                if (item.fix) line.append(document.createElement("br"), document.createTextNode(item.fix));
+                report.append(line);
+              }
+            }
+          } catch (error) {
+            report.textContent = error.message;
+          } finally {
+            check.disabled = false;
+          }
+        };
         find.onclick = async () => {
           find.disabled = true;
           list.textContent = "Checking local phones…";
@@ -1708,13 +1895,30 @@
 
       let deviceCatalog = null;
       let chosenApi = "", suggestedName = "";
+      const variantLabels = {
+        default: "AOSP",
+        google_apis: "Google APIs",
+        google_apis_playstore: "Google Play Store",
+        google_apis_ps16k: "Google APIs · 16 KB pages",
+        google_apis_playstore_ps16k: "Google Play Store · 16 KB pages",
+      };
+      function imageVariants(image) {
+        return image.variants ?? ["default", "google_apis", "google_apis_playstore"];
+      }
+      function matchingVariant(choices, wanted) {
+        if (choices.includes(wanted)) return wanted;
+        const family = (v) => v.replace(/_ps16k$/, "");
+        return choices.find((v) => family(v) === family(wanted));
+      }
       function apiValue(image) {
+        if (image.preview) return image.api + "." + (image.api_minor || 0) + "-" + image.preview;
         return image.api_minor ? image.api + "." + image.api_minor : String(image.api);
       }
       async function openCreateDialog(tab = "android") {
         $("addDialog").close();
         $("createDialog").showModal();
         $("submitCreateA").disabled = true;
+        $("cApi").replaceChildren();
         $("cDownload").checked = false;
         const setTab = (t) => {
           $("tabAndroid").classList.toggle("on", t === "android");
@@ -1746,26 +1950,32 @@
           const apiSel = $("cApi");
           const variant = $("cVariant");
           const download = $("cDownload");
+          const stable = apis.filter((a) => !a.preview && imageVariants(a).length)
+            .sort((a, b) => b.api - a.api || (b.api_minor || 0) - (a.api_minor || 0));
+          // A preview always needs an explicit choice, even if it is the only
+          // image installed or was chosen the last time the dialog opened.
+          if (!stable.some((a) => apiValue(a) === chosenApi)) chosenApi = "";
           apiSel.replaceChildren();
+          if (!stable.length && apis.length) {
+            const prompt = document.createElement("option");
+            prompt.value = "";
+            prompt.textContent = "Choose an Android version";
+            prompt.disabled = true;
+            apiSel.append(prompt);
+          }
           for (const a of apis) {
             const o = document.createElement("option");
             o.value = apiValue(a);
-            const inst = a.installed_variants && a.installed_variants.length;
-            o.textContent =
-              a.label +
-              (inst
-                ? " · Installed (" + a.installed_variants.join(", ") + ")"
-                : " · Not installed");
+            o.disabled = !imageVariants(a).length;
+            o.textContent = a.label + (a.installed_variants?.length ? " · Installed" : "");
             apiSel.append(o);
           }
-          const newest = [...apis].sort((a, b) =>
-            b.api - a.api || (b.api_minor || 0) - (a.api_minor || 0));
-          if (!apis.some((a) => apiValue(a) === chosenApi)) chosenApi = "";
-          const installed = (a) => a.installed_variants?.includes(variant.value);
           const syncImage = () => {
             const image = apis.find((a) => apiValue(a) === apiSel.value);
             if (!image) {
-              $("cAndroidHint").textContent = "No Android versions available.";
+              $("cAndroidHint").textContent = apis.length
+                ? "Select an Android version to continue."
+                : "No Android versions available.";
               return;
             }
             const id = devSel.value || "pixel";
@@ -1774,34 +1984,48 @@
               suggestedName = id.replace(/[^a-zA-Z0-9._-]+/g, "_") + "_API" + apiSel.value;
               name.value = suggestedName;
             }
-            const ready = !!installed(image);
+            const ready = !!image.installed_variants?.includes(variant.value);
             download.disabled = ready;
             download.required = !ready;
             let hint = ready
               ? "This system image is installed."
               : "Choose an installed image or enable the download. The Android SDK license must already be accepted.";
-            if (image.api === 37) {
-              hint += " API 37 requires at least 4 GiB of RAM per emulator.";
-              if (!ready) hint += " The Google APIs x86_64 image is about 2.14 GB.";
-            }
+            if (image.preview) hint += " This is a preview release.";
+            if (variant.value.endsWith("_ps16k")) hint += " This image uses 16 KB memory pages.";
+            if (image.api >= 37) hint += " API " + image.api + " requires at least 4 GiB of RAM per emulator.";
             $("cAndroidHint").textContent = hint;
           };
-          const selectImage = () => {
-            const preferred = newest.find(installed) ||
-              newest.find((a) => a.installed_variants?.length) || apis[0];
-            apiSel.value = chosenApi || (preferred ? apiValue(preferred) : "");
+          const selectImage = (preferInstalled = true) => {
+            const wanted = variant.value;
+            const preferred = apis.find((a) => apiValue(a) === chosenApi) ||
+              stable.find((a) => matchingVariant(a.installed_variants || [], wanted)) ||
+              stable.find((a) => a.installed_variants?.length) || stable[0];
+            apiSel.value = preferred ? apiValue(preferred) : "";
+            const choices = preferred ? imageVariants(preferred) : [];
+            const installed = preferred?.installed_variants || [];
+            variant.replaceChildren();
+            for (const v of choices) {
+              const o = document.createElement("option");
+              o.value = v;
+              o.textContent = (variantLabels[v] || v) + (installed.includes(v) ? " · Installed" : "");
+              variant.append(o);
+            }
+            const local = choices.filter((v) => installed.includes(v));
+            variant.value = (preferInstalled && matchingVariant(local, wanted)) ||
+              matchingVariant(choices, wanted) ||
+              choices.find((v) => installed.includes(v)) || choices[0] || "";
+            variant.disabled = download.disabled = !choices.length;
+            $("submitCreateA").disabled = !choices.length || !profiles.length;
             download.checked = false;
             syncImage();
           };
           devSel.onchange = syncImage;
           apiSel.onchange = () => {
             chosenApi = apiSel.value;
-            download.checked = false;
-            syncImage();
+            selectImage();
           };
-          variant.onchange = selectImage;
+          variant.onchange = () => selectImage(false);
           selectImage();
-          $("submitCreateA").disabled = !apis.length || !profiles.length;
 
           const vmSel = $("cVmSource");
           vmSel.replaceChildren();
@@ -1833,11 +2057,17 @@
       $("createAndroidForm").onsubmit = async (e) => {
         e.preventDefault();
         const btn = $("submitCreateA");
-        btn.disabled = true;
+        if (btn.disabled) return;
         const name = $("cName").value.trim();
         const device = $("cDevice").value;
-        const [api, minor] = $("cApi").value.split(".").map(Number);
+        const image = deviceCatalog.android.available_apis.find((a) => apiValue(a) === $("cApi").value);
         const variant = $("cVariant").value;
+        if (!image || !imageVariants(image).includes(variant) ||
+            (image.preview && chosenApi !== apiValue(image))) {
+          notify("Choose an available Android version and system image.", true);
+          return;
+        }
+        btn.disabled = true;
         const download = $("cDownload").checked;
         const autoStart = $("cAutoStart").checked;
         notify("Creating " + name + " (" + device + ", API " + $("cApi").value + ")…");
@@ -1845,8 +2075,9 @@
           await call("create_android_avd", {
             name,
             device,
-            api,
-            ...(minor ? { api_minor: minor } : {}),
+            api: image.api,
+            ...(image.api_minor ? { api_minor: image.api_minor } : {}),
+            ...(image.preview ? { preview: image.preview } : {}),
             variant,
             download,
           });
@@ -2100,37 +2331,226 @@
           $("pairBtn").disabled = false;
         }
       };
+      let matrixAdvanced = false;
+      let matrixBusy = false;
+      const buildFormats = {
+        Android: [/\.apk$/i, "an .apk file"],
+        vphone: [/\.ipa$/i, "an .ipa file"],
+        isim: [/\.app[\\/]*$/i, "an .app directory built with isim"],
+        x86Sim: [/\.(app[\\/]*|ipa)$/i, "an .app directory or .ipa file"],
+      };
+      const matrixChoices = () =>
+        [...$("matrixTargets").querySelectorAll("input")].filter((i) => i.checked);
+      function matrixStatus(message, failed = false) {
+        $("matrixStatus").textContent = message;
+        $("matrixStatus").classList.toggle("test-failed", failed);
+      }
+      function updateMatrixFields() {
+        const engines = new Set(matrixChoices().map((i) => i.dataset.engine));
+        $("matrixAndroid").hidden = !engines.has("Android");
+        engines.delete("Android");
+        $("matrixIos").hidden = !engines.size;
+        const hints = {
+          isim: "For isim, install a local .app directory built with the isim SDK before the first launch.",
+          vphone: "vphone uses a local .ipa file.",
+          x86Sim: "x86Sim accepts a local .app directory or .ipa file.",
+          Appium: "Use a build path accessible to the Appium server.",
+        };
+        $("matrixIosHint").textContent = [...engines].map((e) => hints[e]).join(" ");
+        $("matrixIosPath").placeholder = engines.has("vphone") ? "MyApp.ipa" : "MyApp.app";
+        const logs = $("matrixLogs");
+        logs.disabled = $("matrixEvidence").value === "off";
+        if (logs.disabled) logs.checked = false;
+        $("matrixProcessField").hidden = !logs.checked || !engines.has("vphone");
+        $("matrixManualCopy").hidden = true;
+      }
+      function matrixMode(advanced) {
+        matrixAdvanced = advanced;
+        $("matrixGuided").classList.toggle("on", !advanced);
+        $("matrixAdvanced").classList.toggle("on", advanced);
+        $("matrixGuided").setAttribute("aria-pressed", String(!advanced));
+        $("matrixAdvanced").setAttribute("aria-pressed", String(advanced));
+        $("matrixBuilds").hidden = advanced;
+        $("matrixJson").hidden = !advanced;
+        $("matrixEvidence").value = advanced ? "off" : "failure";
+        $("matrixLogs").checked = false;
+        matrixStatus("");
+        updateMatrixFields();
+      }
+      $("matrixGuided").onclick = () => { if (matrixAdvanced) matrixMode(false); };
+      $("matrixAdvanced").onclick = () => { if (!matrixAdvanced) matrixMode(true); };
+      $("matrixEvidence").onchange = $("matrixLogs").onchange = updateMatrixFields;
+      $("matrixInputs").oninput = () => { $("matrixManualCopy").hidden = true; };
       $("matrixBtn").onclick = () => {
+        if (matrixBusy) return $("matrixDialog").showModal();
         const box = $("matrixTargets");
         box.replaceChildren();
-        for (const key of cards.keys()) {
+        for (const [key, card] of cards) {
           const l = document.createElement("label");
           const i = document.createElement("input");
           i.type = "checkbox";
           i.value = key;
+          i.dataset.engine = card.engine;
           i.checked = true;
-          l.append(i, document.createTextNode(key));
+          i.onchange = updateMatrixFields;
+          l.append(i, document.createTextNode(key + " · " + card.engine));
           box.append(l);
         }
-        $("matrixReport").hidden = true;
+        matrixMode(false);
         $("matrixDialog").showModal();
       };
       $("cancelMatrix").onclick = () => $("matrixDialog").close();
+      function guidedSteps(choices) {
+        const steps = [{ name: "wait_ready", arguments: {} }];
+        for (const platform of ["Android", "Ios"]) {
+          const android = platform === "Android";
+          const group = choices.filter((i) => (i.dataset.engine === "Android") === android);
+          if (!group.length) continue;
+          const only = group.map((i) => i.value);
+          const path = $("matrix" + platform + "Path").value.trim();
+          const id = $("matrix" + platform + "Id").value.trim();
+          if (!id) throw new Error(android ? "Enter the Android package." : "Enter the iOS bundle ID.");
+          if (path) {
+            for (const input of group) {
+              const engine = input.dataset.engine;
+              const format = buildFormats[engine];
+              if (format && !format[0].test(path))
+                throw new Error(engine + " needs " + format[1] + ". Use Advanced JSON for separate builds.");
+            }
+            steps.push({ name: "install", arguments: { path }, only });
+          }
+          steps.push({ name: "launch", arguments: { id }, only });
+        }
+        for (const [field, name] of [
+          ["matrixBefore", "wait_for"], ["matrixTap", "tap_element"], ["matrixExpected", "wait_for"],
+        ]) {
+          const label = $(field).value.trim();
+          if (label) steps.push({ name, arguments: name === "wait_for" ? { label, timeout_ms: 30000 } : { label } });
+        }
+        return steps;
+      }
+      function matrixArgs() {
+        const choices = matrixChoices();
+        if (!choices.length || choices.length > 8) throw new Error("Select 1–8 active devices.");
+        if (choices.some((i) => cards.get(i.value)?.engine !== i.dataset.engine))
+          throw new Error("A selected device changed. Reopen Run test to refresh the list.");
+        const targets = choices.map((i) => i.value);
+        const steps = matrixAdvanced ? JSON.parse($("matrixSteps").value) : guidedSteps(choices);
+        if (!Array.isArray(steps) || !steps.length) throw new Error("Enter a JSON array of test steps.");
+        const args = { targets, steps };
+        const when = $("matrixEvidence").value;
+        if (when !== "off") {
+          const logs = $("matrixLogs").checked;
+          args.evidence = { when, logs };
+          if (logs && choices.some((i) => i.dataset.engine === "vphone")) {
+            const processName = $("matrixProcess").value.trim();
+            if (!processName) throw new Error("Enter the process name for vphone logs.");
+            args.evidence.process = processName;
+          }
+        }
+        return args;
+      }
+      $("copyScenario").onclick = async () => {
+        let text;
+        try {
+          text = JSON.stringify([{ name: "run_matrix", arguments: matrixArgs() }], null, 2);
+        } catch (err) {
+          return matrixStatus(err.message, true);
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+          matrixStatus("Scenario copied. Save it as test.json and run mobile-runner run --join test.json.");
+        } catch {
+          $("matrixScenario").value = text;
+          $("matrixManualCopy").hidden = false;
+          $("matrixScenario").select();
+          matrixStatus("Clipboard unavailable. Copy the selected JSON.");
+        }
+      };
+      $("copyReportPath").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText($("matrixReportPath").textContent);
+          matrixStatus("Report path copied.");
+        } catch {
+          matrixStatus("Clipboard unavailable. Select the report path to copy it.");
+        }
+      };
+      function showMatrixResult(res, elapsed) {
+        const duration = (ms) => ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(2) + " s";
+        const passed = res.results.filter((r) => r.ok).length;
+        const summary = passed + " of " + res.results.length + " passed · " + duration(elapsed);
+        const list = $("matrixRows");
+        list.replaceChildren();
+        for (const row of res.results) {
+          const detail = document.createElement("details");
+          detail.className = "matrix-result";
+          const head = document.createElement("summary");
+          const target = document.createElement("strong");
+          target.className = row.ok ? "test-passed" : "test-failed";
+          target.textContent = (row.ok ? "Passed · " : "Failed · ") + row.target;
+          const info = document.createElement("span");
+          info.textContent = [
+            row.ok ? row.completed + (row.completed === 1 ? " step" : " steps") :
+              [row.failed_step ? "Step " + row.failed_step : "", row.tool].filter(Boolean).join(" · "),
+            Number.isFinite(row.duration_ms) ? duration(row.duration_ms) : "",
+          ].filter(Boolean).join(" · ");
+          head.append(target, info);
+          detail.append(head);
+          const line = (text, error = false) => {
+            const p = document.createElement("p");
+            p.textContent = text;
+            if (error) p.className = "test-failed";
+            detail.append(p);
+          };
+          if (row.error) line(row.error, true);
+          const files = row.evidence || {};
+          for (const key of ["screenshot", "log"]) {
+            if (files[key]) line(files[key]);
+            if (files[key + "_error"]) line(key + " unavailable · " + files[key + "_error"], true);
+          }
+          if (row.steps?.length) line(row.steps.map((s) =>
+            [s.step, s.tool, s.ok ? "Passed" : "Failed", duration(s.duration_ms)].join(" · ")).join("\n"));
+          detail.open = !row.ok || !!(files.screenshot_error || files.log_error);
+          if (detail.children.length > 1) list.append(detail);
+          else {
+            const plain = document.createElement("div");
+            plain.className = "matrix-result matrix-head";
+            plain.append(target, info);
+            list.append(plain);
+          }
+        }
+        $("matrixSummary").textContent = summary;
+        $("matrixSummary").className = res.ok ? "test-passed" : "test-failed";
+        $("matrixReportPath").textContent = res.report || "";
+        $("matrixPath").hidden = !res.report;
+        $("matrixReportError").textContent = res.report_error ? "Report unavailable · " + res.report_error : "";
+        $("matrixReportError").hidden = !res.report_error;
+        $("matrixRawResult").textContent = JSON.stringify(res, null, 2);
+        $("matrixDetails").open = false;
+        $("matrixReport").hidden = false;
+        if ($("matrixDialog").open) $("matrixReport").scrollIntoView({ block: "nearest" });
+        else notify(summary, !res.ok);
+      }
       $("matrixForm").onsubmit = async (e) => {
         e.preventDefault();
+        if (matrixBusy) return;
+        $("matrixManualCopy").hidden = $("matrixReport").hidden = true;
         try {
-          const targets = [
-            ...$("matrixTargets").querySelectorAll("input:checked"),
-          ].map((i) => i.value);
-          const steps = JSON.parse($("matrixSteps").value);
-          const res = JSON.parse(await call("run_matrix", { targets, steps }));
-          const rep = $("matrixReport");
-          rep.textContent = JSON.stringify(res, null, 2);
-          rep.hidden = false;
+          const args = matrixArgs();
+          matrixBusy = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
+          matrixStatus(args.targets.length === 1 ? "Running on one device…" :
+            "Running on " + args.targets.length + " devices…");
+          const started = performance.now();
+          const res = JSON.parse(await call("run_matrix", args));
+          matrixStatus("");
+          showMatrixResult(res, performance.now() - started);
           await refresh(false);
-          for (const target of targets) cards.get(target)?.requestPreview();
+          for (const target of args.targets) cards.get(target)?.requestPreview();
         } catch (err) {
-          notify(err, true);
+          if ($("matrixDialog").open) matrixStatus(err.message, true);
+          else notify(err, true);
+        } finally {
+          matrixBusy = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = false;
         }
       };
       async function scanDevices() {

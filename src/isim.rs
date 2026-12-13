@@ -293,6 +293,14 @@ impl Isim {
         self.ready = true;
         Ok(())
     }
+    /// Merged stdout and stderr of this session's latest app launch only.
+    pub fn logs(&mut self, lines: u16) -> Result<String> {
+        let mut result = self.call("logs", json!({"lines":lines.clamp(1, 1000)}))?;
+        match result["logs"].take() {
+            Value::String(text) => Ok(text),
+            _ => bail!("invalid isim app output"),
+        }
+    }
     fn tree(&mut self) -> Result<String> {
         let mut result = self.call("read", json!({}))?;
         match result["tree"].take() {

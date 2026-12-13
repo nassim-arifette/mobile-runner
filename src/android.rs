@@ -23,6 +23,9 @@ pub struct DeviceInfo {
     pub model: String,
     pub android_version: Option<String>,
     pub api: Option<u32>,
+    // The SDK image name can differ from the runtime SDK_INT on previews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_version: Option<String>,
     pub screen: Option<String>,
     pub abi: Option<String>,
     pub avd: Option<String>,
@@ -37,7 +40,14 @@ impl DeviceInfo {
             parts.push(self.model.clone());
         }
         match (&self.android_version, self.api) {
-            (Some(v), Some(api)) => parts.push(format!("Android {v} (API {api})")),
+            (Some(v), Some(api)) => {
+                let image = self.image_version.as_deref().filter(|s| s.contains('.'));
+                if let Some(version) = image {
+                    parts.push(format!("Android {v} (image {version})"));
+                } else {
+                    parts.push(format!("Android {v} (API {api})"));
+                }
+            }
             (Some(v), None) => parts.push(format!("Android {v}")),
             (None, Some(api)) => parts.push(format!("API {api}")),
             (None, None) => {}
@@ -60,17 +70,63 @@ fn api_to_android(api: u32) -> Option<&'static str> {
         35 => "15",
         36 => "16",
         37 => "17",
+        38 => "18",
         _ => return None,
     })
 }
 
 // sdkmanager names the base API 36 image android-36, while API 37
 // uses android-37.0. Preserve the minor release when selecting an image.
-fn image_version(api: u32, minor: u32) -> Result<String> {
+const RELEASES: &[(u32, u32, Option<&str>)] = &[
+    (38, 0, Some("beta1")),
+    (37, 2, None),
+    (37, 1, None),
+    (37, 0, None),
+    (36, 1, None),
+    (36, 0, None),
+    (35, 0, None),
+    (34, 0, None),
+    (33, 0, None),
+    (32, 0, None),
+    (31, 0, None),
+    (30, 0, None),
+    (29, 0, None),
+];
+
+fn image_version(api: u32, minor: u32, preview: Option<&str>) -> Result<String> {
+    ensure!(
+        RELEASES.contains(&(api, minor, preview)),
+        "unsupported Android release. See device_catalog for api, api_minor and preview"
+    );
+    let mut version = if minor != 0 || api >= 37 {
+        format!("{api}.{minor}")
+    } else {
+        api.to_string()
+    };
+    if let Some(tag) = preview {
+        version.push('-');
+        version.push_str(tag);
+    }
+    Ok(version)
+}
+
+fn image_variants(api: u32, minor: u32) -> &'static [&'static str] {
     match (api, minor) {
-        (29..=36, 0) => Ok(api.to_string()),
-        (36, 1) | (37, 0) => Ok(format!("{api}.{minor}")),
-        _ => bail!("supported Android APIs: 29 through 36, 36.1 and 37.0"),
+        (37, 1..) | (38.., _) => &["google_apis_ps16k", "google_apis_playstore_ps16k"],
+        (36, 1) => &[
+            "google_apis",
+            "google_apis_playstore",
+            "google_apis_ps16k",
+            "google_apis_playstore_ps16k",
+        ],
+        (35.., _) => &[
+            "default",
+            "google_apis",
+            "google_apis_playstore",
+            "google_apis_ps16k",
+            "google_apis_playstore_ps16k",
+        ],
+        _ => &["default", "google_apis", "google_apis_playstore"],
     }
 }
 
@@ -153,7 +209,11 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
             "hw.lcd.height" => h = Some(v.to_string()),
             "abi.type" if !v.is_empty() => info.abi = Some(v.to_string()),
             "image.sysdir.1" => {
-                if let Some((api, _)) = v.split(['/', '\\']).find_map(image_api) {
+                if let Some((dir, (api, _))) = v
+                    .split(['/', '\\'])
+                    .find_map(|dir| image_api(dir).map(|id| (dir, id)))
+                {
+                    info.image_version = dir.strip_prefix("android-").map(str::to_owned);
                     info.api = Some(api);
                     info.android_version = api_to_android(api).map(str::to_string);
                 }
@@ -206,6 +266,7 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
                 "model": info.model,
                 "android_version": info.android_version,
                 "api": info.api,
+                "image_version": info.image_version,
                 "screen": info.screen,
                 "abi": info.abi,
                 "summary": info.summary(),
@@ -221,7 +282,31 @@ fn cmdline_tool(name: &str) -> std::path::PathBuf {
         name.to_string()
     };
     for root in sdk_roots() {
-        for rel in ["cmdline-tools/latest/bin", "tools/bin"] {
+        // The SDK can install 22.0 alongside an older "latest" bootstrap.
+        // Prefer a new enough latest, otherwise use the known decimal-aware SDK.
+        let tools = root.join("cmdline-tools");
+        let latest = std::fs::read_to_string(tools.join("latest/source.properties"))
+            .ok()
+            .and_then(|text| {
+                text.lines().find_map(|line| {
+                    let (key, value) = line.split_once('=')?;
+                    if key.trim() != "Pkg.Revision" {
+                        return None;
+                    }
+                    value.trim().split('.').next()?.parse::<u32>().ok()
+                })
+            });
+        if latest.is_some_and(|version| version < 22) {
+            let upgraded = tools.join("22.0/bin").join(&bin);
+            if upgraded.is_file() {
+                return upgraded;
+            }
+        }
+        for rel in [
+            "cmdline-tools/latest/bin",
+            "cmdline-tools/22.0/bin",
+            "tools/bin",
+        ] {
             let p = root.join(rel).join(&bin);
             if p.is_file() {
                 return p;
@@ -367,42 +452,39 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
 }
 
 fn available_apis(installed: &[serde_json::Value], abi: &str) -> Vec<serde_json::Value> {
-    [
-        (37, 0),
-        (36, 1),
-        (36, 0),
-        (35, 0),
-        (34, 0),
-        (33, 0),
-        (32, 0),
-        (31, 0),
-        (30, 0),
-        (29, 0),
-    ]
-    .into_iter()
-    .map(|(api, minor)| {
-        let ver = api_to_android(api).unwrap_or("");
-        let version = image_version(api, minor).expect("supported catalog version");
-        let prefix = format!("system-images;android-{version};");
-        let installed_variants: Vec<String> = installed
-            .iter()
-            .filter(|img| {
-                img["package"]
-                    .as_str()
-                    .is_some_and(|p| p.starts_with(&prefix))
-                    && img["abi"].as_str() == Some(abi)
+    RELEASES
+        .iter()
+        .map(|&(api, minor, preview)| {
+            let ver = api_to_android(api).unwrap_or("");
+            let version = image_version(api, minor, preview).expect("supported catalog version");
+            let label = match (api, minor, preview) {
+                (38, 0, Some("beta1")) => "Android 18 Beta 1 (API 38.0)".to_owned(),
+                (37, 1.., _) => format!("Android {ver} QPR{minor} (API {version})"),
+                _ => format!("Android {ver} (API {version})"),
+            };
+            let variants = image_variants(api, minor);
+            let prefix = format!("system-images;android-{version};");
+            let installed_variants: Vec<String> = installed
+                .iter()
+                .filter(|img| {
+                    img["package"]
+                        .as_str()
+                        .is_some_and(|p| p.starts_with(&prefix))
+                        && img["abi"].as_str() == Some(abi)
+                })
+                .filter_map(|img| img["variant"].as_str().map(str::to_string))
+                .collect();
+            serde_json::json!({
+                "api": api,
+                "api_minor": minor,
+                "android_version": ver,
+                "label": label,
+                "preview": preview,
+                "variants": variants,
+                "installed_variants": installed_variants
             })
-            .filter_map(|img| img["variant"].as_str().map(str::to_string))
-            .collect();
-        serde_json::json!({
-            "api": api,
-            "api_minor": minor,
-            "android_version": ver,
-            "label": format!("Android {ver} (API {version})"),
-            "installed_variants": installed_variants
         })
-    })
-    .collect()
+        .collect()
 }
 
 pub fn catalog() -> serde_json::Value {
@@ -443,7 +525,8 @@ pub fn create_avd(
     device: &str,
     api: u32,
     minor: u32,
-    variant: &str,
+    preview: Option<&str>,
+    variant: Option<&str>,
     download: bool,
 ) -> Result<DeviceInfo> {
     ensure!(
@@ -454,10 +537,13 @@ pub fn create_avd(
         !device.is_empty() && !device.starts_with('-'),
         "invalid device profile"
     );
-    let version = image_version(api, minor)?;
+    let version = image_version(api, minor, preview)?;
+    let choices = image_variants(api, minor);
+    let variant = variant.unwrap_or(choices[0]);
     ensure!(
-        matches!(variant, "default" | "google_apis" | "google_apis_playstore"),
-        "variant must be default, google_apis, or google_apis_playstore"
+        choices.contains(&variant),
+        "Android image {version} requires one of: {}",
+        choices.join(", ")
     );
     let abi = host_abi();
     let pkg = format!("system-images;android-{version};{variant};{abi}");
@@ -1679,15 +1765,30 @@ mod tests {
         assert_eq!(image_api("android-36-ext19"), Some((36, 0)));
         assert_eq!(image_api("android-35"), Some((35, 0)));
         assert_eq!(image_api("android-37.bad"), None);
-        assert_eq!(image_version(37, 0)?, "37.0");
-        assert_eq!(image_version(36, 0)?, "36");
-        assert!(image_version(37, 2).is_err());
+        assert_eq!(image_version(37, 0, None)?, "37.0");
+        assert_eq!(image_version(36, 0, None)?, "36");
+        assert_eq!(image_version(37, 2, None)?, "37.2");
+        assert_eq!(image_version(38, 0, Some("beta1"))?, "38.0-beta1");
+        assert!(image_version(38, 0, None).is_err());
+        assert!(image_version(37, 2, Some("beta1")).is_err());
+        assert!(image_version(38, 0, Some("../other")).is_err());
+        assert_eq!(image_variants(37, 2)[0], "google_apis_ps16k");
+        assert!(!image_variants(37, 1).contains(&"google_apis"));
+        assert_eq!(image_api("android-38.0-beta1"), Some((38, 0)));
         let images = [
             serde_json::json!({"package":"system-images;android-37.0;google_apis;x86_64","abi":"x86_64","variant":"google_apis"}),
             serde_json::json!({"package":"system-images;android-36.1;default;x86_64","abi":"x86_64","variant":"default"}),
             serde_json::json!({"package":"system-images;android-36;default;arm64-v8a","abi":"arm64-v8a","variant":"default"}),
         ];
         let catalog = available_apis(&images, "x86_64");
+        assert_eq!(catalog[0]["preview"], "beta1");
+        assert_eq!(catalog[1]["label"], "Android 17 QPR2 (API 37.2)");
+        assert_eq!(catalog[1]["variants"][0], "google_apis_ps16k");
+        assert!(catalog[1]["installed_variants"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let catalog = &catalog[3..];
         assert_eq!(catalog[0]["label"], "Android 17 (API 37.0)");
         assert_eq!(catalog[0]["installed_variants"][0], "google_apis");
         assert_eq!(catalog[1]["label"], "Android 16 (API 36.1)");

@@ -56,6 +56,9 @@ class Fixture(BaseHTTPRequestHandler):
                 self.server.barrier.wait(timeout=8)
             caps = {} if device == "legacy" else {"pixelRatio": 3}
             return self.reply({"sessionId": device, "capabilities": caps})
+        if route.endswith("/se/log"):
+            assert self.body == {"type": "syslog"}
+            return self.reply([{"message":"first"}, {"message":"last"}])
         if self.command == "DELETE":
             return self.reply(None)
         if route.endswith("/execute/sync"):
@@ -149,6 +152,12 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
 
 
 class AppiumTests(unittest.TestCase):
+    def test_syslog_requested_once_on_demand(self):
+        replies, events = run_calls(("start_ios", {"device": "sim"}), ("device_logs", {"lines":1}),
+                                    ("stop", {}))
+        self.assertEqual(json.loads(replies[1]["content"][0]["text"]), {"engine":"Appium", "log":"last"})
+        self.assertEqual(sum(event["route"].endswith("/se/log") for event in events), 1)
+
     def test_only_retry_explicit_frontboard_refusal_after_simulator_install(self):
         install = ("install", {"path": "counter.app"})
         launch = lambda name: ("launch", {"id": "app." + name})

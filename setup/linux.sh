@@ -43,7 +43,7 @@ android)
     target="${image#system-images;}"
     target="${target%%;*}"
     meta="$ANDROID_AVD_HOME/$name.ini"
-    if [[ "$target" =~ ^android-[0-9]+\.[0-9]+$ && -f "$meta" ]] && grep -qx 'target=android-0' "$meta"; then
+    if [[ "$target" =~ ^android-[0-9]+\.[0-9]+(-beta[0-9]+)?$ && -f "$meta" ]] && grep -qx 'target=android-0' "$meta"; then
       # Command-line Tools 12.0 can misidentify decimal API levels.
       sed "s/^target=android-0$/target=$target/" "$meta" > "$meta.new"
       mv "$meta.new" "$meta"
@@ -55,7 +55,7 @@ android)
       mv "$cfg.new" "$cfg"
       {
         echo "disk.dataPartition.size = 6442450944"
-        if [[ "$image" == 'system-images;android-37.'* ]]; then
+        if [[ "$target" =~ ^android-3[78]\. ]]; then
           echo "hw.ramSize = 4096M"
         else
           echo "hw.ramSize = 1024M"

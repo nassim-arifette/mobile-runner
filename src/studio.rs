@@ -65,6 +65,10 @@ impl Client {
             // The timeout per boot is set on Studio, not this process.
             let seconds = (BOOT_QUEUE as u64 + 1) * 1800 + 60;
             request = request.timeout(std::time::Duration::from_secs(seconds));
+        } else if matches!(name, "run_matrix" | "start_ios" | "create_android_avd") {
+            // A matrix may span multiple independent device deadlines. Keep a
+            // finite transport timeout and never retry an ambiguous mutation.
+            request = request.timeout(std::time::Duration::from_secs(3600));
         }
         let result = request.send_json(json!({"name":name,"arguments":args}));
         let r = match result {

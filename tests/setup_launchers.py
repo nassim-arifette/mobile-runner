@@ -161,6 +161,13 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
         self.assertIn("hw.ramSize = 4096M", modern)
         self.assertIn("disk.dataPartition.size = 6442450944", modern)
         self.assertEqual((avds / "TestPixel17.ini").read_text().strip(), "target=android-37.0")
+        for version in ("37.2", "38.0-beta1"):
+            name = "TestPixel" + version
+            env.update(MOBILE_AVD=name, MOBILE_ANDROID_IMAGE=f"system-images;android-{version};google_apis_ps16k;x86_64")
+            subprocess.run(command + ["android"], input="user-choice\n", text=True, env=env,
+                           check=True, timeout=15)
+            self.assertIn("hw.ramSize = 4096M", (avds / f"{name}.avd/config.ini").read_text())
+            self.assertEqual((avds / f"{name}.ini").read_text().strip(), "target=android-" + version)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_reports_incompatible_qemu(self):

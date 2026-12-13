@@ -9,10 +9,12 @@ import plistlib
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -52,6 +54,54 @@ def send(fd, line):
         raise OSError("partial isim command, outcome unknown")
 
 
+class AppOutput:
+    """Keep only the last 64 KiB of a single isim run, including partial lines."""
+
+    LIMIT = 64 * 1024
+
+    def __init__(self, reader):
+        self.reader = reader
+        self.data = bytearray()
+        self.lock = threading.Lock()
+        self.worker = threading.Thread(target=self.drain, daemon=True)
+        self.worker.start()
+
+    def drain(self):
+        # A blocking read costs nothing while idle. Never wait for newlines,
+        # since an app can emit arbitrarily long lines or non-UTF-8 bytes.
+        with self.reader:
+            while True:
+                try:
+                    chunk = self.reader.recv(16384)
+                except OSError:
+                    return  # Keep the captured tail if the writer crashed.
+                if not chunk:
+                    return
+                with self.lock:
+                    self.data.extend(chunk)
+                    del self.data[:-self.LIMIT]
+
+    def finish(self):
+        self.worker.join(timeout=0.1)
+        if self.worker.is_alive():
+            # A descendant may have inherited the writer after the app exited.
+            try:
+                self.reader.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass  # EOF raced shutdown.
+            self.reader.close()
+            self.worker.join(timeout=0.2)
+
+    def tail(self, lines):
+        if type(lines) is not int or not 1 <= lines <= 1000:
+            raise ValueError("expected 1 to 1000 output lines")
+        with self.lock:
+            data = bytes(self.data)
+        if not data:
+            raise RuntimeError("no stdout or stderr captured for this isim launch")
+        return b"\n".join(data.splitlines()[-lines:]).decode("utf-8", "replace")
+
+
 class Device:
     def __init__(self, directory, binary, preset):
         self.root = Path(directory)
@@ -61,6 +111,7 @@ class Device:
         self.ready = False
         self.apps = {}
         self.process = self.fd = None
+        self.output = None
         self.serial = 0
 
     def query(self, flag):
@@ -74,7 +125,16 @@ class Device:
                 raise ValueError("oversized isim probe output")
             return data.decode().strip()
 
-    def close(self):
+    def close(self, keep_output=False):
+        try:
+            self.stop_process()
+        finally:
+            if self.output is not None:
+                self.output.finish()
+                if not keep_output:
+                    self.output = None
+
+    def stop_process(self):
         child, self.process = self.process, None
         if self.fd is not None:
             try:
@@ -111,12 +171,17 @@ class Device:
         self.close()
         fifo = self.root / "control"
         fifo.unlink(missing_ok=True)
-        self.process = subprocess.Popen(
-            [self.binary, "run", path, "--device", self.preset, "--headless", "--control", fifo],
-            cwd=self.root, env=self.env, start_new_session=True, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
         try:
+            # An anonymous Unix socket pair isolates this launch from the
+            # bridge's own stdio, other sessions, and device-wide logs.
+            reader, writer = socket.socketpair()
+            with writer:
+                self.output = AppOutput(reader)
+                self.process = subprocess.Popen(
+                    [self.binary, "run", path, "--device", self.preset, "--headless", "--control", fifo],
+                    cwd=self.root, env=self.env, start_new_session=True, stdin=subprocess.DEVNULL,
+                    stdout=writer, stderr=subprocess.STDOUT,
+                )
             deadline = time.monotonic() + 15
             while True:
                 try:
@@ -131,7 +196,7 @@ class Device:
             # Wait out the launch overlay before making the first frame available.
             self.control("wait 0.4")
         except Exception:
-            self.close()
+            self.close(keep_output=True)
             raise
 
     def control(self, command, capture=None):
@@ -159,7 +224,7 @@ class Device:
             return {}
         except (OSError, RuntimeError):
             # A timed-out gesture may already have run. Do not retry it.
-            self.close()
+            self.close(keep_output=True)
             raise
         finally:
             marker.unlink(missing_ok=True)
@@ -186,6 +251,12 @@ class Device:
         if method == "launch":
             self.launch(params["id"])
             return {}
+        if method == "logs":
+            if self.output is None:
+                raise RuntimeError("launch an app before reading isim output")
+            if self.process is not None and self.process.poll() is not None:
+                self.output.finish()
+            return {"logs": self.output.tail(params["lines"])}
         if method == "read":
             return self.control("dump", "txt")
         if method == "shot":

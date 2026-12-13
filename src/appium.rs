@@ -518,6 +518,17 @@ impl Appium {
         )?;
         value(status, &bytes)
     }
+    pub fn syslog(&self, lines: u16) -> Result<String> {
+        // Appium 3 exposes the Selenium log endpoint. Asking for the log can
+        // consume buffered entries, so never retry if the request fails.
+        let result = self.call("POST", "/se/log", Some(json!({"type":"syslog"})))?;
+        let entries = result.as_array().context("invalid Appium syslog")?;
+        Ok(entries[entries.len().saturating_sub(usize::from(lines))..]
+            .iter()
+            .filter_map(|entry| entry["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
     pub fn mobile(&mut self, command: &str, args: Value) -> Result<Value> {
         let installed = self.local.as_mut().and_then(|s| s.installed_at.take());
         if let ("launchApp", Some(at), Some(id)) = (command, installed, args["bundleId"].as_str()) {

@@ -38,6 +38,8 @@ class Element {
   removeAttribute() {}
   setPointerCapture() {}
   focus() {}
+  select() {}
+  scrollIntoView() {}
   remove() {}
 }
 
@@ -45,6 +47,7 @@ class Element {
 async function studio(rate, reply, devices = {}, sessions = []) {
   let now = 0;
   const timers = new Map(), requests = [], urls = new Set();
+  const clipboard = { async writeText(value) { this.text = value; } };
   const root = new Element();
   root.querySelector("fBackend").value = "boot_vphone";
   root.querySelector("fps").value = String(rate);
@@ -58,7 +61,7 @@ async function studio(rate, reply, devices = {}, sessions = []) {
     addEventListener() {},
   };
   const ctx = vm.createContext({
-    document, location: { hash: "#test" }, devicePixelRatio: 1,
+    document, location: { hash: "#test" }, devicePixelRatio: 1, navigator: { clipboard },
     matchMedia: () => ({ addEventListener() {} }),
     IntersectionObserver: class {
       constructor(cb) { this.cb = cb; }
@@ -102,7 +105,7 @@ async function studio(rate, reply, devices = {}, sessions = []) {
     }
     now = end;
   }
-  return { add, tick, requests, urls, document, ...api };
+  return { add, tick, requests, urls, clipboard, document, ...api };
 }
 
 const unchanged = () => new Response(null, { status: 204 });
@@ -117,6 +120,160 @@ const prepared = {
 };
 const submit = { preventDefault() {} };
 const pairResult = () => Response.json({ results: [{ ok: true }, { ok: true }] });
+
+const matrixSessions = [
+  { engine: "Android", target: "qa <build>" },
+  { engine: "isim", target: "__proto__" },
+  { engine: "vphone", target: "standby" },
+];
+
+test("Guided tests copy and run the same platform-scoped scenario, then show local evidence", async () => {
+  const report = "C:\\QA files\\report.json";
+  const result = { ok: false, report, results: [
+    { target: "qa <build>", ok: true, completed: 6, duration_ms: 1789,
+      steps: [{ step: 1, tool: "wait_ready", ok: true, duration_ms: 70 }] },
+    { target: "__proto__", ok: false, failed_step: 7, tool: "tap_element", error: "<missing>",
+      duration_ms: 33, steps: [{ step: 7, tool: "tap_element", ok: false, duration_ms: 18 }],
+      evidence: { screenshot: "target-2.png", log_error: "logs not available" } },
+  ] };
+  const ui = await studio(0, () => Response.json(result), {}, matrixSessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const [android, ios, standby] = $("matrixTargets").querySelectorAll("input");
+  assert.equal(android.checked && ios.checked, true);
+  standby.checked = false;
+  standby.onchange();
+  assert.match($("matrixIosHint").textContent, /isim.*\.app/);
+  assert.doesNotMatch($("matrixIosHint").textContent, /vphone/);
+  assert.equal($("matrixEvidence").value, "failure");
+  assert.equal($("matrixLogs").checked, false);
+  $("matrixAndroidId").value = " org.demo.a ";
+  $("matrixAndroidPath").value = "C:\\Builds\\App 1.apk";
+  $("matrixIosId").value = "org.demo.ios";
+  $("matrixIosPath").value = "counter.app";
+  $("matrixBefore").value = "Count 0";
+  $("matrixTap").value = "Count 0";
+  $("matrixExpected").value = "Count 1";
+  await $("copyScenario").onclick();
+  const args = {
+    targets: ["qa <build>", "__proto__"],
+    steps: [
+      { name: "wait_ready", arguments: {} },
+      { name: "install", arguments: { path: "C:\\Builds\\App 1.apk" }, only: ["qa <build>"] },
+      { name: "launch", arguments: { id: "org.demo.a" }, only: ["qa <build>"] },
+      { name: "install", arguments: { path: "counter.app" }, only: ["__proto__"] },
+      { name: "launch", arguments: { id: "org.demo.ios" }, only: ["__proto__"] },
+      { name: "wait_for", arguments: { label: "Count 0", timeout_ms: 30000 } },
+      { name: "tap_element", arguments: { label: "Count 0" } },
+      { name: "wait_for", arguments: { label: "Count 1", timeout_ms: 30000 } },
+    ],
+    evidence: { when: "failure", logs: false },
+  };
+  assert.deepEqual(JSON.parse(ui.clipboard.text), [{ name: "run_matrix", arguments: args }]);
+  assert.equal(ui.requests.length, 0);
+  await $("matrixForm").onsubmit(submit);
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.requests[0].name, "run_matrix");
+  assert.deepEqual(ui.requests[0].arguments, args);
+  assert.match($("matrixSummary").textContent, /1 of 2 passed/);
+  assert.equal($("matrixReportPath").textContent, report);
+  const [ok, fail] = $("matrixRows").children;
+  assert.equal(ok.children[0].children[0].textContent, "Passed · qa <build>");
+  assert.match(ok.children[0].children[1].textContent, /1\.79 s/);
+  assert.equal(fail.open, true);
+  assert.match(fail.children[0].children[1].textContent, /Step 7.*tap_element.*33 ms/);
+  assert.match(fail.children.map((c) => c.textContent).join(" "), /<missing>.*target-2.png.*logs not available.*18 ms/);
+  await $("copyReportPath").onclick();
+  assert.equal(ui.clipboard.text, report);
+});
+
+test("Guided tests validate selected engines, launch installed apps, and scope log consent", async () => {
+  const ui = await studio(0, () => Response.json({
+    ok: true, report_error: "disk full", results: [{ target: "standby", ok: true, completed: 2 }],
+  }), {}, matrixSessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const [android, ios, standby] = $("matrixTargets").querySelectorAll("input");
+  android.checked = ios.checked = standby.checked = false;
+  android.onchange();
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /Select 1/);
+  assert.equal($("matrixAndroid").hidden, true);
+  ios.checked = true;
+  ios.onchange();
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /bundle ID/);
+  $("matrixIosId").value = "com.example.demo";
+  $("matrixIosPath").value = "wrong.ipa";
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /built with isim/);
+  $("matrixIosPath").value = "";
+  ios.checked = false;
+  standby.checked = true;
+  standby.onchange();
+  $("matrixEvidence").value = "always";
+  $("matrixLogs").checked = true;
+  $("matrixLogs").onchange();
+  assert.equal($("matrixProcessField").hidden, false);
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /process name/);
+  assert.equal(ui.requests.length, 0);
+  $("matrixProcess").value = "MyApp";
+  await $("matrixForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[0].arguments, {
+    targets: ["standby"],
+    steps: [
+      { name: "wait_ready", arguments: {} },
+      { name: "launch", arguments: { id: "com.example.demo" }, only: ["standby"] },
+    ],
+    evidence: { when: "always", logs: true, process: "MyApp" },
+  });
+  assert.match($("matrixReportError").textContent, /disk full/);
+  assert.equal($("matrixPath").hidden, true);
+  $("matrixEvidence").value = "off";
+  $("matrixEvidence").onchange();
+  assert.equal($("matrixLogs").checked, false);
+  assert.equal($("matrixProcessField").hidden, true);
+  await $("copyScenario").onclick();
+  assert.equal(JSON.parse(ui.clipboard.text)[0].arguments.evidence, undefined);
+});
+
+test("Advanced steps remain editable and opt out of evidence by default, with no duplicate run", async () => {
+  let resolve;
+  const ui = await studio(0, () => new Promise((done) => { resolve = done; }), {}, [matrixSessions[0]]);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("matrixAdvanced").onclick();
+  assert.equal($("matrixJson").hidden, false);
+  assert.equal($("matrixEvidence").value, "off");
+  assert.equal($("matrixLogs").disabled, true);
+  $("matrixSteps").value = "[]";
+  await $("matrixForm").onsubmit(submit);
+  assert.equal(ui.requests.length, 0);
+  const steps = [{ name: "press_key", arguments: { key: "home" } }];
+  $("matrixSteps").value = JSON.stringify(steps);
+  ui.clipboard.writeText = async () => { throw new Error("blocked"); };
+  await $("copyScenario").onclick();
+  assert.equal($("matrixManualCopy").hidden, false);
+  const args = { targets: ["qa <build>"], steps };
+  assert.deepEqual(JSON.parse($("matrixScenario").value), [{ name: "run_matrix", arguments: args }]);
+  const running = $("matrixForm").onsubmit(submit);
+  assert.equal($("submitMatrix").disabled, true);
+  await $("matrixForm").onsubmit(submit);
+  assert.equal(ui.requests.length, 1);
+  assert.deepEqual(ui.requests[0].arguments, args);
+  resolve(new Response("not connected", { status: 500 }));
+  await running;
+  assert.equal($("submitMatrix").disabled, false);
+  assert.equal($("matrixStatus").textContent, "not connected");
+  $("matrixGuided").onclick();
+  assert.equal($("matrixEvidence").value, "failure");
+  assert.equal($("matrixSteps").value, JSON.stringify(steps));
+  ui.cards.clear();
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /device changed/);
+  assert.equal(ui.requests.length, 1);
+});
 
 async function openAndroidCatalog(images, variant = "default") {
   const android = {
@@ -179,7 +336,8 @@ test("Android falls back to the newest installed API and requires opt-in per mis
   assert.equal($("cApi").value, "37");
   assert.equal($("cDownload").checked, false);
   assert.equal($("cDownload").required, true);
-  assert.match($("cAndroidHint").textContent, /license.*4 GiB.*2\.14 GB/);
+  assert.match($("cAndroidHint").textContent, /license.*4 GiB/);
+  assert.doesNotMatch($("cAndroidHint").textContent, /\d GB/);
   $("cDownload").checked = true;
   $("cApi").value = "35";
   $("cApi").onchange();
@@ -192,6 +350,92 @@ test("Android falls back to the newest installed API and requires opt-in per mis
   assert.deepEqual(requests.at(-1).arguments, {
     name: "pixel_7_pro_API37", device: "pixel_7_pro", api: 37, variant: "google_apis", download: true,
   });
+});
+
+const pages16k = ["google_apis_ps16k", "google_apis_playstore_ps16k"];
+const androidPreview = {
+  api: 38, api_minor: 0, preview: "beta1", label: "Android 18 Beta 1 (API 38.0)",
+  variants: pages16k, installed_variants: ["google_apis_ps16k"],
+};
+const qpr = (minor, installed = []) => ({
+  api: 37, api_minor: minor, label: "Android 17 QPR" + minor + " (API 37." + minor + ")",
+  variants: pages16k, installed_variants: installed,
+});
+
+test("QPR images preserve the chosen Google image family and send exact SDK package variants", async () => {
+  const firstOpen = await openAndroidCatalog([
+    androidPreview, qpr(2, ["google_apis_ps16k"]),
+    { api: 37, label: "Android 17", variants: ["google_apis","google_apis_ps16k","default"],
+      installed_variants: ["google_apis","default"] },
+  ], "");
+  assert.equal(firstOpen.$("cApi").value, "37.2");
+  assert.equal(firstOpen.$("cVariant").value, "google_apis_ps16k");
+  assert.equal(firstOpen.$("cDownload").disabled, true);
+  firstOpen.$("cApi").value = "37";
+  firstOpen.$("cApi").onchange();
+  assert.equal(firstOpen.$("cVariant").value, "google_apis");
+  assert.equal(firstOpen.$("cDownload").disabled, true);
+  firstOpen.$("cVariant").value = "google_apis_ps16k";
+  firstOpen.$("cVariant").onchange();
+  assert.equal(firstOpen.$("cVariant").value, "google_apis_ps16k");
+  assert.equal(firstOpen.$("cDownload").required, true);
+  const { $, requests } = await openAndroidCatalog([
+    androidPreview, qpr(2), qpr(1, ["google_apis_playstore_ps16k"]),
+    { api: 37, label: "Android 17 (API 37.0)", variants: ["google_apis", "google_apis_playstore", "default"],
+      installed_variants: ["google_apis_playstore"] },
+  ], "google_apis_playstore");
+  assert.equal($("cApi").value, "37.1");
+  assert.equal($("cVariant").value, "google_apis_playstore_ps16k");
+  assert.equal($("cDownload").disabled, true);
+  assert.match($("cAndroidHint").textContent, /16 KB.*4 GiB/);
+  $("cApi").value = "37";
+  $("cApi").onchange();
+  assert.equal($("cVariant").value, "google_apis_playstore");
+  $("cVariant").value = "google_apis";
+  $("cVariant").onchange();
+  $("cDownload").checked = true;
+  $("cApi").value = "37.2";
+  $("cApi").onchange();
+  assert.equal($("cVariant").value, "google_apis_ps16k");
+  assert.deepEqual($("cVariant").children.map((o) => o.value), pages16k);
+  assert.equal($("cDownload").checked, false);
+  $("cVariant").value = "default";
+  await $("createAndroidForm").onsubmit(submit);
+  assert.equal(requests.length, 1);
+  $("cVariant").value = "google_apis_ps16k";
+  $("cDownload").checked = true;
+  await $("createAndroidForm").onsubmit(submit);
+  assert.deepEqual(requests.at(-1).arguments, {
+    name: "pixel_7_pro_API37.2", device: "pixel_7_pro", api: 37, api_minor: 2,
+    variant: "google_apis_ps16k", download: true,
+  });
+});
+
+test("Android 18 Beta 1 always requires an explicit selection, even after reopening", async () => {
+  const { $, requests } = await openAndroidCatalog([androidPreview, qpr(2), qpr(1)], "google_apis");
+  assert.equal($("cApi").value, "37.2");
+  assert.equal($("cVariant").value, "google_apis_ps16k");
+  assert.match($("cApi").children[0].textContent, /Android 18 Beta 1/);
+  $("cApi").value = "38.0-beta1";
+  $("cApi").onchange();
+  assert.match($("cAndroidHint").textContent, /preview.*16 KB.*4 GiB/);
+  assert.equal($("cDownload").disabled, true);
+  await $("createAndroidForm").onsubmit(submit);
+  assert.deepEqual(requests.at(-1).arguments, {
+    name: "pixel_7_pro_API38.0-beta1", device: "pixel_7_pro", api: 38, preview: "beta1",
+    variant: "google_apis_ps16k", download: false,
+  });
+  await $("emptyAdd").onclick();
+  assert.equal($("cApi").value, "37.2");
+  assert.equal($("cName").value, "pixel_7_pro_API37.2");
+  const previewOnly = await openAndroidCatalog([androidPreview]);
+  assert.equal(previewOnly.$("cApi").value, "");
+  assert.equal(previewOnly.$("submitCreateA").disabled, true);
+  await previewOnly.$("createAndroidForm").onsubmit(submit);
+  assert.equal(previewOnly.requests.length, 1);
+  previewOnly.$("cApi").value = "38.0-beta1";
+  previewOnly.$("cApi").onchange();
+  assert.equal(previewOnly.$("submitCreateA").disabled, false);
 });
 
 test("Appium sends preinstalled WDA settings only with a UDID and both strings", async () => {
@@ -347,6 +591,25 @@ test("Only Find starts local phone discovery, and the user chooses the requested
     const args = ui.requests[1].arguments;
     assert.equal((pair ? args.ios : args).x86sim, "qa");
   }
+});
+
+test("x86Sim host diagnostics require a click and do not start a phone", async () => {
+  const ui = await studio(0, () => Response.json({
+    ready: false, phones: [], checks: [
+      {name: "Processor", level: "ok", detail: "cpu"},
+      {name: "Runtimes", level: "fail", detail: "none installed", fix: "Review SDK terms"},
+    ],
+  }), prepared);
+  const $ = ui.document.getElementById;
+  await $("pairBtn").onclick();
+  const [, , check, report] = $("pairPhoneOptions").children.at(-1).children;
+  assert.equal(ui.requests.length, 0);
+  await check.onclick();
+  assert.deepEqual(ui.requests.map((req) => req.name), ["check_x86sim"]);
+  assert.equal(report.hidden, false);
+  assert.match(report.children[0].textContent, /requirements are missing/);
+  assert.match(report.children[1].children[0].textContent, /Missing · Runtimes/);
+  assert.equal(check.disabled, false);
 });
 
 test("A failed or empty x86Sim scan leaves the manually entered name available", async () => {

@@ -10,14 +10,17 @@ import socket
 import socketserver
 import statistics
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from android import frame
-from protocol import Agent
+from protocol import Agent, BINARY
 
 
 def packet(stream, data):
@@ -69,7 +72,9 @@ class Adb(socketserver.StreamRequestHandler):
                 return
             out = f'<node text="{serial}" bounds="[10,20][30,40]"/>'.encode()
         elif command == "screencap -p":
-            out = frame(serial)
+            out = b"invalid" if serial == "bad-frame" else frame(serial)
+        elif command.startswith("logcat -d -t "):
+            out = f"system {serial}\napp {serial}\n".encode()
         elif command == "input tap 8 8":
             self.wfile.write(packet(2, b"not allowed") + packet(3, b"\x01"))
             return
@@ -90,6 +95,9 @@ class Adb(socketserver.StreamRequestHandler):
 
 class AndroidSocketTest(unittest.TestCase):
     def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
         server = socketserver.TCPServer(("127.0.0.1", 0), Adb)
         self.calls = server.calls = []
         self.failures = server.dump_failures = []
@@ -102,6 +110,7 @@ class AndroidSocketTest(unittest.TestCase):
                 "ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{server.server_address[1]}",
                 "MOBILE_ANDROID_ADB_DIRECT": "1",
                 "MOBILE_IDLE_PAUSE_SECS": "0",
+                "MOBILE_RUNNER_HOME": home.name,
                 "PATH": "",  # No SDK tools on the search path.
             })
         self.addCleanup(self.agent.close)
@@ -110,6 +119,71 @@ class AndroidSocketTest(unittest.TestCase):
         result = self.agent.tool(name, **args)
         self.assertNotIn("isError", result)
         return result["content"][0]
+
+    def test_cli_joins_live_studio_and_collects_failed_target_once(self):
+        url = self.agent.proc.stderr.readline().strip().split()[-1]
+        self.tool("attach_android", serial="alpha", target="../untrusted")
+        self.tool("attach_android", serial="beta", target="ok")
+        targets = ["../untrusted", "ok"]
+        steps = [{"name": "tap", "arguments": {"x": 9, "y": 9}, "only": targets[:1]},
+                 {"name": "tap", "arguments": {"x": 3, "y": 2}}]
+        scenario = self.home / "scenario.json"
+        args = dict(targets=targets, steps=steps, snapshot={}, evidence={"when": "failure", "logs": True})
+        scenario.write_text(json.dumps([{"name": "run_matrix", "arguments": args}]))
+        child = subprocess.run([BINARY, "run", "--join", str(scenario)], capture_output=True,
+                               timeout=15, env=dict(os.environ, MOBILE_STUDIO_URL=url))
+        self.assertNotEqual(child.returncode, 0)
+        self.assertIn(b"run_matrix failed", child.stderr)
+        result = json.loads(child.stdout)["result"]
+        self.assertFalse(result["ok"])
+        report = Path(result["report"])
+        self.assertEqual(report.parent.parent.resolve(), (self.home / "reports").resolve())
+        self.assertEqual(report.name, "report.json")
+        saved = json.loads(report.read_bytes())
+        failed, passed = saved["results"]
+        self.assertEqual(failed["failed_step"], 1)
+        self.assertEqual(failed["steps"][0]["tool"], "tap")
+        self.assertFalse(failed["steps"][0]["ok"])
+        self.assertEqual(passed["steps"][0]["step"], 2)
+        self.assertIn("duration_ms", passed)
+        self.assertNotIn("evidence", passed)
+        self.assertNotIn("snapshot", passed)
+        self.assertIn("snapshot", result["results"][1])
+        self.assertEqual(failed["evidence"], {"screenshot": "target-1.png", "log": "target-1.log"})
+        self.assertEqual((report.parent / "target-1.png").read_bytes(), frame("alpha"))
+        self.assertIn("app alpha", (report.parent / "target-1.log").read_text())
+        self.assertEqual(self.calls.count(("alpha", "input tap 9 9")), 1)
+        self.assertNotIn(("alpha", "input tap 3 2"), self.calls)
+        self.assertEqual(self.calls.count(("beta", "input tap 3 2")), 1)
+        self.assertNotIn(("beta", "screencap -p"), self.calls)
+        self.assertEqual(len(json.loads(self.tool("sessions")["text"])), 2)
+
+    def test_optional_evidence_and_capture_failures_do_not_replay_actions(self):
+        self.tool("attach_android", serial="bad-frame")
+        steps = [{"name": "tap", "arguments": {"x": 1, "y": 3}}]
+        def run(**options):
+            return json.loads(self.tool("run_matrix", targets=["main"], steps=steps, **options)["text"])
+        self.assertNotIn("steps", run()["results"][0])
+        self.assertNotIn("report", run(evidence={}))
+        self.assertFalse((self.home / "reports").exists())
+        first = run(evidence={"when": "always"})
+        second = run(evidence={"when": "always"})
+        self.assertNotEqual(first["report"], second["report"])
+        self.assertTrue(first["ok"])
+        self.assertIn("screenshot_error", first["results"][0]["evidence"])
+        self.assertEqual(self.calls.count(("bad-frame", "input tap 1 3")), 4)
+        self.assertFalse(any(command.startswith("logcat") for _, command in self.calls))
+        data = json.loads(self.tool("device_logs", lines=1)["text"])
+        self.assertEqual(data, {"engine":"Android", "log":"app bad-frame"})
+
+    def test_evidence_directory_error_preserves_matrix_result(self):
+        self.tool("attach_android", serial="alpha")
+        (self.home / "reports").write_text("busy")
+        result = json.loads(self.tool("run_matrix", targets=["main"], evidence={"when":"always"},
+                            steps=[{"name":"tap","arguments":{"x":1,"y":1}}])["text"])
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["report_error"])
+        self.assertEqual(self.calls.count(("alpha", "input tap 1 1")), 1)
 
     def test_transient_root_retries_only_the_read(self):
         self.tool("attach_android", serial="notes")

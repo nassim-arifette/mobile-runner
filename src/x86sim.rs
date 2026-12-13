@@ -107,6 +107,71 @@ impl Mcp {
     }
 }
 
+// Explicit check only. Starting WSL and probing Vulkan on each Studio refresh
+// would be expensive. A missing runtime is a useful report, not an RPC error.
+pub fn check_host() -> Result<Value> {
+    let response = Mcp::open()?.call("host_check", json!({"aot":false}), RPC_TIMEOUT)?;
+    host_report(&response["structuredContent"])
+}
+
+fn host_report(data: &Value) -> Result<Value> {
+    ensure!(
+        data["schema"] == 1 && data["ready"].is_boolean(),
+        "invalid x86Sim host_check report"
+    );
+    // Omit the duplicate prose report, paths, queue owners and GPU sockets.
+    let mut report = json!({"schema":1,"ready":data["ready"]});
+    let mut truncated = false;
+    for key in ["checks", "phones"] {
+        let rows = data[key]
+            .as_array()
+            .with_context(|| format!("missing x86Sim host_check {key}"))?;
+        truncated |= rows.len() > 64;
+        let mut items = Vec::new();
+        for row in rows.iter().take(64) {
+            ensure!(
+                row["name"].is_string() && row["level"].is_string() && row["detail"].is_string(),
+                "invalid x86Sim host_check {key} row"
+            );
+            let mut item = json!({});
+            for field in ["name", "level", "detail", "fix", "model", "os", "state"] {
+                if let Some(s) = row[field].as_str() {
+                    let clipped = diagnostic(&row[field]);
+                    truncated |= clipped.len() < s.len();
+                    item[field] = Value::String(clipped);
+                }
+            }
+            if key == "phones" {
+                item["home"] = json!(row["home"].as_bool());
+                item["responsive"] = json!(row["responsive"].as_bool());
+            }
+            items.push(item);
+        }
+        report[key] = Value::Array(items);
+    }
+    let limits = &data["limits"];
+    if let Some(can_boot) = limits["can_boot"].as_bool() {
+        let reasons = limits["reasons"]
+            .as_array()
+            .context("missing x86Sim limit reasons")?;
+        truncated |= reasons.len() > 8;
+        let reasons: Vec<_> = reasons
+            .iter()
+            .take(8)
+            .map(|reason| {
+                let clipped = diagnostic(reason);
+                truncated |= reason.as_str().is_some_and(|s| clipped.len() < s.len());
+                clipped
+            })
+            .collect();
+        report["limits"] = json!({"can_boot":can_boot,"reasons":reasons});
+    }
+    if truncated {
+        report["truncated"] = json!(true);
+    }
+    Ok(report)
+}
+
 pub fn list_phones() -> Result<Value> {
     // phones_list deliberately spends one second sampling CPU, even with no
     // devices. The picker only needs names and installed runtimes. Keep the
@@ -181,6 +246,7 @@ pub struct X86Sim {
     pub phone: String,
     client: Mcp,
     started: bool,
+    last_launch: Option<String>,
     _lock: File,
 }
 
@@ -198,6 +264,7 @@ impl X86Sim {
             phone: phone.into(),
             client: Mcp::open()?,
             started: false,
+            last_launch: None,
             _lock: lock,
         };
         let mut first = true;
@@ -279,7 +346,26 @@ impl X86Sim {
 
     pub fn launch(&mut self, id: &str) -> Result<()> {
         ensure!(!id.trim().is_empty(), "bundle id required");
+        // A crash during startup is reported as an app_launch failure. Keep
+        // that bundle available for diagnostics without launching it again.
+        self.last_launch = Some(id.to_owned());
         self.action("app_launch", json!({"bundle_id":id}))
+    }
+
+    pub fn logs(&mut self, lines: u16) -> Result<String> {
+        let id = self
+            .last_launch
+            .as_deref()
+            .context("no x86Sim launch request in this session to identify the app for logs")?;
+        let lines = lines.clamp(1, 1000);
+        let args =
+            json!({"bundle_id":id,"lines":lines,"translator":lines.min(20),"relaunch":false});
+        let reply = self.call("app_logs", args, RPC_TIMEOUT)?;
+        let log = reply["structuredContent"]["log"]
+            .as_str()
+            .context("missing x86Sim app log")?;
+        // recent_logs bounds the combined translator, crash and app output.
+        Ok(log.to_owned())
     }
 
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
@@ -465,6 +551,23 @@ fn element(row: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_report_bounds_diagnostics_and_requires_real_readiness() -> Result<()> {
+        let phone = json!({"name":"qa","level":"ok","detail":"off","home":false,
+            "responsive":null,"state":"off","path":"/private/path"});
+        let mut data = json!({"schema":1,"ready":true,"phones":vec![phone; 65],
+            "checks":[{"name":"GPU","level":"warn","detail":"é".repeat(1030)}]});
+        let report = host_report(&data)?;
+        assert_eq!(report["truncated"], true);
+        assert_eq!(report["phones"].as_array().unwrap().len(), 64);
+        assert_eq!(report["phones"][0]["home"], false);
+        assert!(report["phones"][0].get("path").is_none());
+        assert_eq!(report["checks"][0]["detail"], "é".repeat(1024));
+        data["ready"] = json!("true");
+        assert!(host_report(&data).is_err());
+        Ok(())
+    }
 
     #[test]
     fn exactly_one_installed_phone_and_one_local_owner() -> Result<()> {

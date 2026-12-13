@@ -120,7 +120,9 @@ impl Job {
             Some("create_android_avd" | "delete_android_avd" | "clone_vphone") => {
                 vec![String::new()]
             }
-            Some("devices" | "device_catalog" | "sessions" | "list_x86sim") => vec![],
+            Some("devices" | "device_catalog" | "sessions" | "list_x86sim" | "check_x86sim") => {
+                vec![]
+            }
             _ => vec![args["target"].as_str().unwrap_or("main").to_owned()],
         };
         Self { request, targets }

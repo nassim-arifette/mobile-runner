@@ -51,6 +51,7 @@ jobs:
           bin=target/release/mobile-runner
           if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
           python tests/protocol.py "$bin"
+          python -B tests/isim_output.py
           if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
           for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
             if [[ -f "$test" ]]; then echo "Running $test"; python -u "$test" "$bin"; fi
@@ -62,7 +63,7 @@ jobs:
         run: python tests/setup_launchers.py
       - name: Static checks
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: List devices through the released x86Sim MCP server without an Apple runtime
+      - name: Check host and list devices through x86Sim without an Apple runtime
         if: runner.os == 'Linux'
         timeout-minutes: 5
         run: |
@@ -79,6 +80,8 @@ jobs:
           export MOBILE_X86SIM_BIN="$work/squashfs-root/AppRun"
           "$bin" list-x86sim | tee phones.json
           python -c 'import json; d=json.load(open("phones.json")); assert isinstance(d["phones"],list) and not any(p.get("installed") for p in d["phones"])'
+          "$bin" check-x86sim >host.json
+          python -c 'import json; d=json.load(open("host.json")); assert d["schema"] == 1 and d["ready"] is False and d["checks"] and not d["phones"]'
       - name: Run the counter on two Android 35 emulators with KVM
         if: runner.os == 'Linux'
         timeout-minutes: 12

@@ -43,6 +43,19 @@ Only the selected accessibility page is compared. A change can be unrelated to t
 
 Call `stop` per target. An owned Android emulator stops. A vphone session detaches and leaves its VM running. Save its endpoint and control for `attach_vphone`. Stopping the last local Appium session releases the server. Xcode can keep the simulator booted.
 
+## Test your own builds in Studio
+
+1. Start one or more local devices. Open **Run test** and select up to eight active targets.
+2. In **Guided**, supply an Android package name and/or iOS bundle ID. Give the local build path for each platform or leave it blank to launch an installed app. Use absolute paths when possible. Use **Advanced JSON** for per-device builds or more actions.
+3. Optionally enter a label to wait for, a control to tap and a result to verify. For the counter example use `Count 0`, `Count 0`, then `Count 1`. Each wait allows 30 seconds. Only the expected label verifies the outcome.
+4. Choose when to save screenshots, then run the test. Each target stops at its first error. Other targets continue. Use **Copy path** to locate the report, or **Copy scenario** to save the same test as a JSON file.
+
+To run the copied test on the existing sessions, set `MOBILE_STUDIO_URL` in the calling process to the full local URL from **Agent setup**, including the secret fragment. Keep it private. Run `mobile-runner run --join test.json`. The client reads the scenario locally and Studio resolves any relative build paths. The sessions remain available unless the scenario calls `stop`. The CLI writes the matrix result before exiting with an error on a failed assertion. After a lost connection inspect the device before retrying an action.
+
+For MCP clients, use `run_matrix` with the copied arguments. The optional `evidence` object accepts `{"when":"failure","logs":false}` (the guided default) or `{"when":"always"}`. Omitting it disables both file output and per-step timings. A successful failure-only run creates no directory. Otherwise the response includes `report` pointing to `reports/run-*/report.json` inside `MOBILE_RUNNER_HOME`, by default `%LOCALAPPDATA%/mobile-runner` or `~/.local/share/mobile-runner`. Each selected target gets a PNG and optional log under the same session lock. Check `report_error`, `screenshot_error` and `log_error` separately from the step result. Step durations exclude evidence collection.
+
+Treat reports as private. Screenshots, diagnostic errors and logs may contain sensitive information. The JSON file omits step arguments and accessibility snapshots. Logs are off by default. To inspect recent output directly call `device_logs` with `target` and optional `lines` (default 80, up to 1000 lines and 64 KiB). Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. isim exposes the last launch's stdout and stderr. x86Sim reads the most recent launch request without relaunching the app. vphone samples two seconds and requires the executable name in `process` or `evidence.process`.
+
 ## Run the same test on Android and iPhone
 
 The [paired counter](examples/pair-counter.json) installs two native builds with the same application ID, waits for **Count 0**, taps it and requires **Count 1** on both devices. The CLI writes one screenshot per target. On a Mac with a disposable Android 15 AVD, Android SDK 35, Xcode, a compatible iPhone simulator (iOS 17+) and the local XCUITest driver, run from the project root:
@@ -89,16 +102,19 @@ Omit `--pair --apk artifacts/counter.apk` to exercise just the isim app. The sam
 
 ## Pick an Android release
 
-Studio's **Create phone** dialog and the `create_android_avd` tool distinguish the base Android 16 image (API 36), its API 36.1 update and Android 17 (API 37.0). SDK platform packages and bootable system images have separate release schedules. The local SDK must offer an image for your CPU and the selected variant.
+Studio's **Create phone** dialog and `create_android_avd` distinguish major releases, quarterly updates and explicit previews. Use `device_catalog` to see the variants and installed packages for your CPU. Availability depends on the local SDK. [Android 17 QPR2](https://developer.android.com/about/versions/17/qpr2/get) uses a separate package from the original 17 image. The [Android 18 Beta 1](https://developer.android.com/blog/posts/the-first-beta-of-android-18) profile requires explicit selection and may report an earlier base API at runtime. Use the image version to identify the build.
 
 | Android | Tool arguments | Google APIs package on x86-64 |
 |---|---|---|
+| 18 Beta 1 | `"api":38,"preview":"beta1"` | `system-images;android-38.0-beta1;google_apis_ps16k;x86_64` |
+| 17 QPR2 | `"api":37,"api_minor":2` | `system-images;android-37.2;google_apis_ps16k;x86_64` |
+| 17 QPR1 | `"api":37,"api_minor":1` | `system-images;android-37.1;google_apis_ps16k;x86_64` |
 | 17 | `"api":37` | `system-images;android-37.0;google_apis;x86_64` |
 | 16, API 36.1 | `"api":36,"api_minor":1` | `system-images;android-36.1;google_apis;x86_64` |
 | 16, API 36 | `"api":36` | `system-images;android-36;google_apis;x86_64` |
 | 15 | `"api":35` | `system-images;android-35;google_apis;x86_64` |
 
-Use a new AVD name to keep your current profile. For example, pass `{"name":"MobileRunner17","device":"pixel","api":37,"variant":"google_apis","download":true}` to `create_android_avd`. The download needs an existing SDK license acceptance. For interactive setup, set `MOBILE_AVD` and `MOBILE_ANDROID_IMAGE` to the new name and full package ID before running `mobile-runner setup android`. On Apple Silicon select `arm64-v8a` instead of `x86_64`.
+Use a new AVD name to keep your current profile. For example, pass `{"name":"MobileRunner17QPR2","device":"pixel","api":37,"api_minor":2,"variant":"google_apis_ps16k","download":true}` to `create_android_avd`. The `_ps16k` images use 16 KiB memory pages. The download needs an existing SDK license acceptance. For interactive setup, set `MOBILE_AVD` and `MOBILE_ANDROID_IMAGE` to the new name and full package ID before running `mobile-runner setup android`. On Apple Silicon select `arm64-v8a` instead of `x86_64`.
 
 The [emulator requires at least 4 GiB](https://developer.android.com/studio/releases/emulator#37-1-11) per Android 17 phone. The runner raises the guest RAM setting to that minimum for API 37 even if a smaller value is set for older profiles. Keep Android 15 as a lower-memory option.
 
@@ -148,11 +164,12 @@ The adapter targets [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/ta
 ```powershell
 $env:MOBILE_X86SIM_DISTRO = 'MobileRunner'
 $env:MOBILE_X86SIM_BIN = '/home/mobile/.local/bin/x86sim'
+mobile-runner check-x86sim
 mobile-runner list-x86sim
 mobile-runner studio
 ```
 
-In Studio select **Start Android + iOS**, choose **x86Sim** and click **Find x86Sim phones**. MCP clients use `list_x86sim` and pass the exact name in `start_ios` or `start_pair`. For example:
+In Studio select **Start Android + iOS**, choose **x86Sim** and use **Check x86Sim requirements** to inspect the GPU, missing runtimes and resource limits. MCP clients call `check_x86sim` and inspect `ready` and the individual checks. A successful diagnostic can report `ready: false`. It does not boot a phone. Click **Find x86Sim phones** or call `list_x86sim` and pass the exact name in `start_ios` or `start_pair`. For example:
 
 ```json
 {"avd":"MobileRunner","ios":{"x86sim":"qa"}}

@@ -2,6 +2,7 @@ mod actions;
 mod android;
 mod appium;
 mod capture;
+mod evidence;
 mod fleet;
 mod isim;
 mod local_rpc;
@@ -29,12 +30,15 @@ struct Step {
 fn empty() -> Value {
     json!({})
 }
-fn run_scenario(f: &Fleet, path: String, dir: PathBuf) -> Result<()> {
+fn run_scenario(
+    call: impl Fn(&str, Value) -> Result<Reply>,
+    path: String,
+    dir: PathBuf,
+) -> Result<()> {
     let steps: Vec<Step> = serde_json::from_slice(&fs::read(path)?)?;
     for (i, step) in steps.into_iter().enumerate() {
         let n = i + 1;
-        let result = f
-            .call(&step.name, step.arguments)
+        let result = call(&step.name, step.arguments)
             .with_context(|| format!("step {n} ({})", step.name))?;
         let value = match result {
             Reply::Text(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
@@ -79,6 +83,7 @@ fn run() -> Result<()> {
         }
         Some("doctor")=>println!("{}",serde_json::to_string_pretty(&actions::doctor())?),
         Some("list-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::list_phones()?)?),
+        Some("check-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::check_host()?)?),
         Some("tools")=>println!("{}",serde_json::to_string_pretty(&fleet::catalog())?),
         Some("mcp")=>{
             match args.next().as_deref(){
@@ -115,16 +120,25 @@ fn run() -> Result<()> {
             s.run(f);
         }
         Some("run")=>{
-            let path=args.next().context("provide a JSON scenario")?;
+            let first=args.next().context("provide a JSON scenario")?;
+            let join=first=="--join";
+            let path=if join {args.next().context("provide a JSON scenario after --join")?} else {first};
             let dir=args.next().map(PathBuf::from).unwrap_or_else(||"artifacts".into());
+            if args.next().is_some() || dir == std::path::Path::new("--join") {
+                bail!("use run [--join] SCENARIO.json [ARTIFACT_DIR]");
+            }
+            if join {
+                let studio=studio::Client::from_env()?;
+                return run_scenario(|name,args|studio.call(name,args),path,dir);
+            }
             // The Ctrl+C handler owns a second Fleet reference. Dropping the
             // local handle alone would leave owned emulators running on errors.
-            let result=run_scenario(&f,path,dir);
+            let result=run_scenario(|name,args|f.call(name,args),path,dir);
             f.close_all();
             result?;
         }
         Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
-        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | setup android|ios|isim [ARCHIVE] | tools | run SCENARIO.json [ARTIFACT_DIR]]"),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | setup android|ios|isim [ARCHIVE] | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]"),
         Some(other)=>bail!("unknown command {other}; use --help")
     }
     Ok(())

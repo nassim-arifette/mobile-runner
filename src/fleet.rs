@@ -1,5 +1,6 @@
 use crate::{
     actions::{self, Reply, Runner},
+    evidence::{self, Report},
     snapshot::Snapshot,
 };
 use anyhow::{ensure, Context, Result};
@@ -10,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::Instant,
 };
 
 #[derive(Default, Clone)]
@@ -25,6 +27,8 @@ struct Matrix {
     /// Include a compact UI snapshot at the last successful step. A final
     /// Android wait_for returns the matched screen, before it can change.
     snapshot: Option<Snapshot>,
+    /// Save a local report with native PNGs, step durations and optional logs.
+    evidence: Option<evidence::Options>,
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +81,7 @@ pub fn catalog() -> Value {
                 "devices"
                     | "device_catalog"
                     | "list_x86sim"
+                    | "check_x86sim"
                     | "create_android_avd"
                     | "delete_android_avd"
                     | "clone_vphone"
@@ -87,9 +92,56 @@ pub fn catalog() -> Value {
     }
     tools.push(json!({"name":"sessions","description":"List live and busy sessions by target name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     tools.push(json!({"name":"start_pair","description":"Boot Android and iOS on this computer. By default they start in parallel. Set stagger_boot to true to start Android first. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
-    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Steps: wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use only on a step for platform-specific arguments. Stops each target at its first failure. Add snapshot: {} for a compact view of each successful target.","inputSchema":schemars::schema_for!(Matrix)}));
+    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Steps: wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use only on a step for platform-specific arguments. Stops each target at its first failure. Add snapshot: {} for a compact view of each successful target. Set evidence.when to failure or always to save local PNGs and a step report. Set evidence.logs to true only for trusted test devices.","inputSchema":schemars::schema_for!(Matrix)}));
     json!(tools)
 }
+impl Matrix {
+    fn execute(&self, runner: &mut Runner, name: &str) -> Value {
+        let started = self.evidence.as_ref().map(|_| Instant::now());
+        let mut run = actions::MatrixRun::new(runner);
+        let mut completed = 0;
+        let mut steps = Vec::new();
+        let mut row = json!({"target": name, "ok": true});
+        for (i, step) in self.steps.iter().enumerate() {
+            if step
+                .only
+                .as_ref()
+                .is_some_and(|targets| !targets.iter().any(|t| t == name))
+            {
+                continue;
+            }
+            let start = started.map(|_| Instant::now());
+            let result = run.step(&step.name, step.arguments.clone());
+            if let Some(start) = start {
+                steps.push(json!({"step": i+1, "tool":step.name, "ok":result.is_ok(),
+                                  "duration_ms": start.elapsed().as_millis()}));
+            }
+            if let Err(e) = result {
+                row = json!({"target":name, "ok":false, "failed_step":i+1, "tool":step.name, "error":format!("{e:#}")});
+                break;
+            }
+            completed += 1;
+        }
+        if row["ok"] == true {
+            row["completed"] = json!(completed);
+            if let Some(options) = &self.snapshot {
+                match run.finish(options) {
+                    Ok(page) => row["snapshot"] = page,
+                    Err(e) => {
+                        row = json!({"target":name, "ok":false, "completed":completed,
+                                           "tool":"snapshot", "error":format!("{e:#}")})
+                    }
+                }
+            }
+        }
+        if let Some(start) = started {
+            row["duration_ms"] = json!(start.elapsed().as_millis());
+            row["steps"] = Value::Array(steps);
+        }
+        row
+    }
+}
+
 impl Fleet {
     fn pair(&self, p: Pair) -> Result<Reply> {
         let android = p.android_target.unwrap_or_else(|| "android".into());
@@ -182,33 +234,30 @@ impl Fleet {
                 })
                 .collect::<Result<Vec<_>>>()?
         };
+        let report = Report::default();
         let results = std::thread::scope(|scope| {
-            let matrix = &m;
-            let jobs=targets.into_iter().map(|(name,slot)|scope.spawn(move||{
-                let mut r=slot.lock().unwrap();
-                let mut run=actions::MatrixRun::new(&mut r);
-                let mut completed=0;
-                for (i,s) in matrix.steps.iter().enumerate(){
-                    if s.only.as_ref().is_some_and(|targets|!targets.contains(name)) {continue}
-                    if let Err(e)=run.step(&s.name,s.arguments.clone()){
-                        return json!({"target":name,"ok":false,"failed_step":i+1,"tool":s.name,"error":format!("{e:#}")});
-                    }
-                    completed+=1;
-                }
-                let mut row=json!({"target":name,"ok":true,"completed":completed});
-                if let Some(options)=&matrix.snapshot {
-                    match run.finish(options) {
-                        Ok(page)=>row["snapshot"]=page,
-                        Err(e)=>return json!({"target":name,"ok":false,"completed":completed,"tool":"snapshot","error":format!("{e:#}")}),
-                    }
-                }
-                row
-            })).collect::<Vec<_>>();
+            let jobs = targets
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, slot))| {
+                    let (matrix, report) = (&m, &report);
+                    scope.spawn(move || {
+                        let mut runner = slot.lock().unwrap();
+                        let mut row = matrix.execute(&mut runner, name);
+                        if let Some(options) = &matrix.evidence {
+                            report.collect(&mut runner, options, i + 1, &mut row);
+                        }
+                        row
+                    })
+                })
+                .collect::<Vec<_>>();
             jobs.into_iter()
                 .map(|j| j.join().unwrap())
                 .collect::<Vec<_>>()
         });
-        Ok(json!({"ok":results.iter().all(|r|r["ok"]==true),"results":results}).into())
+        let mut result = json!({"ok":results.iter().all(|r|r["ok"]==true),"results":results});
+        report.finish(&mut result);
+        Ok(result.into())
     }
     pub fn close_all(&self) {
         self.1.store(true, Ordering::Release);
@@ -297,6 +346,7 @@ impl Fleet {
             "devices"
                 | "device_catalog"
                 | "list_x86sim"
+                | "check_x86sim"
                 | "create_android_avd"
                 | "delete_android_avd"
                 | "clone_vphone"

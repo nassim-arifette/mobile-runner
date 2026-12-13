@@ -43,7 +43,14 @@ def serve():
             assert initialized and method == "tools/call"
             target = args.get("phone")
             data, text, error = None, "OK", False
-            if name == "sim_devices":
+            if name == "host_check":
+                assert args == {"aot": False}
+                data = dict(ready=False, phones=[], text="duplicate report", checks=[
+                    dict(name="GPU for phones", level="warn", detail="CPU (lavapipe)"),
+                    dict(name="Runtimes", level="fail", detail="none installed",
+                         fix="See x86sim runtime list")],
+                    limits=dict(can_boot=True, reasons=[], held=[{"pid": 42}]))
+            elif name == "sim_devices":
                 assert args == {}
                 data = {"devices": [dict(name="qa", label="iPhone 16 · qa", installed=True,
                                          path="/private/path", id="device-a64-qa", os="27.2")]}
@@ -63,6 +70,14 @@ def serve():
                 data = dict(phone=target, stopped=True)
             elif target != "busy" and not (target == "qa" and state == "running"):
                 text, error = "No such running phone", True
+            elif name == "app_launch":
+                assert args.get("after") == "none"
+                if args["bundle_id"] == "org.example.crash":
+                    text, error = "App exited during launch", True
+            elif name == "app_logs":
+                assert args["relaunch"] is False
+                assert args["translator"] == min(args["lines"], 20)
+                data = dict(phone=target, log=f'old\n{args["bundle_id"]}\nDernière ligne\n')
             elif name == "snapshot":
                 assert args.get("json") is True
                 app = "org.example.demo"
@@ -126,6 +141,32 @@ class X86SimTest(unittest.TestCase):
 
     def value(self, name, **args):
         return json.loads(self.ok(name, **args)["text"])
+
+    def test_host_check_reports_missing_runtime_without_starting_a_session(self):
+        report = self.value("check_x86sim")
+        self.assertIs(report["ready"], False)
+        self.assertEqual(report["schema"], 1)
+        self.assertEqual(report["checks"][0]["detail"], "CPU (lavapipe)")
+        self.assertEqual(report["checks"][1]["fix"], "See x86sim runtime list")
+        self.assertEqual(report["phones"], [])
+        self.assertEqual(report["limits"], {"can_boot": True, "reasons": []})
+        self.assertNotIn("text", report)
+        self.assertEqual(self.value("sessions"), [])
+        self.assertEqual([name for _, name, _ in self.calls()],
+                         ["initialize", "notifications/initialized", "host_check"])
+
+    def test_logs_remember_failed_launch_and_never_relaunch(self):
+        self.ok("start_ios", x86sim="busy")
+        self.assertTrue(self.client.tool("device_logs", lines=2)["isError"])
+        self.ok("launch", id="org.example.demo")
+        self.assertEqual(self.value("device_logs", lines=2),
+                         {"engine": "x86Sim", "log": "org.example.demo\nDernière ligne"})
+        self.assertTrue(self.client.tool("launch", id="org.example.crash")["isError"])
+        self.assertEqual(self.value("device_logs", lines=2)["log"], "org.example.crash\nDernière ligne")
+        self.ok("stop")
+        calls = [(name, args["bundle_id"]) for _, name, args in self.calls() if name.startswith("app_")]
+        self.assertEqual(calls, [(name, bundle) for bundle in ("org.example.demo", "org.example.crash")
+                                 for name in ("app_launch", "app_logs")])
 
     def test_discovery_skips_live_cpu_sampling_and_does_not_expose_paths(self):
         phones = self.value("list_x86sim")["phones"]

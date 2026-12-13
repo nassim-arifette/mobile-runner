@@ -45,26 +45,30 @@ def counter_steps(app, apk, udid, ios_first=False, prepared=False):
             step["arguments"]["path"] = str(paths[step["only"][0]])
     if apk:
         # Both sessions share this host and run the matrix concurrently.
-        if ios_first:
-            startup = [("start_ios", {"target": "ios", "udid": udid})]
+        if ios_first or prepared:
+            ios = [("start_ios", {"target": "ios", "udid": udid})]
+            android = [("start_android", {"target": "android", "avd": steps[0][1]["avd"],
+                                          "read_only": True})]
             if prepared:
-                # The CI template already contains the APK. Avoid competing
-                # with Android's RAM restore during the first XCTest launch.
-                # Never retry a launch that timed out after delivery.
-                startup.append(("install", {"target": "ios", "path": str(app)}))
+                # The template already contains the APK. Launch once per
+                # session, including when Quick Boot falls back to a cold boot.
                 launch, = (s["arguments"] for s in matrix["steps"] if s["name"] == "launch")
-                startup.append(("launch", {"target": "ios", **launch}))
+                ios.append(("install", {"target": "ios", "path": str(app)}))
+                ios.append(("launch", {"target": "ios", **launch}))
+                android.append(("launch", {"target": "android", **launch}))
                 matrix["steps"] = [s for s in matrix["steps"] if s["name"] not in ("install", "launch")]
                 for step in matrix["steps"]:
                     if step["name"] == "wait_for":
                         step["arguments"]["timeout_ms"] = 120000
-            startup.append(("start_android", {"target": "android", "avd": steps[0][1]["avd"],
-                                               "read_only": True}))
-            if prepared:
-                startup.append(("launch", {"target": "android", **launch}))
-                # Both observations and the gesture still require the same
-                # two live sessions, even if Android performed a cold boot.
-            return startup + steps[1:]
+            if ios_first:
+                return ios + android + steps[1:]
+            # Check the reader before parking Android for XCTest. The
+            # matrix checks Count 0 on both targets after Android resumes.
+            initial = next(s["arguments"] for s in matrix["steps"] if s["name"] == "wait_for")
+            android.append(("wait_for", {"target": "android", **initial}))
+            android.append(("pause_device", {"target": "android"}))
+            resume = ("resume_device", {"target": "android"})
+            return android + ios + [resume] + steps[1:]
         # Keep first-boot migrations off Android's startup critical path.
         steps[0][1].update(ios={"udid": udid}, stagger_boot=True)
         return steps
@@ -146,13 +150,13 @@ def exercise(binary, env, udid, app, apk=None, device=None):
     replies = run_mcp(binary, env, steps)
     assert replies[len(steps) - 1] == [], "MCP stop left a session active"
     if apk:
-        if ios_first:
+        if ios_first or prepared:
             sessions = {args["target"]: replies[i] for i, (name, args) in enumerate(steps)
                         if name in ("start_android", "start_ios")}
         else:
             sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
         assert sessions.keys() == {"android", "ios"} and sessions["android"]["owned"], sessions
-        if ios_first and env.get("MOBILE_ANDROID_UI_APK") not in (None, "", "0"):
+        if (ios_first or prepared) and env.get("MOBILE_ANDROID_UI_APK") not in (None, "", "0"):
             assert sessions["android"]["info"]["ui_reader"] == "instrumentation", sessions["android"]
         session = sessions["ios"]
         matrix = next(replies[i] for i, (name, _) in enumerate(steps) if name == "run_matrix")
@@ -182,8 +186,8 @@ def main(binary, app=None, apk=None):
         raise SystemExit("This smoke test requires Xcode on macOS")
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, MOBILE_RUNNER_HOME=home, MOBILE_MCP_WORKERS="1")
-        # MCP can park the idle Android emulator while Appium starts. The
-        # first matrix step resumes it before the two apps run concurrently.
+        # A regular start_pair can park Android automatically while Appium
+        # starts. Intel CI disables the timer and explicitly pauses Android.
         if apk:
             env.setdefault("MOBILE_IDLE_PAUSE_SECS", "10")
         for key in ("MOBILE_APPIUM_BIN", "MOBILE_APPIUM_URL", "MOBILE_APPIUM_PREDICATES"):

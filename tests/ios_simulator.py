@@ -47,15 +47,22 @@ def counter_steps(app, apk, udid, ios_first=False, prepared=False):
         if ios_first:
             startup = [("start_ios", {"target": "ios", "udid": udid})]
             if prepared:
-                # The CI setup has installed the APK and checked Count 0 in
-                # its disposable template. Avoid two simultaneous installers.
+                # The CI template already contains the APK. Avoid competing
+                # with Android's RAM restore during the first XCTest launch.
+                # Never retry a launch that timed out after delivery.
                 startup.append(("install", {"target": "ios", "path": str(app)}))
-                matrix["steps"] = [s for s in matrix["steps"] if s["name"] != "install"]
+                launch, = (s["arguments"] for s in matrix["steps"] if s["name"] == "launch")
+                startup.append(("launch", {"target": "ios", **launch}))
+                matrix["steps"] = [s for s in matrix["steps"] if s["name"] not in ("install", "launch")]
                 for step in matrix["steps"]:
                     if step["name"] == "wait_for":
                         step["arguments"]["timeout_ms"] = 120000
             startup.append(("start_android", {"target": "android", "avd": steps[0][1]["avd"],
                                                "read_only": True}))
+            if prepared:
+                startup.append(("launch", {"target": "android", **launch}))
+                # Both observations and the gesture still require the same
+                # two live sessions, even if Android performed a cold boot.
             return startup + steps[1:]
         # Keep first-boot migrations off Android's startup critical path.
         steps[0][1].update(ios={"udid": udid}, stagger_boot=True)

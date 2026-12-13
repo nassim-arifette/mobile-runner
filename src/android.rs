@@ -991,14 +991,33 @@ impl UiReader {
     }
 }
 
+// Quick Boot can silently fall back to a cold boot. Only relax the launcher
+// check if the guest was already running well before this process started it.
+// /proc/uptime uses elapsed time, independent of host and guest wall clocks.
+fn restored_guest(uptime: &[u8], elapsed: Duration) -> bool {
+    std::str::from_utf8(uptime)
+        .ok()
+        .and_then(|line| line.split_whitespace().next())
+        .and_then(|s| s.parse::<f64>().ok())
+        .is_some_and(|secs| secs.is_finite() && secs >= elapsed.as_secs_f64() + 30.0)
+}
+
 // A cold API 37 guest can publish its UI while a splash window is still on
 // top. Use the actual window identity, independent of launcher and locale.
-fn foreground_window<'a>(dump: &'a str, package: Option<&str>) -> Option<&'a str> {
+fn foreground_window<'a>(dump: &'a str, package: Option<&str>, restored: bool) -> Option<&'a str> {
     let field = |key: &str| dump.lines().find_map(|line| line.trim().strip_prefix(key));
     let focus = field("mCurrentFocus=")?;
+    // Pixel Launcher is transparent. A restored home screen can keep the
+    // wallpaper as the top opaque window indefinitely. Require the exact
+    // focused window to own the wallpaper, with the screen fully awake.
+    let restored_home = restored
+        && package.is_none()
+        && dump.contains("mScreenOnFully=true")
+        && field("mWallpaperTarget=") == Some(focus)
+        && field("mObscuringWindow=").is_some_and(|top| top.ends_with(".ImageWallpaper}"));
     if !focus.starts_with("Window{")
         || focus.contains("Splash Screen ")
-        || field("mObscuringWindow=").is_some_and(|top| top != focus)
+        || (!restored_home && field("mObscuringWindow=").is_some_and(|top| top != focus))
         || dump.contains("mScreenOnFully=false")
     {
         return None;
@@ -1219,6 +1238,7 @@ impl Android {
         let quickboot = std::env::var("MOBILE_ANDROID_QUICKBOOT").as_deref() == Ok("1");
         snapshot_args(&mut cmd, read_only, quickboot);
         cmd.args(["-qemu", "-m", &ram_mb]);
+        let started = Instant::now();
         let mut child = OwnedChild::spawn_logged(&mut cmd, std::env::var_os("MOBILE_ANDROID_LOG"))?;
         let until = Instant::now() + timeout;
         let port = loop {
@@ -1273,7 +1293,20 @@ impl Android {
             {
                 device.probe_info(Some(avd));
                 if device.info.api >= Some(37) {
-                    device.settle_window(None, until.min(Instant::now() + Duration::from_secs(30)));
+                    let restored = quickboot
+                        && read_only
+                        && device
+                            .execute(
+                                &["shell", "cat /proc/uptime"],
+                                Duration::from_secs(2)
+                                    .min(until.saturating_duration_since(Instant::now())),
+                            )
+                            .is_ok_and(|uptime| restored_guest(&uptime, started.elapsed()));
+                    device.settle_window(
+                        None,
+                        until.min(Instant::now() + Duration::from_secs(30)),
+                        restored,
+                    );
                 }
                 if let Some(path) = reader {
                     let port = device
@@ -1362,7 +1395,7 @@ impl Android {
     }
     // Best effort: OEM dumps may differ and a permission dialog may own
     // focus. Let the caller inspect those screens after the bounded wait.
-    fn settle_window(&self, package: Option<&str>, until: Instant) {
+    fn settle_window(&self, package: Option<&str>, until: Instant, restored: bool) {
         let mut last = None;
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             let Ok(bytes) = self.execute(
@@ -1375,7 +1408,7 @@ impl Android {
             if !dump.contains("mCurrentFocus=") {
                 return;
             }
-            let current = foreground_window(&dump, package);
+            let current = foreground_window(&dump, package, restored);
             if current.is_some() && last.as_deref() == current {
                 return;
             }
@@ -1447,7 +1480,11 @@ impl Android {
                     "launch failed: {started}"
                 );
                 if self.owned.is_some() && self.info.api >= Some(37) {
-                    self.settle_window(Some(package), Instant::now() + Duration::from_secs(4));
+                    self.settle_window(
+                        Some(package),
+                        Instant::now() + Duration::from_secs(4),
+                        false,
+                    );
                 }
                 return Ok(());
             }
@@ -1720,26 +1757,45 @@ mod tests {
 
     #[test]
     fn foreground_window_excludes_transitions_and_other_apps() {
+        fn ordinary<'a>(dump: &'a str, package: Option<&str>) -> Option<&'a str> {
+            foreground_window(dump, package, false)
+        }
         let window = "Window{123 u0 org.demo/.Main}";
         let dump = format!(
             "  mCurrentFocus={window}\r\n  mObscuringWindow={window}\n  mScreenOnFully=true"
         );
-        assert_eq!(foreground_window(&dump, None), Some(window));
-        assert_eq!(foreground_window(&dump, Some("org.demo")), Some(window));
-        assert_eq!(foreground_window(&dump, Some("demo")), None);
+        assert_eq!(ordinary(&dump, None), Some(window));
+        assert_eq!(ordinary(&dump, Some("org.demo")), Some(window));
+        assert_eq!(ordinary(&dump, Some("demo")), None);
+        assert_eq!(ordinary(&dump.replace("true", "false"), None), None);
         assert_eq!(
-            foreground_window(&dump.replace("true", "false"), None),
+            ordinary(&dump.replace("u0 ", "u0 Splash Screen "), None),
             None
         );
-        assert_eq!(
-            foreground_window(&dump.replace("u0 ", "u0 Splash Screen "), None),
-            None
-        );
-        assert_eq!(
-            foreground_window(&dump.replacen("123", "124", 1), None),
-            None
-        );
-        assert_eq!(foreground_window("mCurrentFocus=null", None), None);
+        assert_eq!(ordinary(&dump.replacen("123", "124", 1), None), None);
+        assert_eq!(ordinary("mCurrentFocus=null", None), None);
+    }
+
+    #[test]
+    fn only_a_restored_focused_home_screen_may_show_its_wallpaper() {
+        let age = Duration::from_secs(4);
+        assert!(restored_guest(b"118.37 19.70\n", age));
+        for sample in ["4.2 1.0", "33.99 0", "NaN", "inf", "", "denied"] {
+            assert!(!restored_guest(sample.as_bytes(), age));
+        }
+        let focus = "Window{123 u0 org.launcher/.Home}";
+        let dump = format!("mCurrentFocus={focus}\nmObscuringWindow=Window{{abc u0 com.android.systemui.wallpapers.ImageWallpaper}}\nmWallpaperTarget={focus}\nmScreenOnFully=true");
+        assert_eq!(foreground_window(&dump, None, true), Some(focus));
+        assert_eq!(foreground_window(&dump, None, false), None);
+        assert_eq!(foreground_window(&dump, Some("org.launcher"), true), None);
+        for bad in [
+            dump.replacen("123", "999", 1),
+            dump.replace("true", "false"),
+            dump.replace(".ImageWallpaper", ".Overlay"),
+            dump.replace("u0 ", "u0 Splash Screen "),
+        ] {
+            assert_eq!(foreground_window(&bad, None, true), None);
+        }
     }
 
     #[test]

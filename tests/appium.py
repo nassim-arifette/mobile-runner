@@ -152,6 +152,28 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
 
 
 class AppiumTests(unittest.TestCase):
+    def test_constrained_pair_staggers_startup_but_checks_both_devices_together(self):
+        from ios_simulator import counter_steps
+        prepared = counter_steps("counter.app", "counter.apk", "sim", True, True)
+        self.assertEqual([(name, args.get("target")) for name, args in prepared[:5]], [
+            ("start_ios", "ios"), ("install", "ios"), ("launch", "ios"),
+            ("start_android", "android"), ("launch", "android")])
+        self.assertTrue(prepared[3][1]["read_only"])
+        self.assertEqual(prepared[2][1]["id"], prepared[4][1]["id"])
+        name, matrix = prepared[5]
+        self.assertEqual(name, "run_matrix")
+        self.assertEqual(matrix["targets"], ["android", "ios"])
+        self.assertEqual([s["name"] for s in matrix["steps"]],
+                         ["wait_ready", "wait_for", "tap_element", "wait_for"])
+        self.assertTrue(all("only" not in s for s in matrix["steps"]))
+        self.assertEqual([s["arguments"]["label"] for s in matrix["steps"][1:]],
+                         ["Count 0", "Count 0", "Count 1"])
+        for first in (False, True):
+            ordinary = dict(counter_steps("counter.app", "counter.apk", "sim", first))
+            names = [s["name"] for s in ordinary["run_matrix"]["steps"]]
+            self.assertEqual(names.count("install"), 2)
+            self.assertEqual(names.count("launch"), 1)
+
     def test_syslog_requested_once_on_demand(self):
         replies, events = run_calls(("start_ios", {"device": "sim"}), ("device_logs", {"lines":1}),
                                     ("stop", {}))

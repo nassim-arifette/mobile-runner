@@ -124,6 +124,12 @@ On Windows, the runner uses ADB input and screenshots by default for new API 37 
 
 On API 37 and newer emulators started by Mobile Runner, Android can report boot completion or an accessible button while a window is still appearing. The runner checks for a stable foreground window at startup and after launching an activity. These checks are bounded so agents can still inspect permission dialogs. ADB taps on these guests use one stationary 55 ms touch. No tap is retried automatically. Use `wait_for` to verify the result in your app.
 
+## Reuse a clean Android startup
+
+For repeated tests, choose a dedicated, empty emulator profile. Set `MOBILE_ANDROID_QUICKBOOT=1` before starting Mobile Runner. Use `start_android` with `read_only: false` once, wait for the home screen and call `stop` to save a [Quick Boot snapshot](https://developer.android.com/studio/run/emulator-snapshots). This updates the AVD's persistent state. Avoid personal accounts or secrets. Use the same RAM, display, graphics and CPU settings on subsequent launches, with `read_only: true` so workers discard their changes. Omit the environment variable for normal cold boots.
+
+On API 37 and newer read-only workers, the runner compares guest uptime with time spent starting this emulator. If the guest predates the launch by at least 30 seconds, it can recognize an already focused, fully awake home screen over its own wallpaper. Cold boots, missing uptime, unrelated overlays and app launches retain the stricter window checks. A failed restore can fall back to a normal cold boot.
+
 ## Speed up UI reads on disposable Android emulators
 
 By default the runner uses the stock `uiautomator dump` command. For repeated tests, build the small [instrumentation APK](android-ui/Reader.java) once. A JDK 17, Android platform 35 and Build Tools 35.0.1 are sufficient. Set the environment variable **before** launching Studio, the CLI or the MCP server.

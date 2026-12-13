@@ -14,6 +14,10 @@ require() { command -v "$1" >/dev/null 2>&1 || fail "missing command $1"; }
 (( EUID != 0 )) || fail 'run setup as your regular Linux user'
 [[ ${HOME:-} == /* && $HOME != / && $HOME != *[[:cntrl:]]* ]] || fail 'an absolute user HOME is required'
 for cmd in getconf sha256sum find sort xargs ldd flock; do require "$cmd"; done
+for cmd in unzip tar gzip; do
+    command -v "$cmd" >/dev/null 2>&1 ||
+        printf 'Install %s inside Linux to use x86Sim with compressed builds.\n' "$cmd" >&2
+done
 glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
 if [[ ! $glibc =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] ||
    ! (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 39) )); then

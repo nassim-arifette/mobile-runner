@@ -1,0 +1,523 @@
+//! File-only preflight for prepared vphone bundles. No launcher, firmware,
+//! subprocess, file lock or guest connection is needed for this diagnostic.
+
+use crate::{proc, vphone};
+use serde_json::{json, Value};
+use std::{
+    env,
+    fs::{self, File},
+    path::{Path, PathBuf},
+};
+
+const LIMIT: usize = 64;
+const SETUP: &str =
+    "Run mobile-runner setup ios after installing vphone, or set MOBILE_VPHONE_LAUNCHER.";
+const IMPORT: &str =
+    "Select the existing VM directory containing Disk.img or set MOBILE_VPHONE_VMS.";
+
+fn row(name: &str, level: &str, detail: &str, fix: &str) -> Value {
+    let mut item = json!({"name": name, "level": level, "detail": detail});
+    if !fix.is_empty() {
+        item["fix"] = json!(fix);
+    }
+    item
+}
+
+fn nonempty(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|info| info.is_file() && info.len() > 0)
+}
+
+fn small_file(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    if !path.is_file() {
+        return None;
+    }
+    proc::read_limited(File::open(path).ok()?, limit).ok()
+}
+
+// The managed PowerShell script references package files at the path embedded
+// by setup/windows.ps1. This can differ from LOCALAPPDATA after a custom install.
+// Read only the literal assigned by setup, never evaluate PowerShell expressions.
+#[cfg(any(windows, test))]
+fn package_literal(launcher: &str) -> Option<PathBuf> {
+    let line = launcher.lines().find_map(|s| {
+        s.trim()
+            .strip_prefix("$packagedQemu = Join-Path '")?
+            .strip_suffix(r"' 'bin\qemu-system-aarch64.exe'")
+    })?;
+    let path = line.replace("''", "'");
+    let bytes = path.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+    {
+        return None;
+    }
+    Some(path.into())
+}
+
+#[cfg(windows)]
+fn runtime(launcher: Option<&Path>) -> Value {
+    let base = proc::home().join("vphone/app");
+    let package = match launcher {
+        Some(file) => small_file(file, 1024 * 1024)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| package_literal(&text)),
+        None => env::var_os("MOBILE_VPHONE_WINDOWS_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("LOCALAPPDATA")
+                    .map(|dir| PathBuf::from(dir).join("Programs/vphone-windows"))
+            })
+            .filter(|dir| dir.is_dir()),
+    };
+    let folder = package.as_deref().unwrap_or(&base);
+    let mut missing = vec![];
+    if !nonempty(&folder.join("bin/qemu-system-aarch64.exe"))
+        && (package.is_some()
+            || ![
+                "out/qemu-release",
+                "qemu-vphone/build-opt",
+                "qemu-vphone/build",
+            ]
+            .iter()
+            .any(|dir| {
+                nonempty(
+                    &base
+                        .join("../_work")
+                        .join(dir)
+                        .join("qemu-system-aarch64.exe"),
+                )
+            }))
+    {
+        missing.push("qemu-system-aarch64.exe");
+    }
+    for file in [
+        "vphone-ctl.ps1",
+        "vphone-devices.ps1",
+        "vphone-transfer-ui.ps1",
+    ] {
+        if !nonempty(&folder.join(file)) {
+            missing.push(file);
+        }
+    }
+    if missing.is_empty() {
+        row(
+            "vphone-windows",
+            "ok",
+            "QEMU and launcher helpers found.",
+            "",
+        )
+    } else {
+        row("vphone-windows", "fail", &format!("Missing or empty: {}", missing.join(", ")),
+            "Check the vphone-windows installation and MOBILE_VPHONE_WINDOWS_DIR, then rerun mobile-runner setup ios.")
+    }
+}
+
+#[cfg(not(windows))]
+fn runtime(launcher: Option<&Path>) -> Value {
+    use std::os::unix::fs::PermissionsExt;
+    let base = launcher
+        .and_then(Path::parent)
+        .map(Path::to_owned)
+        .unwrap_or_else(|| proc::home().join("vphone"));
+    let available = |bin: &Path| {
+        let executable = |p: &Path| {
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0 && m.permissions().mode() & 0o111 != 0)
+        };
+        if bin.components().count() > 1 {
+            executable(&base.join(bin))
+        } else {
+            env::var_os("PATH").is_some_and(|paths| {
+                env::split_paths(&paths).any(|p| executable(&base.join(p).join(bin)))
+            })
+        }
+    };
+    let qemu = env::var_os("QEMU")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "qemu/build/qemu-system-aarch64".into());
+    let mut missing = vec![];
+    if !available(&qemu) {
+        missing.push("qemu-system-aarch64");
+    }
+    for tool in ["bash", "python3", "flock"] {
+        if !available(Path::new(tool)) {
+            missing.push(tool);
+        }
+    }
+    if missing.is_empty() {
+        row(
+            "vphone-linux",
+            "ok",
+            "QEMU and launcher tools found. Machine support not probed.",
+            "",
+        )
+    } else {
+        row(
+            "vphone-linux",
+            "fail",
+            &format!("Missing or not executable: {}", missing.join(", ")),
+            "Check vphone-linux setup, QEMU and PATH, then rerun mobile-runner setup ios.",
+        )
+    }
+}
+
+fn launcher_checks(launcher: Option<&Path>, custom: bool) -> Vec<Value> {
+    let mut checks = vec![];
+    if !cfg!(any(windows, target_os = "linux")) && !custom {
+        checks.push(row(
+            "Host",
+            "fail",
+            "The bundled vphone launchers target Windows and Linux.",
+            "Use the Xcode Simulator on macOS.",
+        ));
+        return checks;
+    }
+    let installed = launcher.is_some_and(nonempty);
+    if !installed {
+        checks.push(row(
+            "Launcher",
+            "fail",
+            "No usable vphone launcher found.",
+            SETUP,
+        ));
+    } else if custom {
+        checks.push(row(
+            "Launcher",
+            "warn",
+            "Custom launcher found. Its runtime dependencies cannot be inferred.",
+            "Check the custom launcher and its QEMU setup separately.",
+        ));
+        return checks;
+    } else {
+        checks.push(row("Launcher", "ok", "vphone launcher found.", ""));
+    }
+    checks.push(runtime(launcher));
+    checks
+}
+
+fn get_key<'a>(
+    dict: roxmltree::Node<'a, 'a>,
+    key: &str,
+) -> Result<Option<roxmltree::Node<'a, 'a>>, ()> {
+    if !dict.has_tag_name("dict") {
+        return Err(());
+    }
+    let mut fields = dict.children().filter(|n| n.is_element());
+    let mut value = None;
+    while let Some(k) = fields.next() {
+        if !k.has_tag_name("key") {
+            return Err(());
+        }
+        let v = fields.next().ok_or(())?;
+        if k.text() == Some(key) {
+            if value.is_some() {
+                return Err(());
+            }
+            value = Some(v);
+        }
+    }
+    Ok(value)
+}
+
+// Both launchers use romImages from config.plist, with per-key fallbacks.
+// Don't follow an arbitrary pathname specified in an imported property list.
+fn rom_names(text: &str) -> Result<[String; 2], ()> {
+    if text.contains("<!ENTITY") {
+        return Err(());
+    }
+    // Normal Apple XML plists include a DOCTYPE. roxmltree never loads it.
+    let doc = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 16_384,
+        },
+    )
+    .map_err(|_| ())?;
+    let plist = doc.root_element();
+    if !plist.has_tag_name("plist") {
+        return Err(());
+    }
+    let images = get_key(plist.first_element_child().ok_or(())?, "romImages")?;
+    let rom = |key, fallback: &str| {
+        let value = images.map(|dict| get_key(dict, key)).transpose()?.flatten();
+        let name = match value {
+            None => fallback,
+            Some(v) if v.has_tag_name("string") => v.text().ok_or(())?,
+            _ => return Err(()),
+        };
+        if !name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            || name.len() > 255
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err(());
+        }
+        Ok(name.to_owned())
+    };
+    Ok([
+        rom("avpBooter", "AVPBooter.vresearch1.bin")?,
+        rom("avpSEPBooter", "AVPSEPBooter.vresearch1.bin")?,
+    ])
+}
+
+fn check_bundle(path: &Path) -> Value {
+    // A user-supplied diagnostic path must not initiate an SMB lookup or
+    // touch device namespaces. Keep regular and verbatim local drive paths.
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+        use std::path::Prefix;
+        if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+            return json!({"name":"VM folder","level":"fail","ready":false,
+                "detail":"Only local drive paths can be checked.","fix":IMPORT});
+        }
+    }
+    if !path.is_dir() {
+        return json!({"name":"VM folder","level":"fail","ready":false,
+            "path":path.to_string_lossy(),"detail":"VM directory not found.","fix":IMPORT});
+    }
+    let mut issues = Vec::<String>::new();
+    if !nonempty(&path.join("Disk.img")) {
+        issues.push("missing or empty Disk.img".into());
+    }
+    if path.join(".vphone-copy-started").exists() && !path.join(".vphone-copy-done").is_file() {
+        issues.push("unfinished vphone copy".into());
+    }
+    // Each launcher opens the firmware store starting at offset 16384.
+    if !fs::metadata(path.join("nvram.bin")).is_ok_and(|m| m.is_file() && m.len() > 16384) {
+        issues.push("missing or truncated nvram.bin".into());
+    }
+    let ecid = small_file(&path.join("ecid"), 256).and_then(|b| String::from_utf8(b).ok());
+    if !ecid.as_deref().is_some_and(|s| {
+        let s = s.trim_start_matches('\u{feff}').trim();
+        let digits = s
+            .strip_prefix("0x")
+            .or_else(|| s.strip_prefix("0X"))
+            .unwrap_or(s);
+        (1..=16).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        issues.push("missing or invalid hexadecimal ecid".into());
+    }
+    let plist = small_file(&path.join("config.plist"), 1024 * 1024);
+    let binary = !cfg!(windows) && plist.as_ref().is_some_and(|s| s.starts_with(b"bplist00"));
+    if !binary {
+        let roms = plist
+            .as_deref()
+            .and_then(|s| std::str::from_utf8(s).ok())
+            .and_then(|s| rom_names(s).ok());
+        match roms {
+            Some(names) => {
+                for file in names {
+                    if !nonempty(&path.join(&file)) {
+                        issues.push(format!("missing or empty {file}"));
+                    }
+                }
+            }
+            None => {
+                issues.push("missing or unreadable XML config.plist or invalid ROM names".into())
+            }
+        }
+    }
+    let gfx = path.join("gfx-res");
+    if gfx.exists()
+        && !small_file(&gfx, 128)
+            .and_then(|b| String::from_utf8(b).ok())
+            .is_some_and(|s| {
+                let valid = |d: &str| {
+                    d.bytes().all(|c| c.is_ascii_digit())
+                        && d.parse::<u32>().is_ok_and(|x| x > 0)
+                        && (!cfg!(windows) || (3..=5).contains(&d.len()))
+                };
+                s.trim()
+                    .split_once('x')
+                    .is_some_and(|(w, h)| valid(w) && valid(h))
+            })
+    {
+        issues.push("invalid gfx-res (expected WIDTHxHEIGHT)".into());
+    }
+    if cfg!(windows) && path.to_string_lossy().contains(['[', ']']) {
+        issues.push("brackets in VM path are unsupported on Windows".into());
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut phone = if !issues.is_empty() {
+        row(
+            &name,
+            "fail",
+            &issues.join(", "),
+            "Check the prepared bundle or finish the pending copy before starting it.",
+        )
+    } else if binary {
+        row(
+            &name,
+            "warn",
+            "Binary config.plist. ROMs could not be verified.",
+            "Verify the boot ROM filenames against the binary plist.",
+        )
+    } else {
+        row(&name, "ok", "Required VM files found.", "")
+    };
+    phone["path"] = json!(path.to_string_lossy());
+    phone["ready"] = json!(phone["level"] == "ok");
+    phone
+}
+
+fn report(mut checks: Vec<Value>, paths: &[PathBuf]) -> Value {
+    let phones: Vec<Value> = paths.iter().take(LIMIT).map(|p| check_bundle(p)).collect();
+    let any = phones.iter().any(|phone| phone["ready"] == true);
+    if !any {
+        let (detail, fix) = if phones.is_empty() {
+            (
+                "No prepared VM found. An unfinished copy is not listed.",
+                IMPORT,
+            )
+        } else {
+            (
+                "No VM passed the file checks.",
+                "Review the VM details below or check another VM directory.",
+            )
+        };
+        checks.push(row("Prepared VM", "fail", detail, fix));
+    }
+    json!({
+        "schema": 1, "scope":"files_only",
+        "ready": any && !checks.iter().any(|r| r["level"] == "fail"),
+        "checks": checks, "phones": phones, "truncated": paths.len() > LIMIT
+    })
+}
+
+/// Read-only. "ready" covers files only, not GPU support, locks or guest boot.
+/// A supplied path also diagnoses incomplete copies that discovery skips.
+pub fn check_host(vm: Option<&Path>) -> Value {
+    let launcher = vphone::find_launcher();
+    let custom = launcher
+        .as_ref()
+        .is_some_and(|p| env::var_os("MOBILE_VPHONE_LAUNCHER").as_deref() == Some(p.as_os_str()));
+    let checks = launcher_checks(launcher.as_deref(), custom);
+    let paths = match vm {
+        Some(path) => vec![path.to_owned()],
+        None => vphone::discover_vms()
+            .iter()
+            .filter_map(|v| v["path"].as_str().map(PathBuf::from))
+            .collect(),
+    };
+    report(checks, &paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    const PLIST: &str = r#"<?xml version="1.0"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>romImages</key><dict>
+<key>avpBooter</key><string>OpenAVB.bin</string></dict></dict></plist>"#;
+
+    fn fixture() -> Result<tempfile::TempDir> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        for file in ["Disk.img", "OpenAVB.bin", "AVPSEPBooter.vresearch1.bin"] {
+            fs::write(root.join(file), "placeholder")?;
+        }
+        fs::write(root.join("config.plist"), PLIST)?;
+        fs::write(root.join("ecid"), "0x123abcdef\n")?;
+        fs::write(root.join("nvram.bin"), [0; 16385])?;
+        Ok(temp)
+    }
+
+    #[test]
+    fn vm_reads_only_declared_roms_and_never_takes_a_lease() -> Result<()> {
+        let temp = fixture()?;
+        let p = temp.path();
+        assert_eq!(check_bundle(p)["ready"], true);
+        assert!(!p.join(".mobile-runner.lock").exists());
+        fs::remove_file(p.join("OpenAVB.bin"))?;
+        let bad = check_bundle(p);
+        assert_eq!(bad["level"], "fail");
+        assert!(bad["detail"].as_str().unwrap().contains("OpenAVB.bin"));
+        assert!(rom_names(&PLIST.replace("OpenAVB.bin", "../outside")).is_err());
+        assert!(rom_names("<plist><dict><key>romImages</key></dict></plist>").is_err());
+        assert_eq!(
+            rom_names("<plist><dict/></plist>").unwrap()[0],
+            "AVPBooter.vresearch1.bin"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_incomplete_and_malformed_images() -> Result<()> {
+        let temp = fixture()?;
+        let p = temp.path();
+        assert_eq!(check_bundle(&p.join("missing"))["ready"], false);
+        fs::write(p.join(".vphone-copy-started"), "")?;
+        assert_eq!(check_bundle(p)["ready"], false);
+        fs::write(p.join(".vphone-copy-done"), "")?;
+        assert_eq!(check_bundle(p)["ready"], true);
+        for (file, bad) in [
+            ("Disk.img", ""),
+            ("ecid", "invalid"),
+            ("config.plist", "<plist/>"),
+            ("nvram.bin", "too short"),
+            ("gfx-res", "430x0"),
+        ] {
+            let item = p.join(file);
+            let original = fs::read(&item).ok();
+            fs::write(&item, bad)?;
+            let info = check_bundle(p);
+            assert_eq!(info["ready"], false);
+            assert!(info["detail"].as_str().unwrap().contains(file));
+            if let Some(bytes) = original {
+                fs::write(item, bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn distinguishes_no_launcher_no_phones_and_mixed_candidates() -> Result<()> {
+        let empty = report(launcher_checks(None, false), &[]);
+        assert_eq!(empty["ready"], false);
+        assert!(empty["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["level"] != "fail" || c["fix"].is_string()));
+        let valid = fixture()?;
+        let vm = valid.path();
+        let other = vm.join("incomplete");
+        fs::create_dir(&other)?;
+        fs::write(other.join("Disk.img"), "disk")?;
+        let paths = [other, vm.to_owned()];
+        let no_launcher = report(launcher_checks(None, false), &paths);
+        assert_eq!(no_launcher["ready"], false);
+        let launcher = vm.join("custom");
+        fs::write(&launcher, "never execute this")?;
+        let result = report(launcher_checks(Some(&launcher), true), &paths);
+        assert_eq!(result["ready"], true);
+        assert_eq!(result["phones"][0]["ready"], false);
+        assert_eq!(result["phones"][1]["ready"], true);
+        assert_eq!(result["phones"][1]["path"], json!(vm));
+        assert_eq!(result["scope"], "files_only");
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_managed_installer_path_without_evaluating_it() {
+        let script =
+            r#"$packagedQemu = Join-Path 'D:\Tim''s phones' 'bin\qemu-system-aarch64.exe'"#;
+        assert_eq!(
+            package_literal(script).unwrap(),
+            PathBuf::from(r"D:\Tim's phones")
+        );
+        assert!(package_literal(&script.replace("D:", r"\\server")).is_none());
+        assert!(package_literal("$packagedQemu = Join-Path $PSScriptRoot 'bin'").is_none());
+    }
+}

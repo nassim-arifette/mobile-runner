@@ -701,6 +701,17 @@ pub fn boot_parallelism() -> Result<usize> {
         .context("MOBILE_ANDROID_BOOT_PARALLELISM must be 1..64")
 }
 
+fn configure_vulkan(cmd: &mut Command, mode: Option<&str>) -> Result<()> {
+    match mode {
+        None | Some("auto") => {}
+        Some("0") => {
+            cmd.args(["-feature", "-Vulkan"]);
+        }
+        _ => bail!("MOBILE_ANDROID_VULKAN must be auto or 0"),
+    }
+    Ok(())
+}
+
 fn configure_display(cmd: &mut Command, scale: Option<&str>, native: Option<&str>) -> Result<()> {
     if let Some(scale) = scale {
         let factor: f32 = scale.parse().context("invalid MOBILE_ANDROID_LCD_SCALE")?;
@@ -1245,6 +1256,10 @@ impl Android {
         };
         let scale = std::env::var("MOBILE_ANDROID_LCD_SCALE").ok();
         configure_display(&mut cmd, scale.as_deref(), profile.screen.as_deref())?;
+        configure_vulkan(
+            &mut cmd,
+            std::env::var("MOBILE_ANDROID_VULKAN").ok().as_deref(),
+        )?;
         let timeout = configure_acceleration(
             &mut cmd,
             std::env::var("MOBILE_ANDROID_ACCEL").ok().as_deref(),
@@ -1668,10 +1683,7 @@ impl Android {
         let file = dir.path().read_dir()?.next().context("no screenshot")??;
         ensure!(file.file_type()?.is_file(), "invalid screenshot");
         let image = crate::capture::read(&file.path())?;
-        ensure!(
-            image.starts_with(b"\x89PNG\r\n\x1a\n") && image.ends_with(b"IEND\xaeB\x60\x82"),
-            "incomplete PNG"
-        );
+        crate::android_png::validate(&image)?;
         Ok(image)
     }
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
@@ -1682,7 +1694,34 @@ impl Android {
             }
             self.console_capture = false;
         }
-        self.execute(&["exec-out", "screencap", "-p"], self.adb_timeout())
+        // A compositor transition can return a well-formed but transparent
+        // frame. Retry the read once, never the action that preceded it.
+        let args = ["exec-out", "screencap", "-p"];
+        let timeout = self.adb_timeout();
+        let start = Instant::now();
+        let image = self.execute(&args, timeout)?;
+        let Err(first) = crate::android_png::validate(&image) else {
+            return Ok(image);
+        };
+        drop(image);
+        let settle = Duration::from_millis(100);
+        if start.elapsed() + settle >= timeout {
+            return Err(first);
+        }
+        thread::sleep(settle);
+        let remaining = timeout
+            .checked_sub(start.elapsed())
+            .context("screenshot timed out")?;
+        let image = self.execute(&args, remaining)?;
+        crate::android_png::validate(&image).with_context(|| {
+            let hint = if self.owned.is_some() {
+                " Try a cold boot with MOBILE_ANDROID_GPU=swiftshader and MOBILE_ANDROID_QUICKBOOT=0."
+            } else {
+                ""
+            };
+            format!("Android returned an unusable screenshot twice (first: {first}).{hint}")
+        })?;
+        Ok(image)
     }
     pub fn key(&mut self, key: &str) -> Result<()> {
         let code = match key {
@@ -1933,6 +1972,18 @@ mod tests {
         for invalid in ["", "0", "1801", "abc"] {
             assert!(configure_acceleration(&mut cmd, None, Some(invalid)).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn vulkan_override_is_opt_in() -> Result<()> {
+        let mut cmd = Command::new("emulator");
+        configure_vulkan(&mut cmd, None)?;
+        configure_vulkan(&mut cmd, Some("auto"))?;
+        assert!(configure_vulkan(&mut cmd, Some("unexpected")).is_err());
+        assert_eq!(cmd.get_args().count(), 0);
+        configure_vulkan(&mut cmd, Some("0"))?;
+        assert!(cmd.get_args().eq(["-feature", "-Vulkan"]));
         Ok(())
     }
 

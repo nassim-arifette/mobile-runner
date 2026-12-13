@@ -182,3 +182,9 @@ python3 tests/setup_launchers.py
 node --test tests/studio.mjs
 python3 tests/qmp.py target/release/mobile-runner  # optional, requires qemu-system-x86_64
 ```
+
+## Detecting unusable Android frames
+
+The Rust capture path checks the PNG stream and reconstructs just the alpha channel, one row at a time. If the console returns a broken frame it falls back to ADB. A corrupt or substantially transparent ADB capture gets one fresh read within the original timeout. The preceding action is never repeated. Persistent failures become screenshot errors. With matrix evidence, look at each target’s `evidence.screenshot_error` separately from its action outcome. Opaque black screens are valid Android content and need an app-specific assertion if unexpected.
+
+To measure validation only, point `MOBILE_ANDROID_PNG_DIR` at a directory with `*/step-*.png` files from local test runs. Run `cargo test --locked --release android_png::tests::benchmark -- --ignored --nocapture`. The test reads each file once and measures three validations after warmup. File access, device capture and ADB transport are excluded.

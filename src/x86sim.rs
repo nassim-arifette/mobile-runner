@@ -21,17 +21,86 @@ use std::{
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
 
-fn app_path(path: &Path, distro: Option<&str>) -> Result<String> {
+// x86Sim's devapp::prepare handles both Xcode directories and CI artifacts.
+// Keep archives intact for the upstream format checks and extraction limits.
+fn local_build(path: &Path) -> bool {
+    let Some(value) = path.to_str() else {
+        return false;
+    };
+    if value.contains("://") || value.contains(char::is_control) || value.starts_with("//") {
+        return false;
+    }
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+        use std::path::Prefix;
+        if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+            return false;
+        }
+    }
     let ext = path
         .extension()
         .and_then(|v| v.to_str())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "app" | "xcarchive" => path.is_dir(),
+        "ipa" | "zip" | "tar" | "tgz" => path.is_file(),
+        "gz" => value.to_ascii_lowercase().ends_with(".tar.gz") && path.is_file(),
+        _ => false,
+    }
+}
+
+fn app_path(path: &Path, distro: Option<&str>) -> Result<String> {
     ensure!(
-        (ext.eq_ignore_ascii_case("app") && path.is_dir())
-            || (ext.eq_ignore_ascii_case("ipa") && path.is_file()),
-        "x86Sim expects a local .app directory or .ipa file"
+        local_build(path),
+        "x86Sim expects a local .app or .xcarchive directory, or an .ipa, .zip, .tar, .tar.gz or .tgz file"
     );
     crate::local_rpc::app_path(path, distro)
+}
+
+/// Ask the configured engine to parse a trusted local artifact, even on a host
+/// with no simulator runtime. No VM, conversion, installation or launch.
+pub fn inspect_build(path: &Path) -> Result<Value> {
+    let install = LinuxEngine::X86Sim.resolve()?;
+    let artifact = app_path(path, install.distro.as_deref())?;
+    let mut cmd = linux_engine::command(install.distro.as_deref(), &install.bin)?;
+    cmd.args(["devapp", "inspect", &artifact, "--json"]);
+    let output = proc::output(&mut cmd, Duration::from_secs(120))
+        .context("x86Sim could not inspect the build. Check the build format and Linux unzip, tar and gzip tools")?;
+    let data: Value = serde_json::from_slice(&output).context("invalid x86Sim build report")?;
+    let binaries = data["binaries"]
+        .as_array()
+        .context("missing x86Sim binaries")?;
+    ensure!(
+        data["schema"] == 1
+            && data["converted"] == false
+            && data["kind"].is_string()
+            && !binaries.is_empty()
+            && binaries
+                .iter()
+                .all(|b| b["path"].is_string() && b["changed"] == false),
+        "unexpected x86Sim inspection result"
+    );
+    // Omit temporary paths and bound the RPC response for large dependency trees.
+    let rows: Vec<_> = binaries
+        .iter()
+        .take(64)
+        .map(|b| {
+            json!({"path":diagnostic(&b["path"]), "platform":b["platform"].as_u64(),
+               "platform_name":diagnostic(&b["platform_name"]), "changed":false,
+               "encrypted":b["encrypted"].as_bool()})
+        })
+        .collect();
+    let notes = data["notes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let messages: Vec<_> = notes.iter().take(16).map(diagnostic).collect();
+    Ok(json!({
+        "schema":1,"scope":"metadata_only","kind":diagnostic(&data["kind"]),
+        "converted":false,"binary_count":binaries.len(),"binaries":rows,"notes":messages,
+        "truncated":binaries.len()>64 || notes.len()>16
+    }))
 }
 
 struct Mcp {
@@ -213,6 +282,26 @@ fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     Ok(phone)
 }
 
+// "home" is a marker for this boot, not a guarantee that input still works.
+// v0.13.2 instance::Summary omits unprobed fields. health::InputState::None
+// means input is unavailable by configuration, unlike a socket starting up.
+fn input_ready(device: &Value, phone: &str) -> Result<bool> {
+    ensure!(
+        device["locked"] != true,
+        "x86Sim {phone:?} is locked. Start and unlock it in x86Sim before retrying"
+    );
+    if let Some(input) = device["input"].as_str() {
+        ensure!(
+            !input.starts_with("none:"),
+            "x86Sim {phone:?} has no input service. Check SimulatorHID and X86SIM_HID"
+        );
+        if input != "ready" {
+            return Ok(false);
+        }
+    }
+    Ok(device["backboardd"] != false)
+}
+
 fn lock_phone(dir: &Path, phone: &str) -> Result<File> {
     fs::create_dir_all(dir)?;
     let mut key = DefaultHasher::new();
@@ -260,7 +349,7 @@ impl X86Sim {
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(
                 !remaining.is_zero(),
-                "x86Sim {phone:?} did not reach the home screen in 240s"
+                "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in 240s"
             );
             let list = sim.client.phones(remaining.min(RPC_TIMEOUT))?;
             let device = select_phone(&list, phone)?;
@@ -276,7 +365,11 @@ impl X86Sim {
                     // can still report off until the boot process registers.
                     grace = Instant::now() + Duration::from_secs(10);
                 }
-                Some("running") if device["home"] == true && device["responsive"] != false => {
+                Some("running")
+                    if device["home"] == true
+                        && device["responsive"] != false
+                        && input_ready(device, phone)? =>
+                {
                     return Ok(sim)
                 }
                 Some("starting" | "running") => grace = Instant::now(),
@@ -561,6 +654,35 @@ fn element(row: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_builds_match_x86sim_directory_and_archive_types() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for ext in [
+            "app",
+            "XCARCHIVE",
+            "ipa",
+            "zip",
+            "tar",
+            "TAR.GZ",
+            "tgz",
+            "gz",
+            "apk",
+        ] {
+            let file = dir.path().join(format!("CI build.{ext}"));
+            let folder = dir.path().join(format!("Xcode build.{ext}"));
+            fs::write(&file, b"fixture")?;
+            fs::create_dir(&folder)?;
+            assert_eq!(
+                local_build(&file),
+                matches!(ext, "ipa" | "zip" | "tar" | "TAR.GZ" | "tgz")
+            );
+            assert_eq!(local_build(&folder), matches!(ext, "app" | "XCARCHIVE"));
+        }
+        assert!(!local_build(&dir.path().join("missing.tar.gz")));
+        assert!(!local_build(Path::new("https://example.invalid/app.zip")));
+        Ok(())
+    }
 
     #[test]
     fn host_report_bounds_diagnostics_and_requires_real_readiness() -> Result<()> {

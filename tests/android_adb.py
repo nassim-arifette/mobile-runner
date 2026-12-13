@@ -73,6 +73,9 @@ class Adb(socketserver.StreamRequestHandler):
             out = f'<node text="{serial}" bounds="[10,20][30,40]"/>'.encode()
         elif command == "screencap -p":
             out = b"invalid" if serial == "bad-frame" else frame(serial)
+            if serial == "transition" and self.server.calls.count((serial, command)) == 1:
+                # Preserve the signature and trailer, but invalidate the IDAT CRC.
+                out = out[:-13] + bytes([out[-13] ^ 1]) + out[-12:]
         elif command.startswith("logcat -d -t "):
             out = f"system {serial}\napp {serial}\n".encode()
         elif command == "input tap 8 8":
@@ -171,10 +174,23 @@ class AndroidSocketTest(unittest.TestCase):
         self.assertNotEqual(first["report"], second["report"])
         self.assertTrue(first["ok"])
         self.assertIn("screenshot_error", first["results"][0]["evidence"])
+        self.assertIn("twice", first["results"][0]["evidence"]["screenshot_error"])
+        self.assertEqual(self.calls.count(("bad-frame", "screencap -p")), 4)
         self.assertEqual(self.calls.count(("bad-frame", "input tap 1 3")), 4)
         self.assertFalse(any(command.startswith("logcat") for _, command in self.calls))
         data = json.loads(self.tool("device_logs", lines=1)["text"])
         self.assertEqual(data, {"engine":"Android", "log":"app bad-frame"})
+
+    def test_one_corrupt_frame_retries_capture_only(self):
+        self.tool("attach_android", serial="transition")
+        result = json.loads(self.tool("run_matrix", targets=["main"], evidence={"when": "always"},
+                            steps=[{"name":"tap", "arguments":{"x":2, "y":1}}])["text"])
+        self.assertTrue(result["ok"])
+        evidence = result["results"][0]["evidence"]
+        path = Path(result["report"]).parent / evidence["screenshot"]
+        self.assertEqual(path.read_bytes(), frame("transition"))
+        self.assertEqual(self.calls.count(("transition", "screencap -p")), 2)
+        self.assertEqual(self.calls.count(("transition", "input tap 2 1")), 1)
 
     def test_evidence_directory_error_preserves_matrix_result(self):
         self.tool("attach_android", serial="alpha")

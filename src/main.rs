@@ -1,5 +1,6 @@
 mod actions;
 mod android;
+mod android_png;
 mod appium;
 mod build_ios;
 mod capture;
@@ -13,6 +14,7 @@ mod proc;
 mod snapshot;
 mod studio;
 mod vphone;
+mod vphone_check;
 mod vphoned;
 mod x86sim;
 use actions::Reply;
@@ -88,6 +90,16 @@ fn run() -> Result<()> {
         Some("doctor")=>println!("{}",serde_json::to_string_pretty(&actions::doctor())?),
         Some("list-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::list_phones()?)?),
         Some("check-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::check_host()?)?),
+        Some("inspect-x86sim")=>{
+            let path=args.next().context("use inspect-x86sim BUILD")?;
+            if args.next().is_some() { bail!("use inspect-x86sim BUILD"); }
+            println!("{}", serde_json::to_string_pretty(&x86sim::inspect_build(std::path::Path::new(&path))?)?);
+        }
+        Some("check-vphone")=>{
+            let path=args.next().map(PathBuf::from);
+            if args.next().is_some() { bail!("use check-vphone [VM_FOLDER]"); }
+            println!("{}", serde_json::to_string_pretty(&vphone_check::check_host(path.as_deref()))?);
+        }
         Some("tools")=>println!("{}",serde_json::to_string_pretty(&fleet::catalog())?),
         Some("mcp")=>{
             match args.next().as_deref(){
@@ -142,7 +154,7 @@ fn run() -> Result<()> {
             result?;
         }
         Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
-        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | setup android|ios | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | {} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]",build_ios::USAGE),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | {} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]",build_ios::USAGE),
         Some(other)=>bail!("unknown command {other}; use --help")
     }
     Ok(())

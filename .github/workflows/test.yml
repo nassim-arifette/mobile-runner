@@ -84,6 +84,8 @@ jobs:
           python -c 'import json; d=json.load(open("phones.json")); assert isinstance(d["phones"],list) and not any(p.get("installed") for p in d["phones"])'
           "$bin" check-x86sim >host.json
           python -c 'import json; d=json.load(open("host.json")); assert d["schema"] == 1 and d["ready"] is False and d["checks"] and not d["phones"]'
+            python -I -B "$GITHUB_WORKSPACE/tests/inspect_x86sim.py" --runner "$bin"
+            test ! -d "$X86SIM_DATA/runtimes" || test -z "$(ls -A "$X86SIM_DATA/runtimes")"
       - name: Run the counter on two Android 35 emulators with KVM
         if: runner.os == 'Linux'
         timeout-minutes: 12

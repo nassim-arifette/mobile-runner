@@ -27,6 +27,8 @@ def serve():
     assert sys.argv[1:] == ["mcp"]
     state, label, initialized = "off", "Valider", False
     changing = False
+    status_file = Path.home() / "input_status.json"
+    status = json.loads(status_file.read_text()) if status_file.exists() else {}
     for line in sys.stdin:
         req = json.loads(line)
         assert req["jsonrpc"] == "2.0"
@@ -60,6 +62,10 @@ def serve():
                 assert args == {}
                 # The first running device is deliberately not the requested phone.
                 data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                for device in data["phones"]:
+                    updates = status.get(device["name"])
+                    if device["state"] == "running" and updates:
+                        device.update(updates.pop(0))
                 if state == "starting":
                     state = "running"
             elif name == "sim_start":
@@ -72,6 +78,13 @@ def serve():
                 data = dict(phone=target, stopped=True)
             elif target != "busy" and not (target == "qa" and state == "running"):
                 text, error = "No such running phone", True
+            elif name == "app_install":
+                path = Path(args["path"])
+                assert path.is_absolute() and path.exists()
+                if path.name == "broken.zip":
+                    text, error = "no .app or .xcarchive in it", True
+                else:
+                    data = dict(phone=target, installed={"bundle_id": "org.example.demo"})
             elif name == "app_launch":
                 assert args.get("after") == "none"
                 if args["bundle_id"] == "org.example.crash":
@@ -190,6 +203,58 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", path="test")["isError"])
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", device="test")["isError"])
         self.assertEqual(len(self.calls()), 3)
+
+    def test_local_xcode_and_ci_builds_are_forwarded_intact_once(self):
+        self.ok("start_ios", x86sim="busy")
+        paths = []
+        for ext in ("app", "xcarchive", "ipa", "zip", "tar", "tar.gz", "tgz"):
+            path = self.root / f"Mon projet é.{ext}"
+            if ext in ("app", "xcarchive"):
+                path.mkdir()
+            else:
+                # This fixture checks the MCP envelope. x86Sim unpacks the real artifact.
+                path.write_bytes(b"fixture")
+            self.ok("install", path=str(path))
+            paths.append(str(path.resolve()))
+        bad_folder, bad_file = self.root / "folder.zip", self.root / "file.xcarchive"
+        bad_folder.mkdir()
+        bad_file.touch()
+        for path in (bad_folder, bad_file, self.root / "missing.tar", "https://example.invalid/app.zip"):
+            self.assertTrue(self.client.tool("install", path=str(path))["isError"])
+        broken = self.root / "broken.zip"
+        broken.touch()
+        self.assertTrue(self.client.tool("install", path=str(broken))["isError"])
+        paths.append(str(broken.resolve()))
+        self.ok("stop")
+        self.assertEqual([args for _, name, args in self.calls() if name == "app_install"],
+                         [{"phone": "busy", "path": path} for path in paths])
+
+    def test_start_waits_for_input_and_display_before_reporting_ready(self):
+        (self.root / "input_status.json").write_text(json.dumps({"busy": [
+            {"input": "down: no input socket yet"},
+            {"input": "socket up, Apple's SimulatorHID not registered (touches are dropped)"},
+            {"input": "ready", "backboardd": False},
+            {"input": "ready", "backboardd": True, "locked": False},
+        ]}))
+        self.ok("start_ios", x86sim="busy")
+        self.ok("stop")
+        names = [name for _, name, _ in self.calls()]
+        self.assertEqual(names.count("phones_list"), 4)
+        self.assertNotIn("sim_start", names)
+        self.assertNotIn("sim_stop", names)
+
+    def test_failed_start_never_unlocks_and_only_stops_owned_phone(self):
+        for status, reason in (({"locked": True}, "locked"), ({"input": "none: X86SIM_HID=0"}, "input")):
+            for name in ("busy", "qa"):
+                (self.root / "input_status.json").write_text(json.dumps({name: [status]}))
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                response = self.client.tool("start_ios", x86sim=name)
+                self.assertTrue(response["isError"])
+                self.assertIn(reason, response["content"][0]["text"])
+                self.assertEqual(self.value("sessions"), [])
+                actions = [(tool, args.get("phone")) for _, tool, args in self.calls()[before:]
+                           if tool not in ("initialize", "notifications/initialized", "phones_list")]
+                self.assertEqual(actions, [("sim_start", "qa"), ("sim_stop", "qa")] if name == "qa" else [])
 
     @unittest.skipUnless(os.environ.get("MOBILE_TEST_SLOW_X86SIM") == "1",
                          "set MOBILE_TEST_SLOW_X86SIM=1 for the 21s launch test")

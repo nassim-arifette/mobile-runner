@@ -45,6 +45,7 @@ params!(Avd {
     read_only: Option<bool>
 });
 params!(Serial { serial: String });
+params!(CheckVm { path: Option<String> });
 params!(App { path: String });
 params!(Endpoint {
     endpoint: String,
@@ -196,7 +197,7 @@ macro_rules! catalog {
     ($( $name:ident ($args:ty) => $doc:literal ),+ $(,)?)=>{
         pub fn catalog()->Value {json!([$(json!({"name":stringify!($name),"description":$doc,"inputSchema":schema_for!($args)})),+])}
         impl Runner {pub fn call(&mut self,name:&str,args:Value)->Result<Reply>{
-            let interactive = !matches!(name, "pause_device" | "pause_vphone" | "stop" | "devices" | "device_catalog" | "list_x86sim" | "create_android_avd" | "delete_android_avd" | "clone_vphone");
+            let interactive = !matches!(name, "pause_device" | "pause_vphone" | "stop" | "devices" | "device_catalog" | "list_x86sim" | "check_x86sim" | "inspect_x86sim" | "check_vphone" | "create_android_avd" | "delete_android_avd" | "clone_vphone");
             if interactive {
                 self.resume_if_paused()?;
             }
@@ -214,6 +215,8 @@ catalog! {
     devices(Empty)=>"Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
     list_x86sim(Empty)=>"List phones in the configured local x86Sim installation on Linux or Windows with WSL2. Does not boot a device.",
     check_x86sim(Empty)=>"Check the configured x86Sim host and runtime prerequisites on Linux or Windows with WSL2. Does not start a phone. Inspect ready and individual checks.",
+    inspect_x86sim(App)=>"Inspect metadata for a trusted local iOS build with x86Sim on Linux or WSL2. Accepts .app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz. No runtime, conversion, installation or launch. Metadata alone does not establish app compatibility.",
+    check_vphone(CheckVm)=>"Check local vphone launcher and VM files. Optionally pass path for one VM directory. Read-only, no boot or downloads. Inspect ready, checks and phones. This cannot verify iOS startup.",
     device_catalog(Empty)=>"List available Android phone/tablet hardware profiles, installed/downloadable Android versions, and iPhone vphone presets.",
     create_android_avd(NewAvd)=>"Create an Android AVD. Choose api, api_minor, preview and variant from device_catalog. Android 17 QPR2 uses api 37, api_minor 2 and google_apis_ps16k (4 GiB minimum). Android 18 Beta 1 requires api 38 and preview beta1. Only downloads if requested.",
     delete_android_avd(AvdName)=>"Delete an Android AVD by name.",
@@ -225,7 +228,7 @@ catalog! {
     boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Omit port to choose a free port starting at 4455. Detach with stop to keep it running.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
     connect_ios(Remote)=>"Use the configured Appium XCUITest server for a simulator or physical iPhone. For Windows/Linux iPhones with iOS 18+, prepare RemoteXPC and provide udid, platform_version and preinstalled_wda_bundle_id for the signed WebDriverAgent. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
-    install(App)=>"Install a local Android APK, a compatible IPA on vphone, an x86Sim build, an app on Appium, or stage a trusted .app directory built with isim.",
+    install(App)=>"Install a local Android APK, compatible IPA on vphone, x86Sim build (.app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz), or Appium app, or stage a trusted .app directory built with isim.",
     launch(Launch)=>"Launch an installed Android package or iOS bundle ID on the selected target.",
     reload_app(ReloadApp)=>"Fast app-testing loop: install APK/IPA, launch by package/bundle id, wait briefly, and return a screenshot in one call.",
     vphone_apps(Empty)=>"List installed iOS apps on a connected vphone instance via native vphoned.",
@@ -717,6 +720,13 @@ impl Runner {
     }
     fn check_x86sim(&mut self, _: Empty) -> Result<Reply> {
         Ok(x86sim::check_host()?.into())
+    }
+    fn inspect_x86sim(&mut self, a: App) -> Result<Reply> {
+        Ok(x86sim::inspect_build(Path::new(&a.path))?.into())
+    }
+    fn check_vphone(&mut self, a: CheckVm) -> Result<Reply> {
+        let vm = a.path.as_deref().map(Path::new);
+        Ok(crate::vphone_check::check_host(vm).into())
     }
     fn device_catalog(&mut self, _: Empty) -> Result<Reply> {
         Ok(json!({

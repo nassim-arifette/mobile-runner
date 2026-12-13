@@ -629,6 +629,87 @@ test("Only Find starts local phone discovery, and the user chooses the requested
   }
 });
 
+test("vphone checks run only on request, and the selected VM is scoped to the current path", async () => {
+  const path = "C:/phones/VM 1";
+  const ui = await studio(0, () => Response.json({
+    ready: false, phones: [{ name: "VM 1", level: "fail", detail: "missing Disk.img" }], checks: [],
+  }), { ...prepared, vphone_launcher: true, vphone_vms: [{ name: "VM 1", path }] });
+  const $ = ui.document.getElementById;
+  await $("setupIphone").onclick();
+  assert.equal(ui.requests.length, 0);
+  await $("vphoneCheck").children[0].onclick();
+  assert.deepEqual(ui.requests[0].arguments, {});
+  assert.match($("vphoneCheck").children[1].children[1].children[0].textContent, /Missing · VM 1/);
+  $("vphoneBootBtn").onclick();
+  const [field] = $("fFields").querySelectorAll("input");
+  field.value = path;
+  field.oninput();
+  const box = $("fFields").children[1];
+  await box.children[0].onclick();
+  assert.deepEqual(ui.requests[1].arguments, { path });
+  field.value = "D:/somewhere";
+  field.oninput();
+  assert.equal(box.children[1].hidden, true);
+  await $("pairBtn").onclick();
+  assert.equal($("pairVphoneCheck").hidden, false);
+  await $("pairVphoneCheck").children[0].onclick();
+  assert.deepEqual(ui.requests[2].arguments, { path });
+  $("pairIos").value = "x86sim";
+  $("pairIos").onchange();
+  assert.equal($("pairVphoneCheck").hidden, true);
+  assert.deepEqual(ui.requests.map((req) => req.name), Array(3).fill("check_vphone"));
+});
+
+test("x86Sim can inspect a build with no active phone and ignores stale responses", async () => {
+  let release;
+  const ui = await studio(0, () => new Promise(resolve => { release = resolve; }), prepared);
+  const $ = ui.document.getElementById;
+  const response = () => Response.json({
+    kind: "ipa", binary_count: 1, binaries: [{path:"Counter", platform_name:"iOS"}], notes: [],
+  });
+  assert.equal($("inspectBuildBtn").hidden, false);
+  $("inspectBuildBtn").onclick();
+  const field = $("inspectBuildPath"), report = $("inspectBuildReport");
+  field.value = "https://localhost/app.zip";
+  await $("inspectBuildForm").onsubmit(submit);
+  assert.equal(ui.requests.length, 0);
+  field.value = '"C:\\Mes apps\\Démo.ipa"';
+  const first = $("inspectBuildForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[0].arguments, {path: "C:\\Mes apps\\Démo.ipa"});
+  field.value = "Sample.ipa";
+  field.oninput();
+  release(response());
+  await first;
+  assert.equal(report.hidden, true);
+  const second = $("inspectBuildForm").onsubmit(submit);
+  release(response());
+  await second;
+  assert.equal(report.hidden, false);
+  assert.match(report.children[1].textContent, /Counter · iOS/);
+  assert.match(report.children[2].textContent, /Metadata only/);
+  assert.deepEqual(ui.requests.map((req) => req.name), ["inspect_x86sim","inspect_x86sim"]);
+});
+
+test("x86Sim guided testing keeps local archives intact and refuses URLs", async () => {
+  const ui = await studio(0, pairResult, {}, [{ engine: "x86Sim", target: "test" }]);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("matrixIosId").value = "org.test.demo";
+  for (const ext of ["app", "xcarchive/", "ipa", "zip", "tar.gz", "tgz", "tar"]) {
+    const path = "C:/CI artifacts/My App." + ext;
+    $("matrixIosPath").value = path;
+    await $("copyScenario").onclick();
+    const [run] = JSON.parse(ui.clipboard.text);
+    assert.equal(run.arguments.steps[1].arguments.path, path);
+  }
+  for (const path of ["https://example.org/demo.zip", "demo.gz", "demo.zip/"]) {
+    $("matrixIosPath").value = path;
+    await $("matrixForm").onsubmit(submit);
+    assert.match($("matrixStatus").textContent, /x86Sim needs/);
+  }
+  assert.equal(ui.requests.length, 0);
+});
+
 test("x86Sim host diagnostics require a click and do not start a phone", async () => {
   const ui = await studio(0, () => Response.json({
     ready: false, phones: [], checks: [

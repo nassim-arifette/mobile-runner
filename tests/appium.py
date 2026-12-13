@@ -120,7 +120,7 @@ def serve():
 
 
 def run_calls(*steps, parallel=False, predicates=True, headless=False, install_wda=False,
-              installed_udid=""):
+              installed_udid="", simctl=False):
     frames = [{"jsonrpc": "2.0", "id": index, "method": "tools/call",
                "params": {"name": name, "arguments": args}}
               for index, (name, args) in enumerate(steps)]
@@ -135,6 +135,17 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
                    MOBILE_APPIUM_URL="http://127.0.0.1:1", MOBILE_MCP_WORKERS="2" if parallel else "1",
                    MOBILE_APPIUM_PREDICATES=str(int(predicates)), TEST_PARALLEL=str(int(parallel)))
         log = root / "calls.jsonl"
+        env["MOBILE_IOS_SIMCTL_LAUNCH"] = str(int(simctl))
+        if simctl:
+            tool = root / "xcrun"
+            tool.write_text("""#!/usr/bin/env python3
+import json, sys
+with open("calls.jsonl", "a") as out:
+    print(json.dumps({"route":"simctl","args":sys.argv[1:]}), file=out)
+sys.exit(1 if sys.argv[-1] == "test.fail" else 0)
+""")
+            tool.chmod(0o700)
+            env["PATH"] = str(root) + os.pathsep + env["PATH"]
         if install_wda:
             (root / "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app").mkdir(parents=True)
             env.update(MOBILE_WDA_PREBUILT=str(root), MOBILE_WDA_INSTALL="1",
@@ -152,6 +163,23 @@ def run_calls(*steps, parallel=False, predicates=True, headless=False, install_w
 
 
 class AppiumTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "uses executable xcrun fixture")
+    def test_simctl_launch_targets_one_simulator_without_retry(self):
+        udid = "12345678-2222-3333-4444-ABCDEF012345"
+        replies, events = run_calls(
+            ("start_ios", {"device": "sim"}),
+            ("start_ios", {"device": "sim", "udid": udid}),
+            ("install", {"path": "counter.app"}),
+            ("launch", {"id": "--wait-for-debugger"}),
+            ("launch", {"id": "test.ok"}),
+            ("launch", {"id": "test.fail"}),
+            ("stop", {}), simctl=True)
+        self.assertEqual([bool(r.get("isError")) for r in replies],
+                         [True, False, False, True, False, True, False], replies)
+        self.assertEqual([e["args"] for e in events if e["route"] == "simctl"],
+                         [["simctl", "launch", udid, bundle] for bundle in ("test.ok", "test.fail")])
+        self.assertFalse(any("mobile: launchApp" in str(e) for e in events))
+
     def test_constrained_pair_staggers_startup_but_checks_both_devices_together(self):
         from ios_simulator import counter_steps
         prepared = counter_steps("counter.app", "counter.apk", "sim", True, True)

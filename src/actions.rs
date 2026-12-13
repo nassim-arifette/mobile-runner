@@ -813,9 +813,7 @@ impl Runner {
     fn launch(&mut self, a: Launch) -> Result<Reply> {
         match self.current()? {
             Device::Android(d) => d.launch(&a.id)?,
-            Device::Remote(d) => {
-                d.mobile("launchApp", json!({"bundleId":a.id}))?;
-            }
+            Device::Remote(d) => d.launch(&a.id)?,
             Device::Vphone(d) => d.launch(&a.id)?,
             Device::Isim(d) => d.launch(&a.id)?,
             Device::X86Sim(d) => d.launch(&a.id)?,

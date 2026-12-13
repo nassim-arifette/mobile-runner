@@ -2758,7 +2758,7 @@
             sub:
               [
                 meta?.model,
-                meta?.android_version && "Android " + meta.android_version,
+                meta?.image_label || (meta?.android_version && "Android " + meta.android_version),
               ]
                 .filter(Boolean)
                 .join(" · ") || "Android",

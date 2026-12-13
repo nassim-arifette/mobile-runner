@@ -209,6 +209,7 @@ jobs:
           DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
           IOS_TEST_SCREENSHOT: artifacts/pair/ios-simulator.png
           IOS_TEST_PREBOOT: '1'
+          MOBILE_IOS_SIMCTL_LAUNCH: '1'
         shell: bash
         run: |
           set -euo pipefail

@@ -34,6 +34,13 @@ pub struct DeviceInfo {
 }
 
 impl DeviceInfo {
+    fn image_label(&self) -> Option<String> {
+        Some(release_label(
+            self.image_version.as_deref().unwrap_or_default(),
+            self.android_version.as_deref()?,
+        ))
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if !self.model.is_empty() {
@@ -43,7 +50,8 @@ impl DeviceInfo {
             (Some(v), Some(api)) => {
                 let image = self.image_version.as_deref().filter(|s| s.contains('.'));
                 if let Some(version) = image {
-                    parts.push(format!("Android {v} (image {version})"));
+                    let label = release_label(version, v);
+                    parts.push(format!("{label} (image {version}, device API {api})"));
                 } else {
                     parts.push(format!("Android {v} (API {api})"));
                 }
@@ -56,6 +64,17 @@ impl DeviceInfo {
             parts.push(s.clone());
         }
         parts.join(" · ")
+    }
+}
+
+// On preview images ro.build.version.release and SDK_INT can still
+// describe the previous stable release. Keep those raw fields intact.
+fn release_label(version: &str, android_version: &str) -> String {
+    match version {
+        "38.0-beta1" => "Android 18 Beta 1".into(),
+        "37.2" => "Android 17 QPR2".into(),
+        "37.1" => "Android 17 QPR1".into(),
+        _ => format!("Android {android_version}"),
     }
 }
 
@@ -267,6 +286,7 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
                 "android_version": info.android_version,
                 "api": info.api,
                 "image_version": info.image_version,
+                "image_label": info.image_label(),
                 "screen": info.screen,
                 "abi": info.abi,
                 "summary": info.summary(),
@@ -457,11 +477,8 @@ fn available_apis(installed: &[serde_json::Value], abi: &str) -> Vec<serde_json:
         .map(|&(api, minor, preview)| {
             let ver = api_to_android(api).unwrap_or("");
             let version = image_version(api, minor, preview).expect("supported catalog version");
-            let label = match (api, minor, preview) {
-                (38, 0, Some("beta1")) => "Android 18 Beta 1 (API 38.0)".to_owned(),
-                (37, 1.., _) => format!("Android {ver} QPR{minor} (API {version})"),
-                _ => format!("Android {ver} (API {version})"),
-            };
+            let level = version.split('-').next().unwrap();
+            let label = format!("{} (API {level})", release_label(&version, ver));
             let variants = image_variants(api, minor);
             let prefix = format!("system-images;android-{version};");
             let installed_variants: Vec<String> = installed
@@ -1812,6 +1829,29 @@ mod tests {
         assert!(fix_new_target(&path, "36.1").is_err());
         assert!(std::fs::read_to_string(path)?.contains("target=android-37.0"));
         Ok(())
+    }
+
+    #[test]
+    fn preview_label_uses_the_installed_image_but_keeps_reported_properties() {
+        let mut info = DeviceInfo {
+            model: "Pixel".into(),
+            image_version: Some("38.0-beta1".into()),
+            api: Some(37),
+            android_version: Some("17".into()),
+            ..Default::default()
+        };
+        assert_eq!(info.image_label().unwrap(), "Android 18 Beta 1");
+        assert_eq!(
+            info.summary(),
+            "Pixel · Android 18 Beta 1 (image 38.0-beta1, device API 37)"
+        );
+        let raw = serde_json::json!(&info);
+        assert_eq!(raw["api"], 37);
+        assert_eq!(raw["android_version"], "17");
+        info.image_version = Some("37.2".into());
+        assert_eq!(info.image_label().unwrap(), "Android 17 QPR2");
+        info.image_version = None;
+        assert_eq!(info.summary(), "Pixel · Android 17 (API 37)");
     }
 
     #[test]

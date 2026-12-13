@@ -14,6 +14,8 @@ If you already compiled WebDriverAgentRunner for the simulator with `xcodebuild 
 
 On a dedicated Mac CI runner with an already booted simulator, set `MOBILE_IOS_HEADLESS=1` to avoid a second boot just to show a window. Leave it unset when sharing a desktop. The [XCUITest driver](https://appium.github.io/appium-xcuitest-driver/latest/reference/capabilities/) can close other Simulator windows in this mode.
 
+On slow Mac hosts, set `MOBILE_IOS_SIMCTL_LAUNCH=1` for local Xcode sessions with a specific simulator UUID. Mobile Runner then uses [Apple's simctl](https://developer.apple.com/documentation/xcode/xcode-command-line-tool-reference) to launch the bundle once. Appium still handles installation, accessibility, input, assertions and screenshots. Always follow launch with `wait_for` on an expected UI label. A successful process launch does not prove that the app is ready. This option never applies to `connect_ios` sessions.
+
 On an iOS 17+ simulator, set `MOBILE_WDA_INSTALL=1` together with `MOBILE_WDA_PREBUILT` to ask XCUITest to [install and launch the prebuilt runner directly](https://appium.github.io/appium-xcuitest-driver/latest/guides/run-preinstalled-wda/). This avoids a second xcodebuild process during simulator startup. Use a simulator build matching your runtime.
 
 For a combined test on a small Mac, run `tests/ios_simulator.py` with `--pair-android` and `IOS_TEST_PREBOOT=1`. With the two settings above, the script installs WebDriverAgent during simulator preparation, then shuts down that simulator before Android's first boot. It sets `MOBILE_WDA_INSTALLED_UDID` for the MCP child to skip reinstalling the same runner on that specific simulator. A different or implicit simulator still gets a fresh installation. The Android emulator can pause while Appium connects and resumes for the parallel scenario.
@@ -33,6 +35,31 @@ Build the counter APK and use `MOBILE_ANDROID_ACCEL=on`, `MOBILE_ANDROID_GPU=hos
 ```powershell
 python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunner artifacts/counter.apk
 ```
+
+### Measuring Android 17 and 18 startup on Windows
+
+On the same PC, two Google APIs x86-64 Pixel templates used 16 KiB memory pages, two vCPUs, 4096 MiB RAM and the Intel GPU at 1080 × 1920. Each was saved once at its empty home screen with [Quick Boot](README.md#reuse-a-clean-android-startup). The benchmark started a new runner and a read-only copy for every trial. The first interval ends when `start_android` returns. The second includes that time, APK installation, launch, the initial Count 0 check, one tap and the verified Count 1 snapshot. Neither interval includes shutdown or template preparation.
+
+| SDK image | Three startup times | Median startup | Median through Count 1 |
+|---|---|---:|---:|
+| Android 17 QPR2, 37.2 revision 7 | 10.469, 3.558, 3.948 s | 3.948 s | 19.018 s |
+| Android 18 Beta 1, 38.0-beta1 revision 1 | 4.397, 4.530, 3.941 s | 4.397 s | 16.109 s |
+
+Before the restored home screen check, the same saved profiles took 34.30 and 33.52 s for QPR2 and 34.69 and 33.76 s for the beta to become ready. Cold boots can take substantially longer. These small samples on one machine do not rank the two releases.
+
+To reproduce, build the counter APK, prepare the two profiles and use the same release binary and emulator settings. Check the emulator log to confirm that the snapshot loaded. The beta reports SDK 37 to apps even though its package version is 38.0-beta1. The benchmark records both fields.
+
+```powershell
+$env:MOBILE_ANDROID_ACCEL = 'on'
+$env:MOBILE_ANDROID_GPU = 'host'
+$env:MOBILE_ANDROID_UI_APK = '0'
+$env:MOBILE_ANDROID_QUICKBOOT = '1'
+$env:MOBILE_ANDROID_LOG = "$PWD/android-boot.log"
+python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunner17QPR2 artifacts/counter.apk --starts 3
+python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunner18Beta1 artifacts/counter.apk --starts 3
+```
+
+Keep the standard reader for these recent images. On the [three application test](examples/real-android-apps.json), the experimental reader missed the first letters of a note on QPR2 and timed out waiting for the calculator history on the beta. With standard reads, both images passed all 49 steps and four screenshot checks.
 
 ### Keeping Android UI automation active
 

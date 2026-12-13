@@ -33,6 +33,7 @@ struct LocalServer {
 
 struct LocalSession {
     server: Arc<LocalServer>,
+    simctl_target: Option<String>,
     _locks: [File; 3],
     _prebuilt: Option<File>,
     installed_at: Option<Instant>,
@@ -290,6 +291,14 @@ impl Appium {
             udid.is_none_or(simulator_id),
             "expected an Xcode simulator UUID"
         );
+        let simctl_target = if env::var("MOBILE_IOS_SIMCTL_LAUNCH").as_deref() == Ok("1") {
+            Some(
+                udid.context("simctl launch requires a simulator UUID")?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
         ensure!(!device.trim().is_empty(), "device name required");
         ensure!(
             wda_local_port != Some(0) && mjpeg_server_port != Some(0),
@@ -363,6 +372,7 @@ impl Appium {
         let mut session = Self::connect(&server.base, caps)?;
         session.local = Some(Box::new(LocalSession {
             server,
+            simctl_target,
             _locks: [device_lock, wda_lock, mjpeg_lock],
             _prebuilt: prebuilt,
             installed_at: None,
@@ -529,6 +539,35 @@ impl Appium {
             .collect::<Vec<_>>()
             .join("\n"))
     }
+    pub fn launch(&mut self, id: &str) -> Result<()> {
+        if let Some(local) = &mut self.local {
+            if let Some(target) = &local.simctl_target {
+                ensure!(
+                    !id.is_empty()
+                        && id.len() <= 255
+                        && !id.starts_with('-')
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')),
+                    "invalid simulator bundle identifier"
+                );
+                // XCTest may time out waiting for the very first process
+                // launch on a busy host. Dispatch once to CoreSimulator and
+                // leave observable readiness to wait_for. Never use 'booted'
+                // or fall through to a second launch after an ambiguous error.
+                local.installed_at = None;
+                crate::proc::output(
+                    Command::new("xcrun").args(["simctl", "launch", target, id]),
+                    Duration::from_secs(180),
+                )
+                .context("xcrun simctl launch")?;
+                return Ok(());
+            }
+        }
+        self.mobile("launchApp", json!({"bundleId":id}))?;
+        Ok(())
+    }
+
     pub fn mobile(&mut self, command: &str, args: Value) -> Result<Value> {
         let installed = self.local.as_mut().and_then(|s| s.installed_at.take());
         if let ("launchApp", Some(at), Some(id)) = (command, installed, args["bundleId"].as_str()) {

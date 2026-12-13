@@ -1,8 +1,10 @@
 """Compare separate MCP calls with run_matrix on the same live Android AVD.
 
 python -B tests/benchmark_counter.py BINARY MobileRunner artifacts/counter.apk
+Append --starts 3 to measure three disposable launches through Count 1.
 Use the test counter on a clean template. The guest runs read-only.
 """
+import argparse
 import json
 from pathlib import Path
 import statistics
@@ -17,6 +19,36 @@ def call(client, name, **args):
     if reply.get("isError"):
         raise RuntimeError(f"{name}: {reply}")
     return json.loads(reply["content"][0]["text"])
+
+
+def measure_starts(avd, apk, rounds):
+    scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
+    matrix = json.loads(scenario.read_text(encoding="utf-8"))[1]["arguments"]
+    steps = [step for step in matrix["steps"] if "android" in step.pop("only", ["android"])]
+    install, = (s for s in steps if s["name"] == "install")
+    install["arguments"]["path"] = str(apk.resolve(strict=True))
+    samples = []
+    for iteration in range(1, rounds + 1):
+        begin = time.perf_counter()
+        client = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS": "0"})
+        try:
+            session = call(client, "start_android", avd=avd, read_only=True)
+            ready = time.perf_counter() - begin
+            result = call(client, "run_matrix", targets=["main"], steps=steps, snapshot={})
+            verified = time.perf_counter() - begin
+            assert result["ok"] and result["results"][0]["completed"] == len(steps), result
+            page = result["results"][0]["snapshot"]
+            assert any(row.get("label") == "Count 1" for row in page["elements"]), page
+            call(client, "stop")
+            assert call(client, "sessions") == []
+        finally:
+            client.close()
+        samples.append((ready, verified))
+        print(json.dumps({"iteration": iteration, "device": session["info"],
+                          "ready_s": round(ready, 3), "count_1_s": round(verified, 3)}), flush=True)
+    print(json.dumps({"rounds": rounds,
+                      "median_ready_s": round(statistics.median(r for r, _ in samples), 3),
+                      "median_count_1_s": round(statistics.median(v for _, v in samples), 3)}))
 
 
 def measure(client, avd, apk):
@@ -54,8 +86,19 @@ def measure(client, avd, apk):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("avd")
+    parser.add_argument("apk", type=Path)
+    parser.add_argument("--starts", type=int, metavar="N",
+                        help="Measure N fresh sessions through the first verified increment")
+    args = parser.parse_args()
+    if args.starts is not None:
+        if not 1 <= args.starts <= 100:
+            parser.error("--starts must be between 1 and 100")
+        measure_starts(args.avd, args.apk, args.starts)
+        sys.exit(0)
     agent = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS":"0"})
     try:
-        measure(agent, *sys.argv[1:])
+        measure(agent, args.avd, args.apk)
     finally:
         agent.close()

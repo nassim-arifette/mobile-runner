@@ -665,7 +665,8 @@ test("x86Sim can inspect a build with no active phone and ignores stale response
   const ui = await studio(0, () => new Promise(resolve => { release = resolve; }), prepared);
   const $ = ui.document.getElementById;
   const response = () => Response.json({
-    kind: "ipa", binary_count: 1, binaries: [{path:"Counter", platform_name:"iOS"}], notes: [],
+    kind: "ipa", format: "zip", target_platform: "ios_simulator", binary_count: 1,
+    binaries: [{path:"Counter", platform_name:"iOS Simulator",extra_architectures:["x86_64"]}], notes: [],
   });
   assert.equal($("inspectBuildBtn").hidden, false);
   $("inspectBuildBtn").onclick();
@@ -676,7 +677,7 @@ test("x86Sim can inspect a build with no active phone and ignores stale response
   field.value = '"C:\\Mes apps\\Démo.ipa"';
   const first = $("inspectBuildForm").onsubmit(submit);
   assert.deepEqual(ui.requests[0].arguments, {path: "C:\\Mes apps\\Démo.ipa"});
-  field.value = "Sample.ipa";
+  field.value = "Sample.zip";
   field.oninput();
   release(response());
   await first;
@@ -685,7 +686,8 @@ test("x86Sim can inspect a build with no active phone and ignores stale response
   release(response());
   await second;
   assert.equal(report.hidden, false);
-  assert.match(report.children[1].textContent, /Counter · iOS/);
+  assert.match(report.children[0].textContent, /iOS Simulator · \.zip/);
+  assert.match(report.children[1].textContent, /Counter · iOS Simulator.*x86_64/);
   assert.match(report.children[2].textContent, /Metadata only/);
   assert.deepEqual(ui.requests.map((req) => req.name), ["inspect_x86sim","inspect_x86sim"]);
 });

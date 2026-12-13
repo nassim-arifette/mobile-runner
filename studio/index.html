@@ -2408,15 +2408,18 @@
           const data = JSON.parse(await call("inspect_x86sim", { path }));
           if (seq !== inspection) return;
           const summary = document.createElement("strong");
-          summary.textContent = data.kind + " · " + data.binary_count + (data.binary_count === 1 ? " binary" : " binaries");
+          const platform = { ios_simulator: "iOS Simulator", ios_device: "iOS device" }[data.target_platform];
+          summary.textContent = (platform || "Mixed or other platforms") + " · ." + data.format + " · " + data.binary_count + (data.binary_count === 1 ? " binary" : " binaries");
           buildReport.replaceChildren(summary);
           const line = (text) => {
             const row = document.createElement("div");
             row.textContent = text;
             buildReport.append(row);
           };
-          for (const b of data.binaries)
-            line(b.path + " · " + b.platform_name + (b.encrypted ? " · Encrypted" : ""));
+          for (const b of data.binaries) {
+            const extra = b.extra_architectures?.length ? " · Extra slices: " + b.extra_architectures.join(", ") : "";
+            line(b.path + " · " + b.platform_name + extra + (b.encrypted ? " · Encrypted" : ""));
+          }
           for (const note of data.notes) line(note);
           if (data.truncated) line("Some details were omitted.");
           line("Metadata only. Runtime compatibility remains untested.");

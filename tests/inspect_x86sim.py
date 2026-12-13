@@ -62,6 +62,17 @@ def fixtures(root):
         for name in ("First.app", "Second.app"):
             tar.add(sim, arcname=name)
     yield ambiguous, "more than one app", None
+    # A universal simulator build can use the same Payload/ layout as a
+    # device IPA. Include an x86_64 slice alongside the simulator arm64 one.
+    arm = (sim / "Counter").read_bytes()
+    intel = (root / "Unsupported.app/Counter").read_bytes()
+    fat = struct.pack(">12I", 0xCAFEBABE, 2, 0x0100000C, 0, 4096, len(arm), 12,
+                      0x01000007, 3, 8192, len(intel), 12)
+    path = root / "Universal.Simulator.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(sim / "Info.plist", "Payload/Sim.app/Info.plist")
+        z.writestr("Payload/Sim.app/Counter", (fat.ljust(4096, b"\0") + arm).ljust(8192, b"\0") + intel)
+    yield path, "ipa", 7
 
 
 def check(exe, root, scratch, runner):
@@ -89,6 +100,12 @@ def check(exe, root, scratch, runner):
             if runner:
                 row["scope"] = report.get("scope")
                 ok = ok and row["scope"] == "metadata_only" and "app" not in report
+                row["target"] = report["target_platform"]
+                expected_target = "ios_device" if platform == 2 else "ios_simulator"
+                ok = ok and row["target"] == expected_target
+                if artifact.name == "Universal.Simulator.zip":
+                    ok = (ok and report["format"] == "zip" and binary["extra_architectures"] == ["x86_64"]
+                          and "device build" not in str(report["notes"]))
         else:
             ok = False
         if not ok:

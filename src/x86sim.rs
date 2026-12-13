@@ -68,6 +68,10 @@ pub fn inspect_build(path: &Path) -> Result<Value> {
     let output = proc::output(&mut cmd, Duration::from_secs(120))
         .context("x86Sim could not inspect the build. Check the build format and Linux unzip, tar and gzip tools")?;
     let data: Value = serde_json::from_slice(&output).context("invalid x86Sim build report")?;
+    build_report(path, &data)
+}
+
+fn build_report(path: &Path, data: &Value) -> Result<Value> {
     let binaries = data["binaries"]
         .as_array()
         .context("missing x86Sim binaries")?;
@@ -81,23 +85,56 @@ pub fn inspect_build(path: &Path) -> Result<Value> {
                 .all(|b| b["path"].is_string() && b["changed"] == false),
         "unexpected x86Sim inspection result"
     );
+    // A simulator ZIP can use Payload/ and include a second x86_64 slice.
+    // x86Sim labels such archives "ipa" and can emit the same conversion
+    // notice as for device builds. Classify using all Mach-O platforms.
+    let target = if binaries.iter().all(|b| b["platform"] == 7) {
+        "ios_simulator"
+    } else if binaries.iter().all(|b| b["platform"] == 2) {
+        "ios_device"
+    } else {
+        "mixed_or_other"
+    };
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default();
+    let format = if ext.eq_ignore_ascii_case("gz") {
+        "tar.gz".to_string()
+    } else {
+        ext.to_ascii_lowercase()
+    };
     // Omit temporary paths and bound the RPC response for large dependency trees.
     let rows: Vec<_> = binaries
         .iter()
         .take(64)
         .map(|b| {
+            let extra: Vec<_> = b["dropped_slices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(8)
+                .map(diagnostic)
+                .collect();
             json!({"path":diagnostic(&b["path"]), "platform":b["platform"].as_u64(),
                "platform_name":diagnostic(&b["platform_name"]), "changed":false,
-               "encrypted":b["encrypted"].as_bool()})
+               "encrypted":b["encrypted"].as_bool(), "extra_architectures":extra})
         })
         .collect();
     let notes = data["notes"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let messages: Vec<_> = notes.iter().take(16).map(diagnostic).collect();
+    let messages: Vec<_> = notes.iter().take(16).map(|note| {
+        if target != "ios_device" && note == "a device build: install converts it for the simulator" {
+            "x86Sim reports that installation needs a conversion. Inspection left the build unchanged.".to_owned()
+        } else {
+            diagnostic(note)
+        }
+    }).collect();
     Ok(json!({
         "schema":1,"scope":"metadata_only","kind":diagnostic(&data["kind"]),
+        "format":format,"target_platform":target,
         "converted":false,"binary_count":binaries.len(),"binaries":rows,"notes":messages,
         "truncated":binaries.len()>64 || notes.len()>16
     }))
@@ -754,6 +791,35 @@ mod tests {
         let field = element(&screen["elements"][4]).unwrap();
         assert!(!field.to_string().contains("secret"));
         assert_eq!(field["x"], 11);
+        Ok(())
+    }
+
+    #[test]
+    fn classify_the_binaries_independently_of_the_archive_layout() -> Result<()> {
+        let mut data = json!({
+            "schema":1, "kind":"ipa", "converted":false,
+            "notes":["a device build: install converts it for the simulator"],
+            "binaries":[{"platform":7, "path":"Demo", "changed":false, "dropped_slices":["x86_64"]}]
+        });
+        let path = Path::new("Build.Simulator.ZIP");
+        let report = build_report(path, &data)?;
+        assert_eq!(report["kind"], "ipa");
+        assert_eq!(report["format"], "zip");
+        assert_eq!(report["target_platform"], "ios_simulator");
+        assert_eq!(
+            report["binaries"][0]["extra_architectures"],
+            json!(["x86_64"])
+        );
+        assert!(!report["notes"].to_string().contains("device build"));
+        data["binaries"][0]["platform"] = json!(2);
+        assert_eq!(build_report(path, &data)?["target_platform"], "ios_device");
+        let rows = data["binaries"].as_array_mut().unwrap();
+        rows.resize(64, rows[0].clone());
+        rows.push(json!({"path":"Framework", "platform":7, "changed":false}));
+        let report = build_report(path, &data)?;
+        assert_eq!(report["target_platform"], "mixed_or_other");
+        assert_eq!(report["truncated"], true);
+        assert_eq!(report["binaries"].as_array().unwrap().len(), 64);
         Ok(())
     }
 

@@ -34,7 +34,7 @@ def choose_phone(binary, env):
                                       s["device"].startswith("iPhone SE")))
 
 
-def counter_steps(app, apk, udid, ios_first=False):
+def counter_steps(app, apk, udid, ios_first=False, prepared=False):
     scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
     steps = [(s["name"], s["arguments"]) for s in json.loads(scenario.read_text())]
     matrix = steps[1][1]
@@ -45,9 +45,18 @@ def counter_steps(app, apk, udid, ios_first=False):
     if apk:
         # Both sessions share this host and run the matrix concurrently.
         if ios_first:
-            return [("start_ios", {"target": "ios", "udid": udid}),
-                    ("start_android", {"target": "android", "avd": steps[0][1]["avd"],
-                                       "read_only": True}), *steps[1:]]
+            startup = [("start_ios", {"target": "ios", "udid": udid})]
+            if prepared:
+                # The CI setup has installed the APK and checked Count 0 in
+                # its disposable template. Avoid two simultaneous installers.
+                startup.append(("install", {"target": "ios", "path": str(app)}))
+                matrix["steps"] = [s for s in matrix["steps"] if s["name"] != "install"]
+                for step in matrix["steps"]:
+                    if step["name"] == "wait_for":
+                        step["arguments"]["timeout_ms"] = 120000
+            startup.append(("start_android", {"target": "android", "avd": steps[0][1]["avd"],
+                                               "read_only": True}))
+            return startup + steps[1:]
         # Keep first-boot migrations off Android's startup critical path.
         steps[0][1].update(ios={"udid": udid}, stagger_boot=True)
         return steps
@@ -109,7 +118,8 @@ def verify_screen(page, image, engine, title, role):
 def exercise(binary, env, udid, app, apk=None):
     title = "Count 1" if app else env.get("IOS_SETTINGS_TITLE", "Settings")
     ios_first = env.get("IOS_TEST_FIRST") == "1"
-    steps = counter_steps(app, apk, udid, ios_first) if app else [
+    prepared = env.get("IOS_TEST_ANDROID_PREINSTALLED") == "1"
+    steps = counter_steps(app, apk, udid, ios_first, prepared) if app else [
         ("start_ios", {"udid": udid}),
         ("launch", {"id": "com.apple.Preferences"}),
         ("wait_for", {"label": title, "timeout_ms": 20000}),
@@ -122,7 +132,8 @@ def exercise(binary, env, udid, app, apk=None):
     assert replies[len(steps) - 1] == [], "MCP stop left a session active"
     if apk:
         if ios_first:
-            sessions = {"ios": replies[0], "android": replies[1]}
+            sessions = {args["target"]: replies[i] for i, (name, args) in enumerate(steps)
+                        if name in ("start_android", "start_ios")}
         else:
             sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
         assert sessions.keys() == {"android", "ios"} and sessions["android"]["owned"], sessions

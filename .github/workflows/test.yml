@@ -240,14 +240,19 @@ jobs:
             # Prepare it before starting CoreSimulator, then reopen read-only
             # after Appium connects. Both apps still run in the same matrix.
             export MOBILE_ANDROID_QUICKBOOT=1 IOS_TEST_FIRST=1
+            export MOBILE_ANDROID_ADB_TIMEOUT_SECS=120
             cat >"$RUNNER_TEMP/prepare-android.json" <<'JSON'
           [
             {"name":"start_android","arguments":{"avd":"MobileRunner","read_only":false}},
+            {"name":"install","arguments":{"path":"artifacts/counter.apk"}},
+            {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
+            {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":120000}},
             {"name":"stop","arguments":{}}
           ]
           JSON
             target/release/mobile-runner run "$RUNNER_TEMP/prepare-android.json"
             tail -15 "$MOBILE_ANDROID_LOG"
+            export IOS_TEST_ANDROID_PREINSTALLED=1
             python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app --pair-android artifacts/counter.apk
           else
             python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app

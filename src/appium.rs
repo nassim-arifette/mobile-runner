@@ -524,8 +524,11 @@ impl Appium {
             // Simulator installation may finish before FrontBoard registers the
             // bundle. Retry only an explicit refusal, never an ambiguous POST.
             let url = format!("{}/execute/sync", self.url);
-            let deadline = at + Duration::from_secs(2);
-            for delay in [60, 120, 240].map(Duration::from_millis) {
+            // A cold Xcode simulator can reject the launch for over a
+            // second after reporting a successful install. Fast launches
+            // still make just one request and incur no sleep.
+            let deadline = at + Duration::from_secs(15);
+            for delay in [60, 120, 240, 480, 960, 1920, 3840].map(Duration::from_millis) {
                 let body = json!({"script":"mobile: launchApp","args":[args]});
                 let (status, bytes) = response(self.http.post(&url), Some(body))?;
                 let v = payload(&bytes)?;

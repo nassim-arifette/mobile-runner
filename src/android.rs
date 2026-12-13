@@ -1223,10 +1223,17 @@ impl Android {
         c.args(["-s", &self.serial]);
         c
     }
+    fn adb_timeout(&self) -> Duration {
+        let seconds = self.owned.as_ref().and_then(|_| {
+            std::env::var("MOBILE_ANDROID_ADB_TIMEOUT_SECS")
+                .ok()?
+                .parse::<u64>()
+                .ok()
+        });
+        Duration::from_secs(seconds.unwrap_or(15).clamp(15, 120))
+    }
     pub fn text(&self, args: &[&str]) -> Result<String> {
-        Ok(String::from_utf8(
-            self.execute(args, Duration::from_secs(15))?,
-        )?)
+        Ok(String::from_utf8(self.execute(args, self.adb_timeout())?)?)
     }
     fn execute(&self, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
         if let (Some(port), ["shell" | "exec-out", command @ ..]) = (self.adb_direct, args) {
@@ -1411,7 +1418,7 @@ impl Android {
         } else {
             15
         };
-        let budget = Duration::from_secs(seconds);
+        let budget = Duration::from_secs(seconds).max(self.adb_timeout());
         // A foreground activity can detach its accessibility root for
         // several polls during onboarding. A plain read retries once.
         // wait_for can keep polling until its deadline. Never replay input.
@@ -1535,7 +1542,7 @@ impl Android {
             }
             self.console_capture = false;
         }
-        self.execute(&["exec-out", "screencap", "-p"], Duration::from_secs(15))
+        self.execute(&["exec-out", "screencap", "-p"], self.adb_timeout())
     }
     pub fn key(&mut self, key: &str) -> Result<()> {
         let code = match key {

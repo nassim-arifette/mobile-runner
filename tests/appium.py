@@ -62,9 +62,9 @@ class Fixture(BaseHTTPRequestHandler):
             if "/registration/" in route and self.body["script"] == "mobile: launchApp":
                 bundle = self.body["args"][0]["bundleId"]
                 if bundle == "app.ready":
-                    if getattr(self.server, "registered", False):
+                    self.server.attempts = getattr(self.server, "attempts", 0) + 1
+                    if self.server.attempts == 6:
                         return self.reply(None)
-                    self.server.registered = True
                 if bundle == "app.wrong":
                     bundle = "app.other"
                 message = (
@@ -162,8 +162,8 @@ class AppiumTests(unittest.TestCase):
         calls = [e["body"] for e in events if e["route"].endswith("/execute/sync")]
         self.assertEqual(sum(c["script"] == "mobile: installApp" for c in calls), 5)
         self.assertEqual([c["args"][0]["bundleId"] for c in calls if c["script"] == "mobile: launchApp"],
-                         ["app.before", "app.ready", "app.ready", "app.later", "app.ambiguous",
-                          "app.wrong", "app.server"] + ["app.missing"] * 4)
+                         ["app.before"] + ["app.ready"] * 6 + ["app.later", "app.ambiguous",
+                          "app.wrong", "app.server"] + ["app.missing"] * 8)
         self.assertIn("is unknown to FrontBoard", replies[12]["content"][0]["text"])
 
     def test_two_simulators_share_one_local_server(self):

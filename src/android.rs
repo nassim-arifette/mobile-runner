@@ -905,6 +905,22 @@ impl UiReader {
     }
 }
 
+// A cold API 37 guest can publish its UI while a splash window is still on
+// top. Use the actual window identity, independent of launcher and locale.
+fn foreground_window<'a>(dump: &'a str, package: Option<&str>) -> Option<&'a str> {
+    let field = |key: &str| dump.lines().find_map(|line| line.trim().strip_prefix(key));
+    let focus = field("mCurrentFocus=")?;
+    if !focus.starts_with("Window{")
+        || focus.contains("Splash Screen ")
+        || field("mObscuringWindow=").is_some_and(|top| top != focus)
+        || dump.contains("mScreenOnFully=false")
+    {
+        return None;
+    }
+    let (owner, _) = focus.split_whitespace().last()?.split_once('/')?;
+    package.is_none_or(|p| owner == p).then_some(focus)
+}
+
 pub struct Android {
     pub serial: String,
     pub info: DeviceInfo,
@@ -1170,6 +1186,9 @@ impl Android {
             .is_ok_and(|v| v.trim_ascii() == b"1")
             {
                 device.probe_info(Some(avd));
+                if device.info.api >= Some(37) {
+                    device.settle_window(None, until.min(Instant::now() + Duration::from_secs(30)));
+                }
                 if let Some(path) = reader {
                     let port = device
                         .adb_direct
@@ -1248,6 +1267,33 @@ impl Android {
         );
         Ok(())
     }
+    // Best effort: OEM dumps may differ and a permission dialog may own
+    // focus. Let the caller inspect those screens after the bounded wait.
+    fn settle_window(&self, package: Option<&str>, until: Instant) {
+        let mut last = None;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            let Ok(bytes) = self.execute(
+                &["shell", "dumpsys window displays"],
+                left.min(Duration::from_secs(4)),
+            ) else {
+                return;
+            };
+            let dump = String::from_utf8_lossy(&bytes);
+            if !dump.contains("mCurrentFocus=") {
+                return;
+            }
+            let current = foreground_window(&dump, package);
+            if current.is_some() && last.as_deref() == current {
+                return;
+            }
+            last = current.map(str::to_owned);
+            thread::sleep(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(200)),
+            );
+        }
+    }
     pub fn launch(&self, package: &str) -> Result<()> {
         ensure!(
             !package.is_empty()
@@ -1307,6 +1353,9 @@ impl Android {
                         && !started.contains("Status: timeout"),
                     "launch failed: {started}"
                 );
+                if self.owned.is_some() && self.info.api >= Some(37) {
+                    self.settle_window(Some(package), Instant::now() + Duration::from_secs(4));
+                }
                 return Ok(());
             }
         }
@@ -1425,6 +1474,11 @@ impl Android {
             self.touch(x, y, false)?;
             self.last_input = Some(Instant::now());
             return Ok(());
+        }
+        if self.owned.is_some() && self.info.api >= Some(37) {
+            // Give the guest a complete press and release even under load.
+            // A stationary swipe is one touch sequence, never a retry.
+            return self.swipe(x, y, x, y, 55);
         }
         self.text(&["shell", "input", "tap", &x.to_string(), &y.to_string()])?;
         self.last_input = Some(Instant::now());
@@ -1570,6 +1624,30 @@ pub fn center(xml: &str, label: &str) -> Result<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_window_excludes_transitions_and_other_apps() {
+        let window = "Window{123 u0 org.demo/.Main}";
+        let dump = format!(
+            "  mCurrentFocus={window}\r\n  mObscuringWindow={window}\n  mScreenOnFully=true"
+        );
+        assert_eq!(foreground_window(&dump, None), Some(window));
+        assert_eq!(foreground_window(&dump, Some("org.demo")), Some(window));
+        assert_eq!(foreground_window(&dump, Some("demo")), None);
+        assert_eq!(
+            foreground_window(&dump.replace("true", "false"), None),
+            None
+        );
+        assert_eq!(
+            foreground_window(&dump.replace("u0 ", "u0 Splash Screen "), None),
+            None
+        );
+        assert_eq!(
+            foreground_window(&dump.replacen("123", "124", 1), None),
+            None
+        );
+        assert_eq!(foreground_window("mCurrentFocus=null", None), None);
+    }
 
     #[test]
     fn new_android_17_target_repairs_only_the_sdk_placeholder() -> Result<()> {

@@ -73,6 +73,16 @@ impl LocalServer {
             "--log-level",
             if log.is_some() { "info" } else { "warn" },
         ]);
+        if env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1")
+            && env::var_os("MOBILE_WDA_PREBUILT").is_some()
+        {
+            // Appium also applies its keep-alive timeout to active requests.
+            // A cold simctl launch can consume the entire default 600 s.
+            command.args(["--keep-alive-timeout", "960"]);
+        }
+        if log.is_some() {
+            command.arg("--log-timestamp");
+        }
         drop(listener);
         let mut child = OwnedChild::spawn_logged(&mut command, log)
             .context("install Appium and its XCUITest driver or set MOBILE_APPIUM_BIN")?;
@@ -440,7 +450,12 @@ impl Appium {
             .build();
         let url = format!("{}/session", base.trim_end_matches('/'));
         let request = if caps["appium:usePreinstalledWDA"] == true {
-            http.post(&url).timeout(Duration::from_secs(600))
+            let seconds = if caps.get("appium:derivedDataPath").is_some() {
+                900
+            } else {
+                600
+            };
+            http.post(&url).timeout(Duration::from_secs(seconds))
         } else if caps.get("appium:derivedDataPath").is_some() {
             // Only initial session creation may need a cold Xcode build.
             http.post(&url).timeout(Duration::from_secs(420))

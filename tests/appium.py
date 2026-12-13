@@ -107,6 +107,8 @@ def serve():
     args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
     assert args["--address"] == "127.0.0.1" and args["--use-drivers"] == "xcuitest"
     assert args["--base-path"].startswith("/mr-")
+    if os.environ.get("MOBILE_WDA_INSTALL") == "1":
+        assert int(args["--keep-alive-timeout"]) > 900
     with LoopbackHTTPServer(("127.0.0.1", int(args["--port"])), Fixture) as server:
         record(route="server", port=server.server_port)
         server.prefix = args["--base-path"]

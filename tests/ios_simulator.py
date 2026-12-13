@@ -61,7 +61,7 @@ def run_mcp(binary, env, steps):
     with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           start_new_session=True) as proc:
         try:
-            output, _ = proc.communicate(data, timeout=1470 if steps[0][0] == "start_pair" else 810)
+            output, _ = proc.communicate(data, timeout=1800 if steps[0][0] == "start_pair" else 1170)
         except BaseException:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -152,14 +152,21 @@ def main(binary, app=None, apk=None):
         udid = phone["udid"]
         print(f"Testing {phone['device']} on iOS {phone['version']}", flush=True)
         try:
-            if apk and env.get("IOS_TEST_PREBOOT") == "1":
-                # On constrained Intel CI, let first-boot migrations finish
-                # before the Android guest starts consuming CPU. The normal
-                # start_pair path then reuses this local headless simulator.
+            if env.get("IOS_TEST_PREBOOT") == "1":
+                # Let first-boot migrations finish before starting Appium's
+                # session timeout or booting another guest on constrained CI.
                 print("Waiting for CoreSimulator first-boot migrations", flush=True)
                 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"],
                                stdout=subprocess.DEVNULL, check=True, timeout=900)
-                print("Simulator ready for Android and Appium", flush=True)
+                if apk:
+                    # CoreSimulator and its background services can starve the
+                    # first Android boot on a small Intel VM. Keep the migrated
+                    # data, release the simulator, then start both via MCP.
+                    subprocess.run(["xcrun", "simctl", "shutdown", udid],
+                                   check=True, timeout=150)
+                    print("Simulator prepared. Starting Android first.", flush=True)
+                else:
+                    print("Simulator ready for Appium", flush=True)
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:

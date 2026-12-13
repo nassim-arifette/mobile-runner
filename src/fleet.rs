@@ -316,14 +316,15 @@ impl Fleet {
             slots
                 .iter()
                 .filter_map(|(name, r)| {
-                    let (engine, detail, serial, paused, profile, ready) = match r.try_lock() {
+                    let (engine, detail, serial, paused, profile, ready, disposable) = match r.try_lock() {
                         Ok(r) => {
-                            (r.engine()?, r.detail(), r.serial(), r.is_paused(), r.profile_id().map(str::to_owned), r.screen_ready())
+                            (r.engine()?, r.detail(), r.serial(), r.is_paused(), r.profile_id().map(str::to_owned), r.screen_ready(), r.is_disposable_vphone())
                         }
-                        Err(_) => ("Busy", None, None, false, None, None),
+                        Err(_) => ("Busy", None, None, false, None, None, false),
                     };
                     let mut row=json!({"target":name,"engine":engine,"detail":detail,"serial":serial,"paused":paused,"profile":profile});
                     if let Some(ready)=ready { row["screen_ready"]=json!(ready); }
+                    if disposable { row["disposable"]=json!(true); }
                     Some(row)
                 })
                 .collect(),

@@ -180,9 +180,9 @@ switch ($Runtime) {
             if ($scriptText.Contains('$PSScriptRoot') -or !$scriptText.Contains('bin\qemu-system-aarch64.exe')) {
                 throw 'Unsupported vphone-windows package layout.'
             }
-            # A managed VM must not update the standalone UI's shared last-phone file.
-            $scriptText = $scriptText.Replace('if (Test-PhoneFolder $VM) {', 'if ($env:MOBILE_VPHONE_MANAGED -ne ''1'' -and (Test-PhoneFolder $VM)) {')
         }
+        # A managed VM must not update the standalone UI's shared last-phone file.
+        $scriptText = $scriptText.Replace('if (Test-PhoneFolder $VM) {', 'if ($env:MOBILE_VPHONE_MANAGED -ne ''1'' -and (Test-PhoneFolder $VM)) {')
         $settings = @'
 if ($env:GFX_RES -match '^[0-9]{3,5}x[0-9]{3,5}$') { $res = $env:GFX_RES }
 $refresh = if ($env:GFX_FPS -match '^[1-9][0-9]{0,2}$') { $env:GFX_FPS } else { '30' }
@@ -201,26 +201,111 @@ $refresh = if ($env:GFX_FPS -match '^[1-9][0-9]{0,2}$') { $env:GFX_FPS } else { 
                     throw "Unsupported vphone-windows launcher. Missing or ambiguous: $anchor"
                 }
             }
-            $managed = @'
+            # Only enable disposable replicas for the known two-drive layout.
+            # Older launchers can keep starting ordinary VMs unchanged.
+            $files = 'foreach ($f in $PhoneFiles) {'
+            $flash = '"file=$vmQemu/Disk.img,if=pflash,format=raw,file.locking=off"'
+            $disk = '"file=$vmQemu/Disk.img,if=none,id=root-pci,format=raw,file.locking=off$diskCache"'
+            $exportGuard = 'if ($Export) {'
+            $compatible = $true
+            foreach ($anchor in $files, $flash, $disk, $exportGuard) {
+                if ([regex]::Matches($scriptText, [regex]::Escape($anchor)).Count -ne 1) { $compatible = $false }
+            }
+            $prepare = "throw 'This vphone launcher does not support disposable VMs.'"
+            if ($compatible) {
+                $prepare = @'
+# mobile-runner: disposable-vphone-v1
+    if (!$mobileManaged -or !$mobileMarker -or !$env:MOBILE_VPHONE_BASE -or $Export -or $Extra) {
+        throw 'A disposable VM requires a managed private folder, a marker and a base. Export and extra drives are not supported.'
+    }
+    $base = $env:MOBILE_VPHONE_BASE
+    if (![IO.Path]::IsPathRooted($base) -or ([IO.Path]::DirectorySeparatorChar -eq '\' -and $base -notmatch '^[A-Za-z]:[\\/]')) {
+        throw 'MOBILE_VPHONE_BASE must be an absolute local path.'
+    }
+    $base = [IO.Path]::GetFullPath($base)
+    $private = [IO.Path]::GetFullPath($VM)
+    if ($private.TrimEnd([char[]]'\/') -eq $base.TrimEnd([char[]]'\/') -or $private.IndexOfAny([char[]]'[]') -ge 0) {
+        throw 'Invalid private VM directory.'
+    }
+    $sourceDisk = Join-Path $base 'Disk.img'
+    foreach ($path in @($base, $sourceDisk, $private) + [IO.Directory]::GetFileSystemEntries($private)) {
+        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Disposable VMs require local files without links.'
+        }
+    }
+    if ((Get-Item -Force -LiteralPath $mobileMarker).Length -ne 1 -or [IO.File]::ReadAllBytes($mobileMarker)[0] -ne 49) {
+        throw 'Invalid disposable VM marker.'
+    }
+    if ((Test-Path -LiteralPath (Join-Path $private 'Disk.img')) -or
+        (Test-Path -LiteralPath (Join-Path $private 'Disk.qcow2')) -or
+        (Test-Path -LiteralPath (Join-Path $base 'Disk.qcow2'))) {
+        throw 'Disposable VMs support a raw base only and no private input disk.'
+    }
+    if ((Test-Path -LiteralPath (Join-Path $base '.vphone-copy-started')) -and
+        !(Test-Path -LiteralPath (Join-Path $base '.vphone-copy-done') -PathType Leaf)) {
+        throw 'Incomplete vphone base copy.'
+    }
+    # Rust arms the launcher only after it belongs to its kill-on-close job.
+    # Never spawn an unowned emulator if the caller exits during startup.
+    $armed = Join-Path $private '.mobile-runner-armed'
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    while (![IO.File]::Exists($armed)) {
+        if ($elapsed.ElapsedMilliseconds -ge 10000) { throw 'Disposable VM was not armed within 10 seconds.' }
+        Start-Sleep -Milliseconds 25
+    }
+    # Hold the read share until QEMU exits. Other replicas may read the same
+    # base, but neither a managed nor a standalone VM can open it for writing.
+    $mobileBaseLease = [IO.File]::Open($sourceDisk, 'Open', 'Read', 'Read')
+    if (!$mobileBaseLease.Length) { throw 'Empty base disk.' }
+    $mobileDisk = $sourceDisk.Replace('\', '/').Replace(',', ',,')
+    # QEMU puts its temporary QCOW2 in g_get_tmp_dir(). Contain leftovers
+    # from an interrupted run in the disposable directory too.
+    $env:TMP = $env:TEMP = $env:TMPDIR = $private
+'@
+                $scriptText = $scriptText.Replace($files, $files + ' if ($mobileBaseLease -and $f -eq ''Disk.img'') { continue }')
+                $scriptText = $scriptText.Replace($flash, '$(if ($mobileBaseLease) { "file=$mobileDisk,if=pflash,format=raw,readonly=on,file.locking=off" } else { ' + $flash + ' })')
+                $scriptText = $scriptText.Replace($disk, '$(if ($mobileBaseLease) { "file=$mobileDisk,if=none,id=root-pci,format=raw,snapshot=on" } else { ' + $disk + ' })')
+            }
+            $init = @'
 # Mobile Runner: VM disk lock
 $mobileManaged = $env:MOBILE_VPHONE_MANAGED -eq '1' -and !$Gui -and $PSBoundParameters.ContainsKey('VM')
 $mobileHeadless = $mobileManaged -and $env:MOBILE_VPHONE_HEADLESS -eq '1'
+$mobileBaseLease = $null
+$mobileMarker = $null
+if ($PSBoundParameters.ContainsKey('VM')) {
+    $candidate = Join-Path $VM '.mobile-runner-disposable'
+    if (Test-Path -LiteralPath $candidate) { $mobileMarker = $candidate }
+}
+if ($mobileMarker -or $env:MOBILE_VPHONE_BASE) {
+    # prepare-disposable
+}
+'@
+            $init = $init.Replace('    # prepare-disposable', $prepare) + [Environment]::NewLine
+            $managed = @'
 if ($mobileManaged) {
     # QEMU opens the raw image twice with file.locking=off. Hold a separate
     # exclusive handle across startup and for the life of this VM. A stale
     # lock file is harmless, as Windows releases handles on process exit.
     $mobileLease = [IO.File]::Open((Join-Path $VM '.mobile-runner.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     # Also refuse a disk already open by an older or standalone launcher.
-    [IO.File]::Open((Join-Path $VM 'Disk.img'), 'Open', 'Read', 'None').Dispose()
+    if (!$mobileBaseLease) { [IO.File]::Open((Join-Path $VM 'Disk.img'), 'Open', 'Read', 'None').Dispose() }
     if ($mobileHeadless) { $NoBar = $true }
 } elseif (Get-Process qemu-system-aarch64 -ErrorAction SilentlyContinue) {
 '@
+            if ($compatible) {
+                $scriptText = $scriptText.Replace($exportGuard, $init + $exportGuard)
+            } else {
+                $managed = $init + $managed
+            }
             $scriptText = $scriptText.Replace($guard, $managed)
             $scriptText = $scriptText.Replace($window, '$env:REIMS_VGPU_WINDOW = if ($mobileHeadless) { ''0'' } else { ''1'' }')
             $scriptText += [Environment]::NewLine + @'
 if ($mobileManaged) {
     try { $p.WaitForExit(); exit $p.ExitCode }
-    finally { $mobileLease.Dispose() }
+    finally {
+        if ($mobileBaseLease) { $mobileBaseLease.Dispose() }
+        $mobileLease.Dispose()
+    }
 }
 '@
         }

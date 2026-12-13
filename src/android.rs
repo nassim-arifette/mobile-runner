@@ -883,7 +883,19 @@ impl AdbSocket {
         // A stream of partial frames must not extend the command deadline.
         while !bytes.is_empty() {
             self.socket.set_read_timeout(Some(self.remaining()?))?;
-            let n = self.socket.read(bytes)?;
+            let n = self.socket.read(bytes).map_err(|error| {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "ADB command timed out while reading a response",
+                    )
+                } else {
+                    error
+                }
+            })?;
             ensure!(n != 0, "incomplete ADB response");
             bytes = &mut bytes[n..];
         }
@@ -972,11 +984,12 @@ struct UiReader {
 }
 
 impl UiReader {
-    fn connect(port: u16, serial: &str) -> Result<Self> {
+    fn connect(port: u16, serial: &str, timeout: Duration) -> Result<Self> {
         let mut random = [0; 16];
         getrandom::getrandom(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
         let name = format!("mr-ui-{:032x}", u128::from_be_bytes(random));
-        let mut instrument = AdbSocket::transport(port, serial, Duration::from_secs(20))?;
+        let mut instrument =
+            AdbSocket::transport(port, serial, timeout.max(Duration::from_secs(20)))?;
         instrument.request(&format!(
             "shell,v2,raw:am instrument -w -e socket {name} org.mobilerunner.ui/.Reader"
         ))?;
@@ -1144,8 +1157,7 @@ impl Android {
         // shell v2 support before enabling the direct path for other actions.
         let raw = local_adb_port()
             .and_then(|port| {
-                let conn =
-                    AdbSocket::transport(port, &self.serial, Duration::from_secs(15)).ok()?;
+                let conn = AdbSocket::transport(port, &self.serial, self.adb_timeout()).ok()?;
                 let raw = String::from_utf8(conn.shell(probe[1]).ok()?).ok()?;
                 self.adb_direct = Some(port);
                 Some(raw)
@@ -1349,7 +1361,7 @@ impl Android {
                         "UI reader requires Android API 26+"
                     );
                     device.install(&path).context("install Android UI reader")?;
-                    device.ui_reader = Some(UiReader::connect(port, &device.serial).context(
+                    device.ui_reader = Some(UiReader::connect(port, &device.serial, device.adb_timeout()).context(
                         "start Android UI reader. Unset MOBILE_ANDROID_UI_APK for uiautomator dump",
                     )?);
                     device.info.ui_reader = Some("instrumentation");
@@ -2021,6 +2033,19 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let client = TcpStream::connect(listener.local_addr()?)?;
         Ok((client, listener.accept()?.0))
+    }
+
+    #[test]
+    fn adb_read_deadline_has_a_portable_error() -> Result<()> {
+        let (socket, _silent_peer) = sockets()?;
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let mut adb = AdbSocket { socket, deadline };
+        let error = adb.receive(&mut [0]).unwrap_err();
+        assert!(
+            error.to_string().contains("ADB command timed out"),
+            "{error}"
+        );
+        Ok(())
     }
 
     fn reader_pair() -> Result<(UiReader, TcpStream)> {

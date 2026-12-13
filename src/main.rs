@@ -15,6 +15,8 @@ mod snapshot;
 mod studio;
 mod vphone;
 mod vphone_check;
+#[cfg(windows)]
+mod vphone_worker;
 mod vphoned;
 mod x86sim;
 use actions::Reply;

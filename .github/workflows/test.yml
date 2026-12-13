@@ -205,6 +205,7 @@ jobs:
           echo no | "$tools/avdmanager" create avd --name MobileRunner --package "$image" --device pixel
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
           bash tests/counter/build.sh
+          bash android-ui/build.sh
           "$ANDROID_HOME/platform-tools/adb" start-server
           df -h "$HOME"
       - name: Test MCP on a local Xcode iPhone Simulator
@@ -264,6 +265,9 @@ jobs:
           JSON
             target/release/mobile-runner run "$RUNNER_TEMP/prepare-android.json"
             tail -15 "$MOBILE_ANDROID_LOG"
+            # Keep one UiAutomation session open on the disposable copy.
+            # Launching uiautomator for every read can stall under XCTest.
+            export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
             export IOS_TEST_ANDROID_PREINSTALLED=1
             python3 -u tests/ios_simulator.py target/release/mobile-runner "$app" --pair-android artifacts/counter.apk
           else

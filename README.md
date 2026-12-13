@@ -204,6 +204,24 @@ In Studio select **Start Android + iOS**, choose **x86Sim** and use **Check x86S
 
 Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Studio refresh never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. The runner checks for a working input service when the engine reports its status. A locked phone needs your attention in x86Sim before launch. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point. For `wait_for` the adapter checks exact visible labels or identifiers in accessibility snapshots. This avoids substring matches such as “Not Saved” when testing for “Saved”. A cold app launch can take up to 300 seconds before a transport timeout. Never reissue a launch on a lost reply without checking the guest first.
 
+## Sharing a vphone template on Windows
+
+The experimental **Start a temporary vphone copy** option is available when adding a Windows vphone or pairing it with Android. Run `mobile-runner setup ios` after updating the runner to regenerate its managed launcher. Start with a trusted, fully prepared, powered-off raw vphone folder. Close the standalone app first. Do not update, restore, move or export the template during tests.
+
+Each of these MCP calls uses `boot_vphone` with its own target. They can share one base. Use the same `path` and `disposable` fields inside `ios` with `start_pair`.
+
+```json
+{"target":"ios-a","path":"C:/QA/phone","disposable":true}
+```
+
+```json
+{"target":"ios-b","path":"C:/QA/phone","disposable":true}
+```
+
+Wait for both targets to be ready before using `run_matrix`. Reserve separate memory and CPU capacity for each running emulator. The target count is a software limit, not a hardware capacity estimate. Both instances start with the template's model, OS, identity and accounts. Use a clean test template. Preparing another iPhone model or another iOS release requires its own compatible base.
+
+Mobile Runner opens `Disk.img` read-only, copies the boot configuration and auxiliary state into per-instance temporary folders and uses a QEMU temporary overlay for guest writes. The base must remain available until every copy stops. An existing `Disk.qcow2` or an incompatible launcher makes temporary startup fail explicitly. Call `stop` with the target name to shut down that copy and discard its changes. Closing the runner also ends its temporary instances. A crash may leave temporary files behind. Persistent vphone sessions still detach on `stop`. The separate `clone_vphone` action still makes a full, independent copy on Windows.
+
 ## Checking vphone before startup
 
 Choose **Setup & connections → Local iPhone setup · vphone → Check vphone files**, or check the selected VM in **Start Android + iOS**. The CLI command `mobile-runner check-vphone` and the MCP tool `check_vphone` report the same file checks. For an incomplete or unlisted copy, run `mobile-runner check-vphone "path/to/VM"` or supply the MCP `path` field. Inspect `ready`, individual `checks` and `phones` even if the command exits successfully. A diagnostic with `ready: false` indicates a missing or unverified requirement.

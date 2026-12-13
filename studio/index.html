@@ -377,6 +377,7 @@
       }
       .toast:not(:empty) {
         position: fixed;
+        pointer-events: none;
         z-index: 12;
         bottom: 70px;
         left: 50%;
@@ -1312,6 +1313,10 @@
         <label class="field">Android virtual device<select required id="pairAvd"></select></label>
         <label class="field">Local iPhone or iPad<select required id="pairIos"></select></label>
         <div id="pairVphoneCheck" hidden></div>
+        <label class="check-inline" id="pairDisposableField" hidden>
+          <input type="checkbox" id="pairDisposable" aria-describedby="pairHint" disabled />
+          Start a temporary vphone copy
+        </label>
         <label class="field" id="pairIsimField" hidden>isim device preset<select id="pairIsim"></select></label>
         <div id="pairPhoneField" hidden>
           <label class="field">Prepared x86Sim phone name
@@ -1381,6 +1386,13 @@
           </select></label
         >
         <div id="fFields"></div>
+        <div id="fDisposableField" hidden>
+          <label class="check-inline">
+            <input type="checkbox" id="fDisposable" aria-describedby="fDisposableHint" disabled />
+            Start a temporary vphone copy
+          </label>
+          <div class="hint-box" id="fDisposableHint"></div>
+        </div>
         <div class="hint-box" id="fAdbHint" hidden>
           For USB, enable USB debugging on the phone and authorize this computer.
           Enter the serial shown by <code>adb devices</code>.
@@ -1617,6 +1629,7 @@
       let discovered = {
         avds: [],
         adb: [],
+        windows: false,
         vphone: false,
         vphonePath: null,
         vms: [],
@@ -1835,6 +1848,13 @@
           $(id).append(option);
         }
       }
+      const disposableHint = "Use a powered-off VM as the source. Each temporary copy reads the original disk without changing it. Stopping the copy or exiting Mobile Runner discards its changes.";
+      $("fDisposableHint").textContent = disposableHint;
+      function showDisposable(prefix, vphone) {
+        const field = $(prefix + "Disposable");
+        field.disabled = $(prefix + "DisposableField").hidden = !discovered.windows || !vphone;
+        if (field.disabled) field.checked = false;
+      }
       function renderBackendFields() {
         const wrap = $("fFields");
         wrap.replaceChildren();
@@ -1842,6 +1862,8 @@
         $("createPhoneBtn").hidden = backend === "start_ios" || backend === "isim";
         $("fIsimField").hidden = backend !== "isim";
         $("fAdbHint").hidden = backend !== "attach_android";
+        $("fDisposable").checked = false;
+        showDisposable("f", backend === "boot_vphone");
         let wdaGroup;
         for (const [k, label, def, placeholder] of BACKEND_FIELDS[backend]) {
           const wdaField = k === "platform_version" || k === "preinstalled_wda_bundle_id";
@@ -2201,6 +2223,15 @@
             notify("Preinstalled WDA requires the iPhone UDID, iOS version and WDA base bundle ID.", true);
             return;
           }
+          if (backend === "boot_vphone" && discovered.windows && $("fDisposable").checked) {
+            if (!args.path) {
+              notify("Enter the source VM folder.", true);
+              return;
+            }
+            $("addDialog").close();
+            await startDevice(backend, { ...args, disposable: true }, args.target);
+            return;
+          }
           $("addDialog").close();
           notify("Starting " + args.target + "…");
           if (backend === "isim") args.isim = $("fIsim").value;
@@ -2305,6 +2336,7 @@
         if (discovered.isim) phones.push([$("isimBackend").textContent, "isim"]);
         options("pairAvd", discovered.avds.map((name) => [name, name]));
         options("pairIos", phones);
+        $("pairDisposable").checked = false;
         $("pairPhone").value = discovered.x86simPhone;
         $("pairPhoneOptions").replaceChildren(phonePicker($("pairPhone")));
         updatePair();
@@ -2315,8 +2347,14 @@
         const vm = discovered.vms.find((vm) => $("pairIos").value === JSON.stringify({ path: vm.path }));
         $("pairVphoneCheck").hidden = !vm;
         $("pairVphoneCheck").replaceChildren(...(vm ? hostCheck("vphone", { path: vm.path }) : []));
+        showDisposable("pair", !!vm);
         $("pairIsimField").hidden = !isim;
         $("pairPhoneField").hidden = $("pairPhone").disabled = !x86sim;
+        updatePairHint();
+      }
+      function updatePairHint() {
+        const x86sim = $("pairIos").value === "x86sim";
+        const isim = $("pairIos").value === "isim";
         const issues = [];
         if (!discovered.avds.length) issues.push("Create an AVD with mobile-runner setup android.");
         if (!$("pairIos").value)
@@ -2324,12 +2362,21 @@
             ? "Install an iOS Simulator in Xcode and run mobile-runner setup ios."
             : "Prepare a local vphone VM or configure x86Sim or isim in Setup & connections.");
         if (x86sim && !$("pairPhone").value.trim()) issues.push("Enter a prepared x86Sim phone name.");
-        $("pairHint").textContent = issues.join(" ") || (isim ? isimHint
-          : "Android uses a disposable copy. Changes on iOS persist. Use separate target names in your agent.");
+        let hint = "Android uses a disposable copy. Changes on iOS persist. Use separate target names in your agent.";
+        if (isim) hint = isimHint;
+        if (!$("pairDisposable").disabled) {
+          hint = $("pairDisposable").checked ? "Android also runs in a temporary copy. " + disposableHint
+            : "Android uses a disposable copy. Changes on iOS persist. Choose a temporary copy to keep the original iPhone disk read-only.";
+        }
+        $("pairHint").textContent = issues.join(" ") || hint;
         $("submitPair").disabled = !!issues.length;
       }
-      $("pairIos").onchange = updatePair;
-      $("pairPhone").oninput = updatePair;
+      $("pairIos").onchange = () => {
+        $("pairDisposable").checked = false;
+        updatePair();
+      };
+      $("pairDisposable").onchange = updatePairHint;
+      $("pairPhone").oninput = updatePairHint;
       $("pairBtn").onclick = async () => {
         $("submitPair").disabled = true;
         $("pairHint").textContent = "Checking local devices…";
@@ -2346,6 +2393,7 @@
         const phone = $("pairIos").value;
         const ios = phone === "isim" ? { isim: $("pairIsim").value }
           : phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
+        if (ios.path && discovered.windows && $("pairDisposable").checked) ios.disposable = true;
         const args = { android_target, ios_target, avd: $("pairAvd").value, ios };
         if ($("pairStagger").checked) args.stagger_boot = true;
         pendingTargets.add(android_target);
@@ -2708,6 +2756,7 @@
             avds,
             avdDetails,
             adb,
+            windows: d.host?.os === "windows",
             vphone: !!d.vphone_launcher,
             vphonePath: d.vphone_launcher_path || null,
             vms: Array.isArray(d.vphone_vms) ? d.vphone_vms : [],
@@ -2718,6 +2767,10 @@
             simulators: Array.isArray(d.ios_simulators) ? d.ios_simulators : [],
             appium: !!d.appium_configured,
           };
+          showDisposable("f", $("fBackend").value === "boot_vphone");
+          for (const card of cards.values()) {
+            if (card.copyButton) card.copyButton.hidden = !discovered.windows;
+          }
           if (d.local_ios === "simulator") $("setupIphone").textContent = "Local iPhone setup · Xcode";
           $("setupX86sim").hidden = $("setupIsim").hidden = !linuxOrWindows;
           $("inspectBuildBtn").hidden = !discovered.x86sim;
@@ -3051,7 +3104,7 @@
           });
         }
       }
-      function createCard({ target, engine, detail, serial, profile, paused, screen_ready }) {
+      function createCard({ target, engine, detail, serial, profile, paused, screen_ready, disposable }) {
         const el = document.createElement("article");
         el.className = "card";
         el.tabIndex = 0;
@@ -3101,6 +3154,7 @@
           engine,
           detail: detail || "",
           profile,
+          disposable: engine === "vphone" && disposable === true,
           screenReady: !isIsim || !!screen_ready,
           paused: !!paused,
           serial: serial || null,
@@ -3118,6 +3172,7 @@
           (isAndroid ? "Android" : "iOS")
         ).split(" (")[0];
         c.label = isIsim ? (profile || target) + " · isim" : [model, os].join(" · ");
+        if (c.disposable) c.label += " · Temporary";
         function updateHeading() {
           el.classList.toggle("paused", c.paused);
           el.querySelector(".model").textContent = c.label;
@@ -3453,6 +3508,14 @@
             iconBtn("home", "iPhone Home", () => interact("press_key", { key: "home" })),
           );
           if (engine === "vphone") {
+            if (c.disposable && profile) {
+              c.copyButton = addAction("plus", "New copy from original", () => {
+                if (!discovered.windows) return;
+                const next = nextName("vphone");
+                return startDevice("boot_vphone", { path: profile, target: next, disposable: true }, next);
+              });
+              c.copyButton.hidden = !discovered.windows;
+            }
             addAction("unlock", "Unlock screen", () => interact("vphone_unlock"));
             addAction("apps", "Installed apps", async () => {
               if (!drawer.hidden) {
@@ -3600,8 +3663,9 @@
         }
         addAction(
           "stop",
-          engine === "vphone" ? "Disconnect" : "Stop / disconnect",
+          c.disposable ? "Stop and discard copy" : engine === "vphone" ? "Disconnect" : "Stop / disconnect",
           async () => {
+            if (c.disposable && !confirm("Stop " + target + " and discard its changes? The original VM will stay unchanged.")) return;
             await cmd("stop");
             await refresh(false);
             await scanDevices();
@@ -3656,6 +3720,7 @@
               c &&
               (c.engine !== s.engine ||
                 c.profile !== s.profile ||
+                c.disposable !== (s.engine === "vphone" && s.disposable === true) ||
                 c.serial !== (s.serial || null) ||
                 c.detail !== (s.detail || ""))
             ) {

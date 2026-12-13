@@ -4,15 +4,19 @@ python -B tests/vphone.py target/release/mobile-runner [--baseline OLD_BINARY]
 
 The delay is synthetic per input command. Report includes the real 90 ms
 touch hold, MCP and loopback overhead. It does not measure guest rendering.
+On Windows, also boot two disposable copies with a fake launcher and disk.
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
 import socketserver
 import statistics
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 
@@ -28,6 +32,13 @@ class Qmp(socketserver.StreamRequestHandler):
         for line in self.rfile:
             packet = json.loads(line)
             name, args = packet["execute"], packet["arguments"]
+            if hasattr(self.server, "trace"):
+                print(name, file=self.server.trace, flush=True)
+                if name == "quit":
+                    self.wfile.write(b'{"return":{}}\r\n')
+                    return
+                if name == "screendump":
+                    Path(args["filename"]).resolve().relative_to(Path.cwd().resolve())
             result = {}
             if name == "query-status":
                 result = {"status": "running"}
@@ -40,6 +51,136 @@ class Qmp(socketserver.StreamRequestHandler):
             elif name != "qmp_capabilities":
                 raise AssertionError(f"Unexpected QMP command: {name}")
             self.wfile.write(json.dumps({"return": result}).encode() + b"\r\n")
+
+
+LAUNCHER = r"""
+# mobile-runner: disposable-vphone-v1
+param([string]$VM, [int]$Qmp, [int]$Vsock, [int]$Smp, [string]$Mem)
+$ErrorActionPreference = 'Stop'
+$gate = Join-Path $VM '.mobile-runner-armed'
+$deadline = [DateTime]::UtcNow.AddSeconds(10)
+while (!(Test-Path -LiteralPath $gate)) {
+    if ([DateTime]::UtcNow -gt $deadline) { throw 'Worker not armed' }
+    Start-Sleep -Milliseconds 25
+}
+& $env:FIXTURE_PYTHON -B $env:FIXTURE_SCRIPT --worker $VM $Qmp $Vsock $Smp $Mem
+exit $LASTEXITCODE
+"""
+
+
+def worker(vm, qmp, vsock, smp, mem):
+    """Run in the launcher's child process, inside the runner's Job Object."""
+    folder = Path(vm).resolve()
+    assert folder.parent == Path.cwd().resolve() and folder.name.startswith("mobile-vphone-")
+    assert Path(os.environ["MOBILE_VPHONE_BASE"]).samefile("source VM")
+    assert (folder / ".mobile-runner-disposable").is_file()
+    assert (folder / ".mobile-runner-armed").is_file()
+    assert not (folder / "Disk.img").exists()
+    assert int(vsock) == int(qmp) + 1 and (smp, mem) == ("3", "2G")
+    for name in ("nvram.bin", "SEPStorage/state"):
+        state = folder / name
+        assert state.read_bytes() == b"initial"
+        state.write_bytes(qmp.encode())
+    Qmp.timeout = 90
+    with socketserver.TCPServer(("127.0.0.1", int(qmp)), Qmp) as server:
+        with Path(qmp + ".log").open("w", encoding="utf-8") as server.trace:
+            print(folder, file=server.trace, flush=True)
+            server.timeout = 30
+            server.handle_request()
+
+
+def verify_disposable(binary):
+    with tempfile.TemporaryDirectory(prefix="vphone test ") as tmp:
+        root = Path(tmp)
+        base = root / "source VM"
+        (base / "SEPStorage").mkdir(parents=True)
+        disk = base / "Disk.img"
+        with disk.open("wb") as stream:
+            stream.truncate(64 << 20)
+        (base / "config.plist").write_text("<plist><dict/></plist>", encoding="ascii")
+        for name in ("AVPBooter.vresearch1.bin", "AVPSEPBooter.vresearch1.bin", "nvram.bin",
+                     "ecid", "SEPStorage/state"):
+            (base / name).write_bytes(b"initial")
+
+        def contents():
+            hashes = {}
+            for path in base.rglob("*"):
+                if path.is_file():
+                    digest = hashlib.sha256()
+                    with path.open("rb") as stream:
+                        for block in iter(lambda: stream.read(1024 * 1024), b""):
+                            digest.update(block)
+                    hashes[path.relative_to(base)] = digest.digest()
+            return hashes
+
+        original = contents()
+        launcher = root / "fake launcher.ps1"
+        launcher.write_text(LAUNCHER, encoding="ascii")
+        env = dict(os.environ, TMP=tmp, TEMP=tmp, MOBILE_RUNNER_HOME=tmp, MOBILE_IDLE_PAUSE_SECS="0",
+                   MOBILE_VPHONE_LAUNCHER=str(launcher), MOBILE_VPHONE_SMP="3", MOBILE_VPHONE_MEM="2G",
+                   FIXTURE_PYTHON=sys.executable, FIXTURE_SCRIPT=str(Path(__file__).resolve()))
+        with subprocess.Popen([str(binary.resolve()), "mcp"], env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as proc:
+            try:
+                agent = Agent(proc, ["second"])
+                agent.initialize(10)
+
+                def call(name, **args):
+                    agent.seq += 1
+                    request = {"jsonrpc": "2.0", "id": agent.seq, "method": "tools/call",
+                               "params": {"name": name, "arguments": args}}
+                    proc.stdin.write((json.dumps(request) + "\n").encode())
+                    proc.stdin.flush()
+                    _, line = agent.replies.get(timeout=75)
+                    reply = json.loads(line)
+                    assert reply["id"] == agent.seq and "result" in reply, reply
+                    assert not reply["result"].get("isError"), reply
+                    return json.loads(reply["result"]["content"][0]["text"])
+
+                def boot(tool, target):
+                    reply = call(tool, path=str(base), disposable=True, target=target)
+                    assert reply["disposable"] is True and reply["engine"] == "vphone", reply
+                    port = reply["endpoint"].rsplit(":", 1)[1]
+                    assert int(reply["control"]) == int(port) + 1
+                    trace = root / (port + ".log")
+                    folder, *commands = trace.read_text(encoding="utf-8").splitlines()
+                    assert commands == ["qmp_capabilities", "query-status", "screendump"], commands
+                    assert (Path(folder) / "nvram.bin").read_text() == port
+                    return Path(folder), trace
+
+                first, log1 = boot("boot_vphone", "first")
+                second, log2 = boot("start_ios", "second")
+                assert first != second and log1 != log2
+                sessions = call("sessions")
+                assert sorted(s["target"] for s in sessions) == ["first", "second"]
+                for s in sessions:
+                    assert s["disposable"] is True and base.samefile(s["profile"]), s
+                assert call("stop", target="first")["ok"]
+                assert log1.read_text(encoding="utf-8").splitlines()[-1] == "quit"
+                assert not first.exists() and second.is_dir()
+                assert [s["target"] for s in call("sessions")] == ["second"]
+                try:
+                    with disk.open("r+b"):
+                        raise AssertionError("The surviving copy must keep the original disk read-only")
+                except PermissionError:
+                    pass
+                agent.batch("screenshot", lambda _: {}, 10)
+                assert log2.read_text(encoding="utf-8").splitlines()[-2:] == ["screendump"] * 2
+                # EOF must also send quit and reclaim the last worker.
+                proc.stdin.close()
+                assert proc.wait(timeout=15) == 0
+                assert log2.read_text(encoding="utf-8").splitlines()[-1] == "quit"
+                assert not second.exists() and contents() == original
+                with disk.open("r+b"):
+                    pass  # The last worker released the template.
+                return {"copies": 2, "qmp_quit": 2, "base_unchanged": True}
+            finally:
+                if proc.poll() is None:
+                    proc.stdin.close()
+                    try:
+                        proc.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
 
 
 class Guest(socketserver.StreamRequestHandler):
@@ -176,6 +317,9 @@ def run(binary, args, baseline=False):
 
 
 if __name__ == "__main__":
+    if os.name == "nt" and sys.argv[1:2] == ["--worker"]:
+        worker(*sys.argv[2:])
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--baseline", type=Path)
@@ -186,4 +330,6 @@ if __name__ == "__main__":
     if options.baseline:
         report["baseline"] = run(options.baseline, options, baseline=True)
     report["current"] = run(options.binary, options)
+    if os.name == "nt":
+        report["disposable"] = verify_disposable(options.binary)
     print(json.dumps(report, indent=2))

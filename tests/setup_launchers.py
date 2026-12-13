@@ -35,6 +35,28 @@ $p = Start-Process -FilePath $Qemu -PassThru
 [IO.File]::WriteAllText($env:READY, $env:REIMS_VGPU_WINDOW)
 """
 
+# Reproduce the package launcher's disk handling without running any emulator.
+WINDOWS_DRIVES = WINDOWS.replace("[string]$VM)", "[string]$VM, [switch]$Export)").replace(
+    "function Get-Process", r"""
+if (Test-PhoneFolder $VM) { throw 'Managed VM was registered' }
+if ($Export) { throw 'Unexpected export' }
+function Get-Process""").replace("function Start-Process", r"""
+$PhoneFiles = 'Disk.img', 'nvram.bin', 'ecid', 'config.plist'
+foreach ($f in $PhoneFiles) {
+    if (!(Test-Path -LiteralPath "$VM/$f")) { throw "Missing $f" }
+}
+$VM = (Resolve-Path -LiteralPath $VM).Path.Replace([char]92, [char]47)
+$vmQemu = $VM.Replace(',', ',,')
+$diskCache = ',cache=unsafe'
+$drives = @(
+    '-drive', "file=$vmQemu/nvram.bin,if=pflash,format=raw,offset=16384,file.locking=off",
+    '-drive', "file=$vmQemu/Disk.img,if=pflash,format=raw,file.locking=off",
+    '-drive', "file=$vmQemu/Disk.img,if=none,id=root-pci,format=raw,file.locking=off$diskCache",
+    '-drive', "file=$vmQemu/nvram.bin,if=none,id=aux-pci,format=raw,offset=16384,file.locking=off"
+)
+[IO.File]::WriteAllLines("$VM/args.txt", [string[]]($drives + $env:TEMP))
+function Start-Process""")
+
 
 class LauncherTest(unittest.TestCase):
     def setUp(self):
@@ -46,6 +68,7 @@ class LauncherTest(unittest.TestCase):
                         MOBILE_VPHONE_HEADLESS="1", READY=str(self.root / "ready"),
                         LOCALAPPDATA=tmp.name)
         self.env.pop("MOBILE_VPHONE_WINDOWS_DIR", None)
+        self.env.pop("MOBILE_VPHONE_BASE", None)
         self.env.pop("QEMU", None)
         for vm in ("one", "two"):
             (self.root / vm).mkdir()
@@ -70,11 +93,16 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(managed.read_bytes(), first, "setup must be idempotent")
         return managed
 
-    def hold(self, vm):
+    def hold(self, vm, arm=False):
         ready = Path(self.env["READY"])
         ready.unlink(missing_ok=True)
         proc = subprocess.Popen(self.run_vm + [self.root / vm], env=self.env, stdin=subprocess.PIPE)
         self.addCleanup(self.release, proc)
+        if arm:
+            time.sleep(.6)
+            self.assertIsNone(proc.poll())
+            self.assertFalse(ready.exists(), "QEMU started before job assignment")
+            (self.root / vm / ".mobile-runner-armed").touch()
         deadline = time.monotonic() + 8
         while not ready.exists() or not ready.stat().st_size:
             self.assertIsNone(proc.poll(), "launcher exited before the fake VM was ready")
@@ -210,7 +238,11 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
         qemu.parent.mkdir(parents=True)
         qemu.touch()
         launcher = self.patch(command + [SETUP / "windows.ps1"], "app/vphone.ps1", WINDOWS)
+        self.assertNotIn("disposable-vphone-v1", launcher.read_text(encoding="utf-8-sig"))
         self.run_vm, self.expected = command + [launcher, "-VM"], "0"
+        self.env["MOBILE_VPHONE_BASE"] = str(self.root / "one")
+        self.blocked("two")
+        del self.env["MOBILE_VPHONE_BASE"]
         first = self.hold("one")
         self.blocked("one")
         self.release(self.hold("two"))
@@ -219,6 +251,84 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
         self.env["MOBILE_VPHONE_MANAGED"] = "0"
         self.assertEqual(subprocess.run(self.run_vm + [self.root / "one"], env=self.env,
                                         timeout=8).returncode, 7)
+
+    def disposable_fixture(self):
+        qemu = self.root / "vphone/_work/out/qemu-release/qemu-system-aarch64.exe"
+        qemu.parent.mkdir(parents=True)
+        qemu.touch()
+        launcher = self.patch(PS_FILE + [SETUP / "windows.ps1"], "app/vphone.ps1", WINDOWS_DRIVES)
+        self.assertIn("# mobile-runner: disposable-vphone-v1", launcher.read_text(encoding="utf-8-sig"))
+        self.run_vm, self.expected = PS_FILE + [launcher, "-VM"], "0"
+        base = self.root / "base, original"
+        base.mkdir()
+        (base / "Disk.img").write_bytes(b"fixture")
+        for directory in [base, self.root / "first, copy", self.root / "second"]:
+            directory.mkdir(exist_ok=True)
+            for name in ("nvram.bin", "config.plist", "ecid"):
+                (directory / name).write_bytes(b"private")
+            if directory != base:
+                (directory / ".mobile-runner-disposable").write_bytes(b"1")
+        self.env["MOBILE_VPHONE_BASE"] = str(base)
+        return base
+
+    @unittest.skipUnless(PS, "requires PowerShell")
+    def test_windows_disposable_drives_and_leases(self):
+        base = self.disposable_fixture()
+        first = self.hold("first, copy", arm=True)
+        private = self.root / "first, copy"
+        disk = (base / "Disk.img").as_posix().replace(",", ",,")
+        nvram = (private / "nvram.bin").as_posix().replace(",", ",,")
+        args = (private / "args.txt").read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(args[:-1], [
+            "-drive", f"file={nvram},if=pflash,format=raw,offset=16384,file.locking=off",
+            "-drive", f"file={disk},if=pflash,format=raw,readonly=on,file.locking=off",
+            "-drive", f"file={disk},if=none,id=root-pci,format=raw,snapshot=on",
+            "-drive", f"file={nvram},if=none,id=aux-pci,format=raw,offset=16384,file.locking=off",
+        ])
+        self.assertEqual(Path(args[-1]), private)
+        self.assertFalse((private / "Disk.img").exists())
+        self.blocked("first, copy")
+        (self.root / "second/.mobile-runner-armed").touch()
+        second = self.hold("second")
+        del self.env["MOBILE_VPHONE_BASE"]
+        self.release(first)
+        self.blocked(base.name)
+        if os.name == "nt":
+            with self.assertRaises(PermissionError):
+                (base / "Disk.img").open("r+b").close()
+        self.release(second)
+        self.release(self.hold(base.name))
+        normal = (base / "args.txt").read_text(encoding="utf-8-sig")
+        self.assertNotIn("snapshot=on", normal)
+        self.assertIn(f"file={disk},if=none,id=root-pci,format=raw,file.locking=off,cache=unsafe", normal)
+        self.assertEqual((base / "Disk.img").read_bytes(), b"fixture")
+
+    @unittest.skipUnless(PS, "requires PowerShell")
+    def test_windows_disposable_bad_inputs(self):
+        base = self.disposable_fixture()
+        copy = self.root / "second"
+        unarmed = subprocess.run(self.run_vm + [copy], env=self.env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=25)
+        self.assertNotEqual(unarmed.returncode, 0)
+        self.assertIn(b"not armed", unarmed.stderr)
+        self.assertFalse((copy / "args.txt").exists())
+        (copy / ".mobile-runner-armed").touch()
+        self.blocked("one")  # base without marker
+        del self.env["MOBILE_VPHONE_BASE"]
+        self.blocked(copy.name)
+        self.env["MOBILE_VPHONE_BASE"] = str(base)
+        for path in (base / "Disk.qcow2", base / ".vphone-copy-started", copy / "Disk.qcow2", copy / "Disk.img"):
+            path.touch()
+            self.blocked(copy.name)
+            path.unlink()
+        (copy / ".mobile-runner-disposable").write_bytes(b"0")
+        self.blocked(copy.name)
+        (copy / ".mobile-runner-disposable").write_bytes(b"1")
+        self.env["MOBILE_VPHONE_BASE"] = str(copy)
+        self.blocked(copy.name)
+        self.env["MOBILE_VPHONE_BASE"] = str(base)
+        (copy / "ecid").unlink()
+        self.blocked(copy.name)
 
     @unittest.skipUnless(PS, "requires PowerShell")
     def test_installed_windows_package(self):

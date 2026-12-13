@@ -225,7 +225,7 @@ fn get_key<'a>(
 
 // Both launchers use romImages from config.plist, with per-key fallbacks.
 // Don't follow an arbitrary pathname specified in an imported property list.
-fn rom_names(text: &str) -> Result<[String; 2], ()> {
+pub(crate) fn rom_names(text: &str) -> Result<[String; 2], ()> {
     if text.contains("<!ENTITY") {
         return Err(());
     }
@@ -285,6 +285,15 @@ fn check_bundle(path: &Path) -> Value {
             "path":path.to_string_lossy(),"detail":"VM directory not found.","fix":IMPORT});
     }
     let mut issues = Vec::<String>::new();
+    #[cfg(windows)]
+    if path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_owned())
+        .to_string_lossy()
+        .contains(['[', ']'])
+    {
+        issues.push("the Windows launcher cannot use a path containing [ or ]".into());
+    }
     if !nonempty(&path.join("Disk.img")) {
         issues.push("missing or empty Disk.img".into());
     }

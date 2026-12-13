@@ -53,6 +53,7 @@ params!(Endpoint {
 });
 params!(Vm {
     path: String,
+    disposable: Option<bool>,
     port: Option<u16>
 });
 #[derive(Deserialize, serde::Serialize, JsonSchema, Default)]
@@ -63,6 +64,8 @@ pub struct LocalIos {
     /// Name of an existing x86Sim phone on Linux or in WSL2. Exclusive with other engines.
     x86sim: Option<String>,
     path: Option<String>,
+    /// Windows vphone only. Start from an idle template and discard changes on stop.
+    disposable: Option<bool>,
     port: Option<u16>,
     device: Option<String>,
     udid: Option<String>,
@@ -222,10 +225,10 @@ catalog! {
     delete_android_avd(AvdName)=>"Delete an Android AVD by name.",
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
-    start_ios(LocalIos)=>"Start local iOS. Use path for a prepared vphone VM, x86sim for an existing x86Sim phone by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. For source compatibility use isim with a preset like iphone15, then install and launch an isim-built .app. Choose one engine.",
+    start_ios(LocalIos)=>"Start local iOS. Use path for a prepared vphone VM (Windows: disposable=true shares a stopped template and discards changes on stop), x86sim for an existing x86Sim phone by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. For source compatibility use isim with a preset like iphone15, then install and launch an isim-built .app. Choose one engine.",
     wait_ready(Ready)=>"Wait for the local vphoned app service after QMP connects. Call before installing on a cold iOS VM. Default 180s, max 600s. Android and Appium already wait during startup.",
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
-    boot_vphone(Vm)=>"Boot a prepared local vphone iOS VM folder (containing Disk.img). Omit port to choose a free port starting at 4455. Detach with stop to keep it running.",
+    boot_vphone(Vm)=>"Boot a local vphone VM folder containing Disk.img. Omit port to allocate automatically. Windows: disposable=true shares a stopped template read-only. Stop shuts down disposable instances and discards changes. Normal instances detach on stop.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
     connect_ios(Remote)=>"Use the configured Appium XCUITest server for a simulator or physical iPhone. For Windows/Linux iPhones with iOS 18+, prepare RemoteXPC and provide udid, platform_version and preinstalled_wda_bundle_id for the signed WebDriverAgent. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
     install(App)=>"Install a local Android APK, compatible IPA on vphone, x86Sim build (.app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz), or Appium app, or stage a trusted .app directory built with isim.",
@@ -252,7 +255,7 @@ catalog! {
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
     tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
     wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android, Appium and x86Sim poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
-    stop(Empty)=>"Close a session. Attached devices and vphone stay running. Shut down Android and x86Sim phones started by this session."
+    stop(Empty)=>"Close a session. Shut down disposable vphones and discard their changes. Attached devices and persistent vphones stay running. Shut down Android and x86Sim phones started by this session."
 }
 
 fn simulators(timeout: Duration) -> Result<Vec<Value>> {
@@ -434,7 +437,7 @@ impl Runner {
             || a.udid.is_some()
             || a.wda_local_port.is_some()
             || a.mjpeg_server_port.is_some();
-        let vm = a.path.is_some() || a.port.is_some();
+        let vm = a.path.is_some() || a.port.is_some() || a.disposable.unwrap_or(false);
         if let Some(preset) = a.isim {
             ensure!(
                 !simulator && !vm && a.x86sim.is_none(),
@@ -487,7 +490,11 @@ impl Runner {
                         .to_owned()
                 }
             };
-            return self.boot_vphone(Vm { path, port: a.port });
+            return self.boot_vphone(Vm {
+                path,
+                port: a.port,
+                disposable: a.disposable,
+            });
         }
         let (device, udid) =
             if let (Some(_), Some(name)) = (std::env::var_os("MOBILE_APPIUM_BIN"), &a.device) {
@@ -530,10 +537,15 @@ impl Runner {
     }
     fn boot_vphone(&mut self, a: Vm) -> Result<Reply> {
         self.free()?;
-        let (phone, port) = Vphone::boot(Path::new(&a.path), a.port)?;
+        let disposable = a.disposable.unwrap_or(false);
+        let (phone, port) = Vphone::boot(Path::new(&a.path), a.port, disposable)?;
         self.device = Some(Device::Vphone(phone));
         let control = (u32::from(port) + u32::from(cfg!(windows))).to_string();
-        Ok(json!({"engine":"vphone","endpoint":format!("tcp:127.0.0.1:{port}"),"control":control,"coordinates":"pixels"}).into())
+        let mut reply = json!({"engine":"vphone","endpoint":format!("tcp:127.0.0.1:{port}"),"control":control,"coordinates":"pixels"});
+        if disposable {
+            reply["disposable"] = json!(true);
+        }
+        Ok(reply.into())
     }
     pub fn screen_ready(&self) -> Option<bool> {
         match self.device.as_ref()? {
@@ -568,6 +580,9 @@ impl Runner {
             Device::Isim(d) => Some(format!("Compatibility · isim · {}", d.preset)),
             Device::X86Sim(d) => Some(format!("iOS · x86Sim · {}", d.phone)),
         })
+    }
+    pub fn is_disposable_vphone(&self) -> bool {
+        matches!(&self.device, Some(Device::Vphone(v)) if v.is_disposable())
     }
     pub fn profile_id(&self) -> Option<&str> {
         match self.device.as_ref()? {
@@ -1075,6 +1090,11 @@ impl Runner {
     }
     pub fn close(&mut self) -> Result<()> {
         match self.device.as_mut() {
+            Some(Device::Vphone(v)) if v.is_disposable() => {
+                let result = v.stop_disposable();
+                self.device = None;
+                return result;
+            }
             Some(Device::Android(d)) => d.stop()?,
             Some(Device::Remote(d)) => d.close()?,
             Some(Device::Isim(d)) => {

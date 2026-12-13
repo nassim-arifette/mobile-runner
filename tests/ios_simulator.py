@@ -144,6 +144,8 @@ def exercise(binary, env, udid, app, apk=None):
         else:
             sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
         assert sessions.keys() == {"android", "ios"} and sessions["android"]["owned"], sessions
+        if ios_first and env.get("MOBILE_ANDROID_UI_APK") not in (None, "", "0"):
+            assert sessions["android"]["info"]["ui_reader"] == "instrumentation", sessions["android"]
         session = sessions["ios"]
         matrix = next(replies[i] for i, (name, _) in enumerate(steps) if name == "run_matrix")
         pages = {r["target"]: r["snapshot"] for r in matrix["results"]}
@@ -188,7 +190,7 @@ def main(binary, app=None, apk=None):
                 print("Waiting for CoreSimulator first-boot migrations", flush=True)
                 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"],
                                stdout=subprocess.DEVNULL, check=True, timeout=900)
-                if apk and env.get("IOS_TEST_FIRST") != "1":
+                if apk:
                     if env.get("MOBILE_WDA_INSTALL") == "1" and env.get("MOBILE_WDA_PREBUILT"):
                         runner = (Path(env["MOBILE_WDA_PREBUILT"]) / "Build/Products"
                                   / "Debug-iphonesimulator/WebDriverAgentRunner-Runner.app")
@@ -196,6 +198,7 @@ def main(binary, app=None, apk=None):
                                        check=True, timeout=360)
                         env["MOBILE_WDA_INSTALLED_UDID"] = udid
                         print("WebDriverAgent installed before starting Android", flush=True)
+                if apk and env.get("IOS_TEST_FIRST") != "1":
                     # CoreSimulator and its background services can starve the
                     # first Android boot on a small Intel VM. Keep the migrated
                     # data, release the simulator, then start both via MCP.

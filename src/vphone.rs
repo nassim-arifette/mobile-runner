@@ -403,6 +403,8 @@ fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)>
 }
 
 pub struct Vphone {
+    #[cfg(windows)]
+    worker: Option<Box<crate::vphone_worker::Worker>>,
     pub paused: bool,
     pub vm: Option<Value>,
     // An attached Linux guest may also have VM metadata via its CID.
@@ -443,9 +445,36 @@ fn configure_translation_cache(cmd: &mut Command, size: Option<String>) {
 }
 
 impl Vphone {
-    /// Boot a prepared vphone VM folder. Detaching on stop releases QMP and keeps the VM warm.
-    pub fn boot(vm: &Path, port: Option<u16>) -> Result<(Self, u16)> {
+    pub fn is_disposable(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.worker.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub fn stop_disposable(&mut self) -> Result<()> {
+        ensure!(self.is_disposable(), "not a disposable vphone session");
+        #[cfg(windows)]
+        {
+            self.command("quit", json!({}))?;
+            self.worker.as_mut().unwrap().wait()?;
+        }
+        Ok(())
+    }
+
+    /// Persistent VMs stay warm on detach. Disposable instances belong to this runner.
+    pub fn boot(vm: &Path, port: Option<u16>, disposable: bool) -> Result<(Self, u16)> {
+        ensure!(
+            !disposable || cfg!(windows),
+            "disposable vphone sessions require Windows"
+        );
         let vm = vm.canonicalize().context("vphone VM folder")?;
+        #[cfg(windows)]
+        crate::vphone_worker::validate_path(&vm)?;
         ensure!(
             vm.join("Disk.img").is_file(),
             "a prepared vphone VM containing Disk.img is required"
@@ -457,12 +486,23 @@ impl Vphone {
         let (port, _locks) = reserve_ports(&home().join("locks"), port)?;
         let addr = format!("127.0.0.1:{port}");
         #[cfg(windows)]
+        let worker = disposable
+            .then(|| crate::vphone_worker::Worker::prepare(&vm, &launcher))
+            .transpose()?;
+        #[cfg(windows)]
         let mut cmd = {
             let mut c = Command::new("powershell.exe");
+            let folder = if let Some(worker) = &worker {
+                c.env("MOBILE_VPHONE_BASE", powershell_path(&vm));
+                worker.path()
+            } else {
+                c.env_remove("MOBILE_VPHONE_BASE");
+                &vm
+            };
             c.args(["-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File"])
                 .arg(powershell_path(&launcher))
                 .arg("-VM")
-                .arg(powershell_path(&vm))
+                .arg(powershell_path(folder))
                 .args(["-Qmp", &port.to_string(), "-Vsock", &(port + 1).to_string()]);
             c
         };
@@ -509,6 +549,10 @@ impl Vphone {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()?;
+        #[cfg(windows)]
+        if let Some(worker) = &worker {
+            worker.arm(&mut child)?;
+        }
         let until = Instant::now() + Duration::from_secs(60);
         let endpoint = format!("tcp:{addr}");
         let control_id = if cfg!(windows) {
@@ -518,18 +562,30 @@ impl Vphone {
         };
         loop {
             if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "vphone launcher exited with {status}");
+                ensure!(
+                    !disposable && status.success(),
+                    "vphone launcher exited with {status}"
+                );
             }
             match Self::attach(&endpoint, Some(control_id.to_string())) {
                 Ok(mut d) => {
                     d.vm = Some(read_vm_meta(&vm));
                     d.booted_here = true;
+                    #[cfg(windows)]
+                    if let Some(mut worker) = worker {
+                        worker.adopt(child);
+                        d.worker = Some(Box::new(worker));
+                        return Ok((d, port));
+                    }
                     thread::spawn(move || {
                         let _ = child.wait();
                     });
                     return Ok((d, port));
                 }
                 Err(e) if Instant::now() >= until => {
+                    if disposable {
+                        return Err(e).context("disposable vphone did not answer QMP after 60s");
+                    }
                     thread::spawn(move || {
                         let _ = child.wait();
                     });
@@ -576,6 +632,8 @@ impl Vphone {
             _ => None,
         };
         let mut d = Self {
+            #[cfg(windows)]
+            worker: None,
             paused: false,
             vm: None,
             booted_here: false,
@@ -975,6 +1033,8 @@ mod tests {
         }
         let transport = TimedOut::default();
         let mut phone = Vphone {
+            #[cfg(windows)]
+            worker: None,
             paused: false,
             vm: None,
             booted_here: false,

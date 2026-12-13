@@ -2133,7 +2133,7 @@
       $("setupRemote").onclick = () => openAddModal("connect_ios");
       $("setupX86sim").onclick = () => {
         if (discovered.x86sim) return openAddModal("start_ios");
-        notify("Set MOBILE_X86SIM_BIN to the x86Sim executable in Linux or WSL 2 and restart Studio. Set MOBILE_X86SIM_PHONE to show a prepared phone in Saved devices.");
+        notify("Run mobile-runner setup x86sim in a terminal, or set MOBILE_X86SIM_BIN to your executable in Linux or WSL 2. Restart Studio. The engine needs a separately prepared phone.");
       };
       $("setupIsim").onclick = () => {
         if (discovered.isim) return openAddModal("isim");
@@ -2356,7 +2356,11 @@
           x86Sim: "x86Sim accepts a local .app directory or .ipa file.",
           Appium: "Use a build path accessible to the Appium server.",
         };
-        $("matrixIosHint").textContent = [...engines].map((e) => hints[e]).join(" ");
+          const help = [...engines].map((e) => hints[e]);
+          if ([...engines].some((e) => e !== "vphone")) {
+            help.push("Paste the JSON from mobile-runner build-ios into the path field to fill both fields.");
+          }
+          $("matrixIosHint").textContent = help.join(" ");
         $("matrixIosPath").placeholder = engines.has("vphone") ? "MyApp.ipa" : "MyApp.app";
         const logs = $("matrixLogs");
         logs.disabled = $("matrixEvidence").value === "off";
@@ -2364,7 +2368,24 @@
         $("matrixProcessField").hidden = !logs.checked || !engines.has("vphone");
         $("matrixManualCopy").hidden = true;
       }
-      function matrixMode(advanced) {
+        $("matrixIosPath").oninput = () => {
+          const field = $("matrixIosPath");
+          delete field.dataset.buildEngine;
+          if (!field.value.trimStart().startsWith("{")) return;
+          let build;
+          try { build = JSON.parse(field.value); }
+          catch { return; }
+          const engines = new Map([["isim", "isim"], ["xcode", "Appium"], ["x86sim", "x86Sim"]]);
+          if (!engines.has(build.engine) || typeof build.id !== "string" ||
+              !/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/.test(build.id) ||
+              typeof build.path !== "string" || !/\.app$/i.test(build.path) ||
+              /[\x00-\x1f]/.test(build.path)) return;
+          field.value = build.path;
+          field.dataset.buildEngine = engines.get(build.engine);
+          $("matrixIosId").value = build.id;
+          matrixStatus("Loaded " + build.id + " for " + field.dataset.buildEngine + ".");
+        };
+        function matrixMode(advanced) {
         matrixAdvanced = advanced;
         $("matrixGuided").classList.toggle("on", !advanced);
         $("matrixAdvanced").classList.toggle("on", advanced);
@@ -2413,6 +2434,11 @@
           if (path) {
             for (const input of group) {
               const engine = input.dataset.engine;
+                const builtFor = $("matrixIosPath").dataset.buildEngine;
+                if (!android && builtFor && engine !== builtFor)
+                  throw new Error("This build targets " + builtFor + ". Deselect " + engine + " or use Advanced JSON for separate builds.");
+                if (!android && path.startsWith("{"))
+                  throw new Error("Paste the complete build-ios JSON or a local build path.");
               const format = buildFormats[engine];
               if (format && !format[0].test(path))
                 throw new Error(engine + " needs " + format[1] + ". Use Advanced JSON for separate builds.");

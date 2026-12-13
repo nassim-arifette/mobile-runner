@@ -1,10 +1,12 @@
 mod actions;
 mod android;
 mod appium;
+mod build_ios;
 mod capture;
 mod evidence;
 mod fleet;
 mod isim;
+mod linux_engine;
 mod local_rpc;
 mod mcp;
 mod proc;
@@ -72,15 +74,17 @@ fn run() -> Result<()> {
     }
     match command.as_deref() {
         Some("setup")=>{
-            let runtime=args.next().context("choose android, ios or isim")?;
-            if runtime=="isim" {
-                let archive=args.next().map(PathBuf::from);
-                if args.next().is_some() { bail!("use setup isim [ARCHIVE]"); }
-                isim::setup(archive.as_deref())?;
-            } else {
-                proc::setup_script(&runtime)?;
+            let runtime=args.next().context("choose android, ios, isim or x86sim")?;
+            match runtime.as_str() {
+                "isim" => linux_engine::Engine::Isim.setup(&args.collect::<Vec<_>>())?,
+                "x86sim" => linux_engine::Engine::X86Sim.setup(&args.collect::<Vec<_>>())?,
+                _ => {
+                    if args.next().is_some() { bail!("use setup android or setup ios"); }
+                    proc::setup_script(&runtime)?;
+                }
             }
         }
+        Some("build-ios")=>println!("{}",build_ios::run(&args.collect::<Vec<_>>())?),
         Some("doctor")=>println!("{}",serde_json::to_string_pretty(&actions::doctor())?),
         Some("list-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::list_phones()?)?),
         Some("check-x86sim")=>println!("{}",serde_json::to_string_pretty(&x86sim::check_host()?)?),
@@ -138,7 +142,7 @@ fn run() -> Result<()> {
             result?;
         }
         Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
-        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | setup android|ios|isim [ARCHIVE] | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]"),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | setup android|ios | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | {} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]",build_ios::USAGE),
         Some(other)=>bail!("unknown command {other}; use --help")
     }
     Ok(())

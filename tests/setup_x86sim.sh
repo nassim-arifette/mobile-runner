@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Offline by default. Supply an AppImage path (or --download) to also test
+# extraction and a real MCP inventory in an isolated, empty user profile.
+set -euo pipefail
+(( $# <= 1 )) || { echo 'usage: bash tests/setup_x86sim.sh [release.AppImage|--download]' >&2; exit 1; }
+installer="$(dirname "$0")/../setup/x86sim.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp/home with spaces" MOBILE_X86SIM_PRINT_PATH=1
+export X86SIM_DATA="$tmp/data" X86SIM_CACHE="$tmp/cache"
+export XDG_DATA_HOME="$tmp/xdg" XDG_CACHE_HOME="$tmp/xdg-cache" XDG_CONFIG_HOME="$tmp/config"
+base="$HOME/.local/lib/x86sim"
+target="$base/0.13.2"
+
+reject() {
+    local reason=$1
+    shift
+    if bash "$installer" "$@" >"$tmp/out" 2>"$tmp/error"; then
+        echo "setup unexpectedly passed ($reason)" >&2
+        exit 1
+    fi
+    grep -Fq "$reason" "$tmp/error" || { cat "$tmp/error" >&2; exit 1; }
+    test ! -s "$tmp/out"
+}
+
+bad="$tmp/untrusted.AppImage"
+printf '#!/bin/sh\ntouch "%s"\n' "$tmp/executed" > "$bad"
+reject 'usage:' a b
+reject 'cannot read archive' "$tmp/no.AppImage"
+reject 'SHA-256 mismatch' "$bad"
+test ! -e "$tmp/executed"
+test -z "$(ls -A "$base")"
+ln -s "$tmp/nonexistent" "$target"
+reject 'refusing to replace'
+test -L "$target"
+unlink "$target"
+mkdir "$target"
+echo keep > "$target/marker"
+reject 'refusing to replace'
+grep -qx keep "$target/marker"
+mv "$target" "$tmp/incomplete"
+echo 'x86Sim offline rejection and cleanup tests passed'
+
+if (( ! $# )); then exit 0; fi
+if [[ $1 == --download ]]; then set --; fi
+exe=$(bash "$installer" "$@")
+test "$exe" = "$target/AppRun"
+test ! -e "$X86SIM_DATA"
+test -z "$(find "$target" -type f -perm /6000 -print -quit)"
+test -z "$(find "$base" -name '.install.*' -print -quit)"
+test "$(bash "$installer")" = "$exe"
+reject 'SHA-256 mismatch' "$bad"
+
+timeout 60 "$exe" mcp > "$tmp/mcp.jsonl" <<'EOF'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mobile-runner","version":"0.1.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sim_devices","arguments":{}}}
+EOF
+python3 -I - "$tmp/mcp.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1]) as log:
+    replies = {r["id"]: r["result"] for r in map(json.loads, log) if "id" in r}
+assert "tools" in replies[1]["capabilities"]
+inventory = replies[2]["structuredContent"]
+assert inventory["devices"] == inventory["runtimes"] == []
+PY
+test -z "$(ls -A "$X86SIM_DATA/runtimes")"
+printf 'changed' >> "$exe"
+reject 'different release'
+test "$(tail -c 7 "$exe")" = changed
+echo 'x86Sim release verification, offline reuse and empty MCP inventory passed'

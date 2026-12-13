@@ -31,7 +31,7 @@ On machines that struggle with two cold boots, check **Start Android first** in 
 
 Use [the local pair scenario](examples/local-pair.json) as a template. Choose your two builds, package names and a common accessibility label. Run it with `mobile-runner run examples/local-pair.json` in a fresh process. For attached sessions, send the scenario's `run_matrix` arguments over MCP. Each target runs in order, independently. A step's `only` list selects its targets. Add `"snapshot":{}` to the matrix to see the final UI per device without another round trip to the agent.
 
-Use `snapshot` for compact visible elements and `tap_element` for identifiers. Pass the returned tag as `previous` on a later read of the same page. An unchanged page returns only its tag and `unchanged: true`. The device is queried every time. Pages contain 80 elements by default, up to 250. Continue at `next_offset` when present. Long fields are clipped at 192 characters. A clipped label is unsuitable for exact matching. Sensitive inputs can appear in device output, so use test accounts. Android and Xcode centers are in screenshot pixels. On vphone, semantic input and snapshots require a recent guest daemon with `ui.*` and `input.paste` support. For older guests use `screenshot`, `tap` and `swipe`.
+Use `snapshot` for compact visible elements and `tap_element` for identifiers. Pass the returned tag as `previous` on a later read of the same page. An unchanged page returns only its tag and `unchanged: true`. The device is queried every time. Pages contain 80 elements by default, up to 250. Continue at `next_offset` when present. Long fields are clipped at 192 characters. A clipped label is unsuitable for exact matching. Sensitive inputs can appear in device output, so use test accounts. Android and Xcode centers are in screenshot pixels. On vphone, semantic input and snapshots require a recent guest daemon with `ui.*` and `input.paste` support. For older guests use `screenshot`, `tap` and `swipe`. For a VM booted by Mobile Runner use a passcode-free test image with `screen.unlock`. Before launching an app, Mobile Runner asks the guest to wake the display and requires confirmation that the screen is active and unlocked. No passcode is sent. Attached VMs retain manual control of their display.
 
 Use `tap_and_observe` when you need to see the result of a tap in the same MCP call. The following arguments tap once and return the first different page, or an unchanged tag if polling expires. Supply either a label or screenshot coordinates. Set `snapshot.previous` to a recent tag from the same target, limit and offset to skip the initial read. Omit it for a fresh comparison.
 
@@ -55,6 +55,20 @@ To run the copied test on the existing sessions, set `MOBILE_STUDIO_URL` in the 
 For MCP clients, use `run_matrix` with the copied arguments. The optional `evidence` object accepts `{"when":"failure","logs":false}` (the guided default) or `{"when":"always"}`. Omitting it disables both file output and per-step timings. A successful failure-only run creates no directory. Otherwise the response includes `report` pointing to `reports/run-*/report.json` inside `MOBILE_RUNNER_HOME`, by default `%LOCALAPPDATA%/mobile-runner` or `~/.local/share/mobile-runner`. Each selected target gets a PNG and optional log under the same session lock. Check `report_error`, `screenshot_error` and `log_error` separately from the step result. Step durations exclude evidence collection.
 
 Treat reports as private. Screenshots, diagnostic errors and logs may contain sensitive information. The JSON file omits step arguments and accessibility snapshots. Logs are off by default. To inspect recent output directly call `device_logs` with `target` and optional `lines` (default 80, up to 1000 lines and 64 KiB). Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. isim exposes the last launch's stdout and stderr. x86Sim reads the most recent launch request without relaunching the app. vphone samples two seconds and requires the executable name in `process` or `evidence.process`.
+
+## Compile a trusted iOS project
+
+Run `mobile-runner build-ios ENGINE PROJECT [--scheme NAME]` in a terminal. The compiler can execute project scripts, fetch dependencies and use your developer account. Build only sources you trust. Studio and MCP do not execute project build phases. They use the resulting bundle. The command needs Python 3.8+ in the compiler environment. It streams compiler messages to stderr and writes one JSON result to stdout on success.
+
+| Engine | Example from the repository root | Build environment |
+| --- | --- | --- |
+| isim | `mobile-runner build-ios isim tests/counter-ios/counter.xcodeproj` | Linux or WSL2, isim 0.36.0 and LLVM 21 including clang, ld64.lld and llvm-nm. This uses the independent SDK. |
+| xcode | `mobile-runner build-ios xcode tests/counter-ios/counter.xcodeproj --scheme counter` | macOS with Xcode selected. Produces a Debug app for the iOS Simulator. |
+| x86sim | `mobile-runner build-ios x86sim tests/counter-ios --scheme counter` | Linux or WSL2 with a separately configured [x86Sim development toolchain](https://github.com/x86sim/x86sim/blob/v0.13.2/docs/BUILDING-APPS.md), SDK and permission to use them. This calls `x86sim dev build` on a project **directory**. |
+
+For isim or Xcode pass a `.xcodeproj` or `.xcworkspace` directory. The scheme defaults to its stem. Use `--scheme` if the names differ. Mobile Runner reuses per-project, per-scheme build directories under `MOBILE_RUNNER_HOME/builds`. For Xcode the expected output is a single app under `Build/Products/Debug-iphonesimulator`. x86Sim manages its own output. On Windows, keep sources and products on a drive mounted into the selected WSL distribution. The command reports a Windows path. To use the prepared user-local LLVM installation in WSL, the isim build helper also looks under `~/.local/opt/isim-llvm21/usr`.
+
+Open **Run test** and paste the complete JSON into **iOS build path**. Studio fills in the path and bundle ID and checks the selected engine before starting the test. For a CLI or MCP agent, use the result's `path` as `install.path` and `id` as `launch.id`. A successful build alone does not establish that the app runs. The CI jobs install the generated [counter project](tests/counter-ios/counter.xcodeproj) on isim and Xcode and verify the resulting UI.
 
 ## Run the same test on Android and iPhone
 
@@ -165,15 +179,18 @@ The test checks the result of 12 × 7 in [Fossify Calculator 1.4.0](https://gith
 
 ## Using x86Sim
 
-The adapter targets [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2). It needs a named, prepared phone for app tests. You can check the server connection before preparing any phone. On Linux, place `x86sim` on PATH or set `MOBILE_X86SIM_BIN` to your executable or AppImage. On Windows, point to an executable **inside WSL2**. Example for PowerShell, with your own distribution and path:
+Install the [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2) engine on Linux x86-64 or in WSL2. Run as a regular Linux user with Bash, glibc 2.39+, libstdc++6, GNU coreutils, findutils, ldd, flock and curl. Allow about 2 GiB for the tools and caches. A prepared phone and any required runtime or SDK are separate. Setup neither installs Apple software nor launches a phone.
 
 ```powershell
+# Optional on Windows. The default WSL2 distribution is used if omitted.
 $env:MOBILE_X86SIM_DISTRO = 'MobileRunner'
-$env:MOBILE_X86SIM_BIN = '/home/mobile/.local/bin/x86sim'
+mobile-runner setup x86sim
 mobile-runner check-x86sim
 mobile-runner list-x86sim
 mobile-runner studio
 ```
+
+Setup verifies the pinned SHA-256, extracts the AppImage under the Linux user's home without FUSE, verifies the extracted files and records the executable and distribution in `x86sim.json` in the runner home. For offline installation pass a local release AppImage after `setup x86sim`. To register a trusted existing Linux launcher, run `mobile-runner setup x86sim --use /absolute/path/to/x86sim`. This checks the file and execute permission only. The same option works for `setup isim`. Explicit `MOBILE_X86SIM_BIN` and `MOBILE_X86SIM_DISTRO` settings take precedence for sessions. On Linux an executable on PATH is also supported.
 
 In Studio select **Start Android + iOS**, choose **x86Sim** and use **Check x86Sim requirements** to inspect the GPU, missing runtimes and resource limits. MCP clients call `check_x86sim` and inspect `ready` and the individual checks. A successful diagnostic can report `ready: false`. It does not boot a phone. Click **Find x86Sim phones** or call `list_x86sim` and pass the exact name in `start_ios` or `start_pair`. For example:
 
@@ -181,13 +198,15 @@ In Studio select **Start Android + iOS**, choose **x86Sim** and use **Check x86S
 {"avd":"MobileRunner","ios":{"x86sim":"qa"}}
 ```
 
-Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Studio refresh never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. Use local paths to simulator .app directories or compatible .ipa files. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point.
+Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Studio refresh never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. Use local paths to simulator .app directories or compatible .ipa files. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point. For `wait_for` the adapter checks exact visible labels or identifiers in accessibility snapshots. This avoids substring matches such as “Not Saved” when testing for “Saved”. A cold app launch can take up to 300 seconds before a transport timeout. Never reissue a launch on a lost reply without checking the guest first.
 
 ## Commands
 
 - `mobile-runner studio` — opens the multi-instance dashboard (Grid, Dense Grid, Spotlight, device frames, hardware keys, drag-and-drop `.apk`/`.ipa`, Device Creator, vphone assistant).
 - `mobile-runner mcp` — starts the stdio JSON-RPC MCP server (or `mcp --join` to share live Studio instances with your AI agent).
 - `mobile-runner setup android` — installs the Android SDK and creates the `MobileRunner` AVD.
+- `mobile-runner setup isim` and `mobile-runner setup x86sim` — install a Linux engine or register one with `--use`.
+- `mobile-runner build-ios` — compile a trusted project with the chosen local toolchain.
 - `mobile-runner setup ios` — checks platform prerequisites and configures the installed iOS engine.
 - `mobile-runner doctor` — discovers Android AVDs, ADB devices, vphone launcher, local iOS VMs (`Disk.img`), and Appium.
 - `mobile-runner run examples/android-settings.json` — executes a JSON scenario from the CLI.

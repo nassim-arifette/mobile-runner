@@ -2,6 +2,7 @@
 //! See tools/launcher/core/src/bin/mcp_parts/mod.rs and docs/JSON.md upstream.
 
 use crate::{
+    linux_engine::{self, Engine as LinuxEngine},
     local_rpc::{diagnostic, Rpc},
     proc,
     snapshot::{self, Snapshot},
@@ -10,11 +11,9 @@ use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
-    env,
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
-    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -22,29 +21,7 @@ use std::{
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
 
-fn launcher() -> Result<Command> {
-    ensure!(
-        cfg!(any(windows, target_os = "linux")),
-        "x86Sim requires Linux or WSL2"
-    );
-    #[cfg(windows)]
-    let mut cmd = {
-        let bin = env::var("MOBILE_X86SIM_BIN").unwrap_or_default();
-        ensure!(
-            bin.starts_with('/') && !bin.contains(char::is_control),
-            "set MOBILE_X86SIM_BIN to the absolute Linux path of x86sim inside WSL2"
-        );
-        let mut cmd = crate::local_rpc::wsl(env::var("MOBILE_X86SIM_DISTRO").ok().as_deref())?;
-        cmd.arg(bin);
-        cmd
-    };
-    #[cfg(not(windows))]
-    let mut cmd = Command::new(env::var_os("MOBILE_X86SIM_BIN").unwrap_or_else(|| "x86sim".into()));
-    cmd.arg("mcp");
-    Ok(cmd)
-}
-
-fn app_path(path: &Path) -> Result<String> {
+fn app_path(path: &Path, distro: Option<&str>) -> Result<String> {
     let ext = path
         .extension()
         .and_then(|v| v.to_str())
@@ -54,14 +31,20 @@ fn app_path(path: &Path) -> Result<String> {
             || (ext.eq_ignore_ascii_case("ipa") && path.is_file()),
         "x86Sim expects a local .app directory or .ipa file"
     );
-    crate::local_rpc::app_path(path, env::var("MOBILE_X86SIM_DISTRO").ok().as_deref())
+    crate::local_rpc::app_path(path, distro)
 }
 
-struct Mcp(Rpc);
+struct Mcp {
+    rpc: Rpc,
+    distro: Option<String>,
+}
 impl Mcp {
     fn open() -> Result<Self> {
+        let install = LinuxEngine::X86Sim.resolve()?;
+        let mut cmd = linux_engine::command(install.distro.as_deref(), &install.bin)?;
+        cmd.arg("mcp");
         let mut client =
-            Rpc::spawn(launcher()?).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
+            Rpc::spawn(cmd).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
         let hello = client.request(
             "initialize",
             json!({
@@ -75,12 +58,15 @@ impl Mcp {
             "x86Sim MCP tools unavailable"
         );
         client.request("notifications/initialized", json!({}), RPC_TIMEOUT)?;
-        Ok(Self(client))
+        Ok(Self {
+            rpc: client,
+            distro: install.distro,
+        })
     }
 
     fn call(&mut self, name: &str, args: Value, timeout: Duration) -> Result<Value> {
         let result = self
-            .0
+            .rpc
             .request("tools/call", json!({"name":name,"arguments":args}), timeout)
             .with_context(|| format!("x86Sim {name}"))?;
         if result["isError"] == true {
@@ -338,7 +324,7 @@ impl X86Sim {
     pub fn install(&mut self, path: &Path) -> Result<()> {
         self.call(
             "app_install",
-            json!({"path":app_path(path)?}),
+            json!({"path":app_path(path, self.client.distro.as_deref())?}),
             Duration::from_secs(180),
         )?;
         Ok(())
@@ -349,7 +335,16 @@ impl X86Sim {
         // A crash during startup is reported as an app_launch failure. Keep
         // that bundle available for diagnostics without launching it again.
         self.last_launch = Some(id.to_owned());
-        self.action("app_launch", json!({"bundle_id":id}))
+        // x86Sim's simctl bridge can wait 50s for a launch, 120s for a
+        // restarted SpringBoard and another 50s for its reply, then check
+        // the PID and watch for crashes. A short RPC timeout kills the MCP
+        // session, losing access to the result and logs. Send only once.
+        self.call(
+            "app_launch",
+            json!({"bundle_id":id, "after":"none"}),
+            Duration::from_secs(300),
+        )?;
+        Ok(())
     }
 
     pub fn logs(&mut self, lines: u16) -> Result<String> {
@@ -400,14 +395,29 @@ impl X86Sim {
         self.action("press", json!({"button":button}))
     }
 
-    pub fn wait_for(&mut self, label: &str, timeout: Duration) -> Result<()> {
-        let wait = timeout.clamp(Duration::from_millis(100), Duration::from_secs(120));
-        self.call(
-            "wait_for",
-            json!({"target":label, "timeout":wait.as_secs_f64()}),
-            wait + Duration::from_secs(3),
-        )?;
-        Ok(())
+    pub fn wait_for(&mut self, label: &str, timeout: Duration, poll_ms: Option<u32>) -> Result<()> {
+        ensure!(!label.trim().is_empty(), "empty x86Sim label");
+        // x86Sim's wait_for accepts substrings (e.g. "Saved" in "Not Saved")
+        // and returns only prose. Check the original, uncropped records.
+        let deadline = Instant::now() + timeout;
+        let mut interval = Duration::from_millis(poll_ms.unwrap_or(100).clamp(50, 5000).into());
+        loop {
+            if self.screen()?["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| matches_label(row, label))
+            {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "timed out waiting for {label:?}");
+            thread::sleep(remaining.min(interval));
+            ensure!(Instant::now() < deadline, "timed out waiting for {label:?}");
+            if poll_ms.is_none() {
+                interval = (interval * 2).min(Duration::from_millis(500));
+            }
+        }
     }
 
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
@@ -493,17 +503,17 @@ fn visible(row: &Value) -> bool {
     row["covered"] != true && row["offscreen"] != true
 }
 
+fn matches_label(row: &Value, label: &str) -> bool {
+    visible(row) && (row["id"] == label || (row["label"] == label && !secure(row)))
+}
+
 fn exact_ref(screen: &Value, label: &str) -> Result<String> {
     ensure!(!label.trim().is_empty(), "empty x86Sim label");
     let row = screen["elements"]
         .as_array()
         .context("missing x86Sim elements")?
         .iter()
-        .find(|row| {
-            visible(row)
-                && row["enabled"] != false
-                && (row["id"] == label || (!secure(row) && row["label"] == label))
-        })
+        .find(|row| row["enabled"] != false && matches_label(row, label))
         .context("no visible x86Sim element with that exact label or id")?;
     let reference = row["ref"]
         .as_str()
@@ -600,6 +610,16 @@ mod tests {
             {"role":"button","label":"Save","id":"confirm","ref":"e4","frame":[10,20,20,40],"selected":true},
             {"role":"securefield","label":"secret","value":"secret","id":"password","ref":"e5","hit":[11,22]}
         ]});
+        let rows = &screen["elements"];
+        assert!(!matches_label(&rows[0], "Save"));
+        assert!(!matches_label(&rows[1], "Save"));
+        assert!(matches_label(&rows[2], "Save")); // visible but disabled
+        assert!(!matches_label(&rows[3], "Sav"));
+        assert!(!matches_label(&rows[3], "save"));
+        assert!(matches_label(&rows[3], "confirm"));
+        assert!(!matches_label(&rows[4], "secret"));
+        assert!(matches_label(&rows[4], "password"));
+        assert!(!matches_label(&json!({"value":"Save"}), "Save"));
         assert_eq!(exact_ref(&screen, "Save")?, "@e4");
         assert_eq!(exact_ref(&screen, "confirm")?, "@e4");
         assert!(exact_ref(&screen, "Sav").is_err());

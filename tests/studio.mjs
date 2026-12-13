@@ -127,6 +127,42 @@ const matrixSessions = [
   { engine: "vphone", target: "standby" },
 ];
 
+test("Pasting a CLI build fills the guided iOS fields and prevents mixing engines", async () => {
+  const ui = await studio(0, pairResult, {}, matrixSessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const [android, , standby] = $("matrixTargets").querySelectorAll("input");
+  android.checked = false;
+  android.onchange();
+  const field = $("matrixIosPath");
+  const build = { engine: "isim", id: "org.test.demo", path: "C:\\QA λ\\Sample.app", elapsed_ms: 123 };
+  field.value = JSON.stringify(build);
+  field.oninput();
+  assert.equal(field.value, build.path);
+  assert.equal($("matrixIosId").value, build.id);
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /targets isim/);
+  assert.equal(ui.requests.length, 0);
+  standby.checked = false;
+  standby.onchange();
+  await $("copyScenario").onclick();
+  const [run] = JSON.parse(ui.clipboard.text);
+  assert.equal(run.arguments.steps[1].arguments.path, build.path);
+  assert.equal(run.arguments.steps[2].arguments.id, build.id);
+  field.value = JSON.stringify({ ...build, engine: "xcode" });
+  field.oninput();
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /targets Appium/);
+  field.value = "manual.app";
+  field.oninput();
+  assert.equal(field.dataset.buildEngine, undefined);
+  field.value = '{"engine":"isim"}';
+  field.oninput();
+  await $("matrixForm").onsubmit(submit);
+  assert.match($("matrixStatus").textContent, /complete build-ios/);
+  assert.equal(ui.requests.length, 0);
+});
+
 test("Guided tests copy and run the same platform-scoped scenario, then show local evidence", async () => {
   const report = "C:\\QA files\\report.json";
   const result = { ok: false, report, results: [
@@ -639,6 +675,7 @@ test("Unconfigured x86Sim offers setup guidance on Windows and leaves Xcode unch
   assert.equal($("x86simBackend").disabled, true);
   assert.equal($("isimBackend").disabled, true);
   $("setupX86sim").onclick();
+  assert.match($("toast").textContent, /mobile-runner setup x86sim/);
   assert.match($("toast").textContent, /MOBILE_X86SIM_BIN/);
   await $("pairBtn").onclick();
   assert.equal($("submitPair").disabled, true);

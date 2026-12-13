@@ -52,6 +52,9 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
           python tests/protocol.py "$bin"
           python -B tests/isim_output.py
+          python -B tests/build_ios.py "$bin"
+          python -B tests/setup_android.py
+          export MOBILE_TEST_SLOW_X86SIM=1
           if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
           for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
             if [[ -f "$test" ]]; then echo "Running $test"; python -u "$test" "$bin"; fi
@@ -69,15 +72,14 @@ jobs:
         run: |
           set -euo pipefail
           bin="$PWD/target/release/mobile-runner"
+          bash tests/setup_x86sim.sh
           work=$(mktemp -d)
           cd "$work"
-          url=https://github.com/x86sim/x86sim/releases/download/v0.13.2/x86sim-0.13.2-x86_64.AppImage
-          curl --retry 3 -fsSL "$url" -o sim.AppImage
-          echo '44dfd2c5e1a411f5acf35a7bdfc53153ffc14abfbba4e45421e72e605690d4c5  sim.AppImage' | sha256sum -c -
-          chmod +x sim.AppImage
-          ./sim.AppImage --appimage-extract >/dev/null
+          export MOBILE_RUNNER_HOME="$work/runner home"
           export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
-          export MOBILE_X86SIM_BIN="$work/squashfs-root/AppRun"
+          "$bin" setup x86sim
+          "$bin" setup x86sim
+          test ! -e "$X86SIM_DATA"
           "$bin" list-x86sim | tee phones.json
           python -c 'import json; d=json.load(open("phones.json")); assert isinstance(d["phones"],list) and not any(p.get("installed") for p in d["phones"])'
           "$bin" check-x86sim >host.json
@@ -155,12 +157,13 @@ jobs:
           # Install through the shipped CLI and exercise the saved path from MCP.
           target/release/mobile-runner setup isim
           target/release/mobile-runner setup isim
-          if [[ ! -x /usr/lib/llvm-21/bin/ld64.lld ]]; then
+          if [[ ! -x /usr/lib/llvm-21/bin/ld64.lld || ! -x /usr/lib/llvm-21/bin/llvm-nm || ! -x /usr/lib/llvm-21/bin/clang ]]; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends lld-21
+            sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
           fi
           export PATH="/usr/lib/llvm-21/bin:$PATH"
-          MOBILE_ISIM_BIN="$HOME/.local/lib/isim/0.36.0/bin/isim" bash tests/counter-ios/build-isim.sh
+          target/release/mobile-runner build-ios isim tests/counter-ios/counter.xcodeproj >"$RUNNER_TEMP/isim.json"
+          app=$(python -c 'import json,sys; b=json.load(open(sys.argv[1])); assert b["engine"]=="isim" and b["id"]=="org.example.mobilercounter"; print(b["path"])' "$RUNNER_TEMP/isim.json")
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
@@ -170,7 +173,7 @@ jobs:
           target/release/mobile-runner run "$RUNNER_TEMP/create17.json"
           grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/MobileRunner17.ini"
           trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
-          python -B tests/isim.py target/release/mobile-runner artifacts/isim/counter.app --pair --avd MobileRunner17 --expected-api 37 --apk artifacts/counter.apk --out artifacts/pair
+          python -B tests/isim.py target/release/mobile-runner "$app" --pair --avd MobileRunner17 --expected-api 37 --apk artifacts/counter.apk --out artifacts/pair
       - name: Prepare Android for the local Xcode and Android pair
         id: android_pair
         if: matrix.os == 'macos-15-intel'
@@ -214,7 +217,9 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          bash tests/counter-ios/build.sh
+          target/release/mobile-runner build-ios xcode tests/counter-ios/counter.xcodeproj --scheme counter >"$RUNNER_TEMP/xcode.json"
+          app=$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); assert b["engine"]=="xcode" and b["id"]=="org.example.mobilercounter"; print(b["path"])' "$RUNNER_TEMP/xcode.json")
+          xcrun lipo "$app/counter" -verify_arch "$(uname -m)"
           xcrun simctl list devices available
           export APPIUM_HOME="$RUNNER_TEMP/ios-appium-home"
           export PATH="$RUNNER_TEMP/ios-tools/bin:$PATH"
@@ -258,9 +263,9 @@ jobs:
             target/release/mobile-runner run "$RUNNER_TEMP/prepare-android.json"
             tail -15 "$MOBILE_ANDROID_LOG"
             export IOS_TEST_ANDROID_PREINSTALLED=1
-            python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app --pair-android artifacts/counter.apk
+            python3 -u tests/ios_simulator.py target/release/mobile-runner "$app" --pair-android artifacts/counter.apk
           else
-            python3 -u tests/ios_simulator.py target/release/mobile-runner artifacts/counter.app
+            python3 -u tests/ios_simulator.py target/release/mobile-runner "$app"
           fi
       - name: Save verified counter screenshots
         if: runner.os == 'Linux' || runner.os == 'macOS'

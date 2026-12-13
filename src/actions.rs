@@ -1,7 +1,7 @@
 use crate::{
     android::{self, Android},
     appium::Appium,
-    isim::{self, Isim},
+    isim::Isim,
     proc::output,
     snapshot::{self, Snapshot},
     vphone::{self, Vphone},
@@ -248,7 +248,7 @@ catalog! {
     device_logs(DeviceLogs)=>"Read the latest device or application logs for this session. Defaults to 80 lines, capped at 1000 and 64 KiB. Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. vphone requires process and samples for two seconds.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
     tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
-    wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android/Appium poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
+    wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android, Appium and x86Sim poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
     stop(Empty)=>"Close a session. Attached devices and vphone stay running. Shut down Android and x86Sim phones started by this session."
 }
 
@@ -321,17 +321,11 @@ pub fn doctor() -> Value {
     // Studio refreshes this frequently. Never start a WSL distribution or
     // run an AppImage as part of automatic discovery.
     let phone = x86sim_phone();
-    let configured = (cfg!(windows) || cfg!(target_os = "linux"))
-        && (std::env::var_os("MOBILE_X86SIM_BIN").is_some_and(|s| !s.is_empty())
-            || (cfg!(target_os = "linux")
-                && std::env::var_os("PATH").is_some_and(|paths| {
-                    std::env::split_paths(&paths).any(|p| p.join("x86sim").is_file())
-                })));
     json!({
         "host": {"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
         "local_ios": if cfg!(target_os="macos") {"simulator"} else if phone.is_some() {"x86sim"} else {"vphone"},
-         "isim_configured":isim::configured(),
-        "x86sim_configured":configured,
+         "isim_configured":crate::linux_engine::Engine::Isim.configured(),
+        "x86sim_configured":crate::linux_engine::Engine::X86Sim.configured(),
         "x86sim_phone":phone,
         "ios_simulators": sims.unwrap_or_default(),
         "ios_simulator_error":ios_error,
@@ -1012,8 +1006,7 @@ impl Runner {
             return Ok(None);
         }
         if let Device::X86Sim(d) = self.current()? {
-            ensure!(a.poll_ms.is_none(), "x86Sim controls polling. Omit poll_ms");
-            d.wait_for(&a.label, timeout)?;
+            d.wait_for(&a.label, timeout, a.poll_ms)?;
             return Ok(None);
         }
         if let Device::Vphone(d) = self.current()? {

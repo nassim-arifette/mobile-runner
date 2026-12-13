@@ -15,8 +15,8 @@ function Get-Zip($url,$sha,$dest) {
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
         }
         if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha) {throw 'SHA256 mismatch'}
-        Expand-Archive -Path $zip -DestinationPath $dest -Force
-    } finally {Remove-Item -Force $zip -ErrorAction SilentlyContinue}
+        Expand-Archive -LiteralPath $zip -DestinationPath $dest
+    } finally {Remove-Item -Force -LiteralPath $zip -ErrorAction SilentlyContinue}
 }
 
 switch ($Runtime) {
@@ -40,9 +40,12 @@ switch ($Runtime) {
     }
     $sdk=if ($env:ANDROID_HOME) {$env:ANDROID_HOME} elseif ($env:ANDROID_SDK_ROOT) {$env:ANDROID_SDK_ROOT} else {
         $managed=Join-Path $root 'sdk'
-        $manager='cmdline-tools\latest\bin\sdkmanager.bat'
-        if ($env:LOCALAPPDATA -and !(Test-Path -LiteralPath (Join-Path $managed $manager) -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Android\Sdk\$manager") -PathType Leaf)) {
+        function Test-SdkManager($path) {
+            (Test-Path -LiteralPath (Join-Path $path 'cmdline-tools\latest\bin\sdkmanager.bat') -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $path 'cmdline-tools\22.0\bin\sdkmanager.bat') -PathType Leaf)
+        }
+        if ($env:LOCALAPPDATA -and !(Test-SdkManager $managed) -and
+            (Test-SdkManager (Join-Path $env:LOCALAPPDATA 'Android\Sdk'))) {
             Join-Path $env:LOCALAPPDATA 'Android\Sdk'
         } else { $managed }
     }
@@ -50,16 +53,41 @@ switch ($Runtime) {
     $cmdlineDir=Join-Path $sdk 'cmdline-tools'
     $latestDir=Join-Path $cmdlineDir 'latest'
     $tools=Join-Path $latestDir 'bin'
+    # Match the Rust SDK selection when 22.0 is installed alongside an older bootstrap.
+    $upgraded=Join-Path $cmdlineDir '22.0\bin'
+    if ((Test-Path -LiteralPath (Join-Path $upgraded 'sdkmanager.bat') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $upgraded 'avdmanager.bat') -PathType Leaf)) {
+        $props=Join-Path $latestDir 'source.properties'
+        if (!(Test-Path -LiteralPath (Join-Path $tools 'sdkmanager.bat') -PathType Leaf) -or
+            !(Test-Path -LiteralPath (Join-Path $tools 'avdmanager.bat') -PathType Leaf) -or
+            ((Test-Path -LiteralPath $props -PathType Leaf) -and
+              [IO.File]::ReadAllText($props) -match '(?m)^Pkg\.Revision\s*=\s*(\d+)' -and [int]$Matches[1] -lt 22)) {
+            $tools=$upgraded
+        }
+    }
     $sdkmanager=Join-Path $tools 'sdkmanager.bat'
     $avdmanager=Join-Path $tools 'avdmanager.bat'
     $emuExe=Join-Path (Join-Path $sdk 'emulator') 'emulator.exe'
-    if (!(Test-Path $sdkmanager)) {
-        $stage=Join-Path $root ([guid]::NewGuid().ToString())
+    if (!(Test-Path -LiteralPath $sdkmanager -PathType Leaf) -or !(Test-Path -LiteralPath $avdmanager -PathType Leaf)) {
+        if (Test-Path -LiteralPath $latestDir) {
+            throw "Incomplete SDK in $latestDir. Repair the command-line tools or install version 22.0 alongside it."
+        }
+        # Stage on the destination volume. Directory.Move fails if a concurrent
+        # installation has already populated latest.
+        New-Item -ItemType Directory -Force $cmdlineDir | Out-Null
+        $parent=(Resolve-Path -LiteralPath $cmdlineDir).ProviderPath
+        $stage=Join-Path $parent ('.setup-'+[guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $stage | Out-Null
         try {
-            Get-Zip 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' '4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862' $stage
-            New-Item -ItemType Directory -Force $cmdlineDir | Out-Null
-            Move-Item (Join-Path $stage 'cmdline-tools') $latestDir
-        } finally {Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue}
+            Get-Zip 'https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip' '90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a' $stage
+            [IO.Directory]::Move((Join-Path $stage 'cmdline-tools'), (Join-Path $parent 'latest'))
+        } finally {
+            $item=Get-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+            if ($item -and $item.FullName -eq $stage -and $item.Parent.FullName -eq $parent -and
+                !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Remove-Item -LiteralPath $stage -Recurse -Force
+            }
+        }
     }
     $image=$env:MOBILE_ANDROID_IMAGE
     if (!$image) {$image='system-images;android-35;google_apis;x86_64'}

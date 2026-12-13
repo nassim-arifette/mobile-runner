@@ -66,6 +66,7 @@ class Guest(socketserver.StreamRequestHandler):
             return
         results = {
             "apps.list": {"apps": []},
+            "apps.launch": {"pid": 442, "frontmost_verified": True},
             "ui.tree": {"elements": [element], "count": 1},
             "input.paste": {"sent": 1, "method": "unicode"},
             "ui.tap_element": {"tapped": True, "element": element},
@@ -109,6 +110,8 @@ def verify(call, qmp, guest):
     reject("60000", "wait_for", label="invalid", timeout_ms=60001)
     reject("65536", "type_text", text="é" * 32769)
     assert not guest.calls and not qmp.calls
+    # Attaching to a running VM must never change its screen lock implicitly.
+    call("launch", id="org.example.demo")
     call("snapshot")
     call("wait_for", label="Valider", timeout_ms=755)
     call("tap_element", label="submit")
@@ -118,6 +121,7 @@ def verify(call, qmp, guest):
     reject("waiting for vphoned", "tap_element", label="lost")
     reject("waiting for vphoned", "press_key", key="lock")
     assert guest.calls == [
+        ("apps.launch", {"bundle_id": "org.example.demo"}),
         ("ui.tree", {"visible_only": True, "max_elements": 500}),
         ("ui.wait", {"text": "Valider", "match": "exact", "timeout_ms": 755}),
         ("ui.tap_element", {"text": "submit", "match": "exact"}),

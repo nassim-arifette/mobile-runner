@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -25,6 +26,7 @@ def phone(name, state):
 def serve():
     assert sys.argv[1:] == ["mcp"]
     state, label, initialized = "off", "Valider", False
+    changing = False
     for line in sys.stdin:
         req = json.loads(line)
         assert req["jsonrpc"] == "2.0"
@@ -74,6 +76,10 @@ def serve():
                 assert args.get("after") == "none"
                 if args["bundle_id"] == "org.example.crash":
                     text, error = "App exited during launch", True
+                elif args["bundle_id"] == "org.example.slow":
+                    time.sleep(21)  # Longer than the normal input RPC deadline.
+                elif args["bundle_id"] == "org.example.transition":
+                    label, changing = "Not Saved", True
             elif name == "app_logs":
                 assert args["relaunch"] is False
                 assert args["translator"] == min(args["lines"], 20)
@@ -86,6 +92,12 @@ def serve():
                                            frame=[10, 20, 20, 20], layer="app", app=app,
                                            pid=19, oid="btn", window="UIWindow")])
                 text = f'@e1 button "{label}"'
+                if changing:
+                    label, changing = "Saved", False
+            elif name == "wait_for":
+                # The upstream tool accepts prefixes and substrings as well.
+                if args["target"].casefold() not in label.casefold():
+                    text, error = "Target missing", True
             elif name == "tap":
                 if args.get("x") == 42:
                     return  # The gesture was delivered, but its acknowledgement was lost.
@@ -178,6 +190,31 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", path="test")["isError"])
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", device="test")["isError"])
         self.assertEqual(len(self.calls()), 3)
+
+    @unittest.skipUnless(os.environ.get("MOBILE_TEST_SLOW_X86SIM") == "1",
+                         "set MOBILE_TEST_SLOW_X86SIM=1 for the 21s launch test")
+    def test_slow_launch_keeps_session_alive_without_replay(self):
+        self.ok("start_ios", x86sim="busy")
+        self.ok("launch", id="org.example.slow")
+        self.ok("wait_for", label="Valider", timeout_ms=0)
+        self.ok("stop")
+        self.assertEqual([name for _, name, _ in self.calls()].count("app_launch"), 1)
+
+    def test_wait_requires_exact_visible_labels_and_ids(self):
+        self.ok("start_ios", x86sim="busy")
+        self.ok("wait_for", label="submit", timeout_ms=0)
+        self.ok("wait_for", label="Valider", timeout_ms=0)
+        for label in ("Val", "valider", "alider"):
+            failed = self.client.tool("wait_for", label=label, timeout_ms=0)
+            self.assertTrue(failed["isError"])
+            self.assertIn("timed out", failed["content"][0]["text"])
+        self.ok("launch", id="org.example.transition")
+        self.ok("wait_for", label="Saved", timeout_ms=2000, poll_ms=50)
+        self.ok("stop")
+        names = [name for _, name, _ in self.calls()]
+        self.assertEqual(names.count("snapshot"), 7)  # 5 probes and 2 transition frames.
+        self.assertNotIn("wait_for", names)
+        self.assertNotIn("tap", names)
 
     def test_persistent_session_and_exact_tap(self):
         self.ok("start_ios", x86sim="qa", target="phone")

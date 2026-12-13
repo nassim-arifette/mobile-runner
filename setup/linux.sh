@@ -11,26 +11,48 @@ fi
 
 case "$1" in
 android)
-  if [[ "$os" == "Darwin" && -d "$HOME/Library/Android/sdk" && -z "${ANDROID_HOME:-}" ]]; then
+  # Match the SDK root and command-line tool order used by the Rust runner.
+  sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$root/sdk}}
+  if [[ "$os" == "Darwin" && -d "$HOME/Library/Android/sdk" &&
+        -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" &&
+        ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" && ! -x "$sdk/cmdline-tools/22.0/bin/sdkmanager" ]]; then
     sdk="$HOME/Library/Android/sdk"
-  else
-    sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$root/sdk}}
   fi
-  tools="$sdk/cmdline-tools/latest/bin"
+  cmdline="$sdk/cmdline-tools"
+  tools="$cmdline/latest/bin"
+  if [[ -x "$cmdline/22.0/bin/sdkmanager" && -x "$cmdline/22.0/bin/avdmanager" ]]; then
+    revision=$(sed -nE 's/^Pkg\.Revision[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$cmdline/latest/source.properties" 2>/dev/null || true)
+    if [[ ! -x "$tools/sdkmanager" || ! -x "$tools/avdmanager" || ( -n "$revision" && "$revision" -lt 22 ) ]]; then
+      tools="$cmdline/22.0/bin"
+    fi
+  fi
   image=${MOBILE_ANDROID_IMAGE:-"system-images;android-35;google_apis;$abi"}
   name=${MOBILE_AVD:-MobileRunner}
-  command -v java >/dev/null || { echo "Install JDK 17 or newer first." >&2; exit 1; }
-  if [[ ! -x "$tools/sdkmanager" ]]; then
-    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-    if [[ "$os" == "Darwin" ]]; then
-      curl -fL https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip -o "$work/tools.zip"
-    else
-      curl -fL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$work/tools.zip"
-      (cd "$work" && echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  tools.zip' | sha256sum -c -)
+  if ! command -v java >/dev/null && [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]]; then
+    echo "Install JDK 17 or newer first and check JAVA_HOME." >&2
+    exit 1
+  fi
+  if [[ ! -x "$tools/sdkmanager" || ! -x "$tools/avdmanager" ]]; then
+    if [[ -e "$cmdline/latest" || -L "$cmdline/latest" ]]; then
+      echo "Incomplete SDK in $cmdline/latest. Repair the command-line tools or install version 22.0 alongside it." >&2
+      exit 1
     fi
-    unzip -q "$work/tools.zip" -d "$work"; mkdir -p "$sdk/cmdline-tools"
-    rm -rf "$sdk/cmdline-tools/latest"
-    mv "$work/cmdline-tools" "$sdk/cmdline-tools/latest"
+    mkdir -p "$cmdline"
+    work=$(mktemp -d "$cmdline/.setup.XXXXXXXX"); trap 'rm -rf "$work"' EXIT
+    # Command-line Tools 22.0 understands decimal API levels.
+    case "$os/$abi" in
+      Darwin/arm64-v8a) platform=mac_arm64; sha=835b62a26162b229b441d1f6d4680383815a270809eb33522c0d480fa5002c4e ;;
+      Darwin/*) platform=mac_x86_64; sha=c5a6378ab5cf7e0d5701921405115befff13e9ff7417fb588389338f8bd050f3 ;;
+      *) platform=linux; sha=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583 ;;
+    esac
+    curl -fL "https://dl.google.com/android/repository/commandlinetools-${platform}-15859902_latest.zip" -o "$work/tools.zip"
+    if [[ "$os" == "Darwin" ]]; then
+      (cd "$work" && echo "$sha  tools.zip" | shasum -a 256 -c -)
+    else
+      (cd "$work" && echo "$sha  tools.zip" | sha256sum -c -)
+    fi
+    unzip -q "$work/tools.zip" -d "$work"
+    mv "$work/cmdline-tools" "$cmdline/latest"
   fi
   export ANDROID_HOME="$sdk"
   # Let sdkmanager present only the terms needed for these packages.

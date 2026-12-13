@@ -349,7 +349,7 @@ impl Client {
         )
     }
 
-    pub fn launch(&self, bundle_id: &str) -> Result<Value> {
+    pub fn launch(&self, bundle_id: &str, prepare_screen: bool) -> Result<Value> {
         ensure!(
             !bundle_id.is_empty()
                 && bundle_id
@@ -357,6 +357,19 @@ impl Client {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
             "invalid iOS bundle identifier"
         );
+        if prepare_screen {
+            // A working apps.list can precede a usable display. The official
+            // screen.unlock checks the current state and never gets a passcode.
+            let screen = self.unlock().context(
+                "launch requires a running vphoned with screen.unlock and a passcode-free test VM",
+            )?;
+            ensure!(screen["locked"] != true, "vphone screen is still locked");
+            ensure!(screen["screen_off"] != true, "vphone display is still off");
+            ensure!(
+                screen["locked"] == false && screen["screen_off"] == false,
+                "vphoned screen.unlock did not confirm an unlocked, active display"
+            );
+        }
         let result = self.rpc(
             "apps.launch",
             json!({"bundle_id": bundle_id}),
@@ -621,14 +634,16 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn native_vphoned_tcp_upload_and_rpc() -> Result<()> {
+    fn scripted_guest(
+        replies: Vec<(&'static str, Value)>,
+    ) -> Result<(Client, thread::JoinHandle<Result<()>>)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
 
         let server = thread::spawn(move || -> Result<()> {
-            for expected in ["PUT", "POST", "POST", "POST", "POST"] {
+            for (method, reply) in replies {
                 let (mut s, _) = listener.accept()?;
+                s.set_read_timeout(Some(Duration::from_secs(5)))?;
                 let mut line = Vec::new();
                 let mut b = [0u8; 1];
                 while !line.ends_with(b"\n") {
@@ -645,7 +660,6 @@ mod tests {
                     head.push(b[0]);
                 }
                 let head_str = String::from_utf8(head)?;
-                assert!(head_str.starts_with(expected), "head: {head_str}");
                 let len: usize = head_str
                     .lines()
                     .find_map(|l| l.strip_prefix("Content-Length: "))
@@ -654,24 +668,21 @@ mod tests {
                     .parse()?;
                 let mut body = vec![0u8; len];
                 s.read_exact(&mut body)?;
-                let resp = if expected == "PUT" {
+                if method == "PUT" {
+                    assert!(head_str.starts_with("PUT /v1/files/content?path="));
                     assert_eq!(body, b"FAKE-IPA-BYTES");
-                    r#"{"ok":true}"#.to_string()
                 } else {
+                    assert!(head_str.starts_with("POST /v1/rpc HTTP/1.1"));
                     let v: Value = serde_json::from_slice(&body)?;
-                    let m = v["method"].as_str().unwrap();
-                    assert!(matches!(m, "apps.install" | "apps.launch" | "logs.syslog"));
-                    if m == "logs.syslog" {
-                        json!({"id":1,"result":{"truncated":true,"entries":[
-                            {"date":"2026-01-01 11:12:13","level":"info","subsystem":"demo","category":"user","message":"hi"},
-                            {"subsystem":"other","message":"unrelated"}
-                        ]}}).to_string()
-                    } else if v["params"]["bundle_id"] == "dev.example.stalled" {
-                        r#"{"id":1,"result":{"frontmost_verified":false,"pid":449}}"#.to_string()
-                    } else {
-                        r#"{"id":1,"result":{"ok":true}}"#.to_string()
+                    assert_eq!(v["method"], method);
+                    if method == "screen.unlock" {
+                        assert_eq!(v["params"], json!({}));
                     }
-                };
+                }
+                if reply.is_null() {
+                    continue; // Request arrived, but the reply was lost.
+                }
+                let resp = reply.to_string();
                 write!(
                     s,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
@@ -682,17 +693,85 @@ mod tests {
             }
             Ok(())
         });
+        Ok((Client::new(Endpoint::Tcp(addr)), server))
+    }
+
+    #[test]
+    fn managed_launch_requires_confirmed_screen_and_does_not_replay() -> Result<()> {
+        let awake = json!({"id":1,"result":{
+            "was_locked":true,"was_screen_off":true,"locked":false,"screen_off":false
+        }});
+        let (client, server) = scripted_guest(vec![
+            (
+                "screen.unlock",
+                json!({"id":1,"result":{"locked":true,"screen_off":false}}),
+            ),
+            (
+                "screen.unlock",
+                json!({"id":1,"result":{"locked":false,"screen_off":true}}),
+            ),
+            ("screen.unlock", json!({"id":1,"result":{"locked":false}})),
+            (
+                "screen.unlock",
+                json!({"id":1,"error":{"message":"unknown method"}}),
+            ),
+            ("screen.unlock", Value::Null),
+            ("screen.unlock", awake.clone()),
+            ("apps.launch", Value::Null),
+            ("screen.unlock", awake),
+            (
+                "apps.launch",
+                json!({"id":1,"result":{"frontmost_verified":true,"pid":447}}),
+            ),
+        ])?;
+        assert!(client.launch("bad id", true).is_err());
+        for expected in [
+            "still locked",
+            "still off",
+            "did not confirm",
+            "unknown method",
+            "waiting for vphoned response to screen.unlock",
+            "waiting for vphoned response to apps.launch",
+        ] {
+            let err = client.launch("dev.example.demo", true).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{err:#}");
+        }
+        assert_eq!(client.launch("dev.example.demo", true)?["pid"], 447);
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_vphoned_tcp_upload_and_rpc() -> Result<()> {
+        let (client, server) = scripted_guest(vec![
+            ("PUT", json!({"ok":true})),
+            ("apps.install", json!({"id":1,"result":{"ok":true}})),
+            (
+                "apps.launch",
+                json!({"id":1,"result":{"frontmost_verified":true,"pid":448}}),
+            ),
+            (
+                "apps.launch",
+                json!({"id":1,"result":{"frontmost_verified":false,"pid":449}}),
+            ),
+            (
+                "logs.syslog",
+                json!({"id":1,"result":{"truncated":true,"entries":[
+                    {"date":"2026-01-01 11:12:13","level":"info","subsystem":"demo","category":"user","message":"hi"},
+                    {"subsystem":"other","message":"unrelated"}
+                ]}}),
+            ),
+        ])?;
 
         let dir = tempfile::tempdir()?;
         let ipa = dir.path().join("demo.ipa");
         std::fs::write(&ipa, b"FAKE-IPA-BYTES")?;
 
-        let client = Client::new(Endpoint::Tcp(addr));
         let inst = client.install_ipa(&ipa)?;
         assert_eq!(inst["ok"], true);
-        let launched = client.launch("dev.example.demo")?;
-        assert_eq!(launched["ok"], true);
-        assert!(client.launch("dev.example.stalled").is_err());
+        let launched = client.launch("dev.example.demo", false)?;
+        assert_eq!(launched["pid"], 448);
+        assert!(client.launch("dev.example.stalled", false).is_err());
 
         let logs = client.app_logs("Demo", Some("demo"), 1)?;
         assert_eq!(logs["count"], 1);

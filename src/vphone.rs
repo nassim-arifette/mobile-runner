@@ -405,6 +405,9 @@ fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)>
 pub struct Vphone {
     pub paused: bool,
     pub vm: Option<Value>,
+    // An attached Linux guest may also have VM metadata via its CID.
+    // Only the session that actually booted the VM prepares its screen.
+    booted_here: bool,
     socket: BufReader<Box<dyn Stream>>,
     pending: bool,
     vphoned: Option<vphoned::Client>,
@@ -520,6 +523,7 @@ impl Vphone {
             match Self::attach(&endpoint, Some(control_id.to_string())) {
                 Ok(mut d) => {
                     d.vm = Some(read_vm_meta(&vm));
+                    d.booted_here = true;
                     thread::spawn(move || {
                         let _ = child.wait();
                     });
@@ -574,6 +578,7 @@ impl Vphone {
         let mut d = Self {
             paused: false,
             vm: None,
+            booted_here: false,
             socket: BufReader::new(stream),
             pending: false,
             vphoned,
@@ -600,7 +605,7 @@ impl Vphone {
     }
 
     pub fn launch(&self, bundle: &str) -> Result<()> {
-        self.guest()?.launch(bundle)?;
+        self.guest()?.launch(bundle, self.booted_here)?;
         Ok(())
     }
 
@@ -972,6 +977,7 @@ mod tests {
         let mut phone = Vphone {
             paused: false,
             vm: None,
+            booted_here: false,
             socket: BufReader::new(Box::new(transport.clone())),
             pending: false,
             vphoned: None,

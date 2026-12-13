@@ -206,6 +206,8 @@ Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selector
 
 ## Sharing a vphone template on Windows
 
+For an initial build on one drive, [vphone-windows 0.5.34](https://github.com/atomsprout/vphone-windows/blob/v0.5.34/app/vphone-make.ps1) checks for 80 GiB of free space for its new WSL distribution and 70 GiB for the Windows phone folder. Some of these files remain after setup. Once you have a working template, simultaneous test sessions can share it. Each uses extra space for private state and the blocks it writes. Leave room on the Windows temporary drive for those writes.
+
 The experimental **Start a temporary vphone copy** option is available when adding a Windows vphone or pairing it with Android. Run `mobile-runner setup ios` after updating the runner to regenerate its managed launcher. Start with a trusted, fully prepared, powered-off raw vphone folder. Close the standalone app first. Do not update, restore, move or export the template during tests.
 
 Each of these MCP calls uses `boot_vphone` with its own target. They can share one base. Use the same `path` and `disposable` fields inside `ios` with `start_pair`.

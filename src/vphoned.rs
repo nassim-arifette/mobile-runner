@@ -281,11 +281,51 @@ fn stream_upload(mut file: impl Read, mut socket: impl Write, mut left: u64) -> 
 #[derive(Clone, Debug)]
 pub struct Client {
     endpoint: Endpoint,
+    #[cfg(windows)]
+    worker: Option<std::sync::Arc<std::os::windows::io::OwnedHandle>>,
 }
 
 impl Client {
     pub fn new(endpoint: Endpoint) -> Self {
-        Self { endpoint }
+        Self {
+            endpoint,
+            #[cfg(windows)]
+            worker: None,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn bind_worker(&mut self, child: &std::process::Child) -> Result<()> {
+        use std::os::windows::io::AsHandle;
+        // A handle stays bound to this launcher even if its process ID is reused.
+        self.worker = Some(child.as_handle().try_clone_to_owned()?.into());
+        self.ensure_alive()
+    }
+
+    #[cfg(windows)]
+    pub fn ensure_alive(&self) -> Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+        };
+        if let Some(process) = &self.worker {
+            // SAFETY: the Arc owns this valid process handle throughout the call.
+            let status = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) };
+            ensure!(
+                status == WAIT_TIMEOUT,
+                "disposable vphone launcher exited or unavailable"
+            );
+        }
+        Ok(())
+    }
+
+    fn connect(&self, timeout: Duration) -> Result<Box<dyn Transport>> {
+        #[cfg(windows)]
+        self.ensure_alive()?;
+        let stream = self.endpoint.connect(timeout)?;
+        #[cfg(windows)]
+        self.ensure_alive()?;
+        Ok(stream)
     }
 
     pub fn rpc(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
@@ -294,7 +334,7 @@ impl Client {
             "params": params,
             "id": 1
         }))?;
-        let mut s = self.endpoint.connect(timeout)?;
+        let mut s = self.connect(timeout)?;
         // Never half-close the write side: vphoned drops half-closed connections before replying.
         let mut packet = format!(
             "POST /v1/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -317,7 +357,7 @@ impl Client {
         let file = File::open(local).with_context(|| format!("opening {}", local.display()))?;
         let size = file.metadata()?.len();
         let uri = format!("/v1/files/content?path={}", percent_encode(guest_path));
-        let mut s = self.endpoint.connect(timeout)?;
+        let mut s = self.connect(timeout)?;
         let head = format!(
             "PUT {uri} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\n\r\n"
         );
@@ -631,6 +671,36 @@ mod tests {
         let mut duplicate =
             &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\ncontent-length: 4\r\n\r\n1234"[..];
         assert!(read_http_response(&mut duplicate).is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closed_worker_never_contacts_a_reused_bridge() -> Result<()> {
+        use std::process::Command;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut client = Client::new(Endpoint::Tcp(listener.local_addr()?));
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NonInteractive",
+                "-NoProfile",
+                "-Command",
+                "$null = [Console]::ReadLine()",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        client.bind_worker(&child)?;
+        drop(child.stdin.take());
+        child.wait()?;
+        let error = client
+            .rpc("apps.list", json!({}), Duration::from_secs(1))
+            .unwrap_err();
+        assert!(error.to_string().contains("launcher exited"));
+        listener.set_nonblocking(true)?;
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         Ok(())
     }
 

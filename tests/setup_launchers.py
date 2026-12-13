@@ -62,7 +62,9 @@ class LauncherTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Hosted Windows may supply an 8.3 TEMP alias (e.g. RUNNER~1).
+        # Compare the same absolute paths the managed launcher receives.
+        self.root = Path(tmp.name).resolve()
         (self.root / "vphone/.git").mkdir(parents=True)
         self.env = dict(os.environ, MOBILE_RUNNER_HOME=tmp.name, MOBILE_VPHONE_MANAGED="1",
                         MOBILE_VPHONE_HEADLESS="1", READY=str(self.root / "ready"),

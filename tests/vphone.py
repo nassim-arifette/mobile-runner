@@ -4,7 +4,7 @@ python -B tests/vphone.py target/release/mobile-runner [--baseline OLD_BINARY]
 
 The delay is synthetic per input command. Report includes the real 90 ms
 touch hold, MCP and loopback overhead. It does not measure guest rendering.
-On Windows, also boot two disposable copies with a fake launcher and disk.
+On Windows, exercise disposable copies with a fake launcher and disk.
 """
 import argparse
 import contextlib
@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import socketserver
 import statistics
 import subprocess
@@ -35,6 +36,11 @@ class Qmp(socketserver.StreamRequestHandler):
             if hasattr(self.server, "trace"):
                 print(name, file=self.server.trace, flush=True)
                 if name == "quit":
+                    if (self.server.folder / "lose-quit").exists():
+                        # The QMP connection dies but the emulator still holds its overlay.
+                        self.request.shutdown(socket.SHUT_RDWR)
+                        time.sleep(30)
+                        return
                     self.wfile.write(b'{"return":{}}\r\n')
                     return
                 if name == "screendump":
@@ -76,13 +82,19 @@ def worker(vm, qmp, vsock, smp, mem):
     assert (folder / ".mobile-runner-disposable").is_file()
     assert (folder / ".mobile-runner-armed").is_file()
     assert not (folder / "Disk.img").exists()
+    for key in ("TMP", "TEMP", "TMPDIR"):
+        assert folder.samefile(os.environ[key]), (key, os.environ[key])
     assert int(vsock) == int(qmp) + 1 and (smp, mem) == ("3", "2G")
-    for name in ("nvram.bin", "SEPStorage/state"):
+    for name in ("nvram.bin", "SEPStorage"):
         state = folder / name
         assert state.read_bytes() == b"initial"
         state.write_bytes(qmp.encode())
     Qmp.timeout = 90
-    with socketserver.TCPServer(("127.0.0.1", int(qmp)), Qmp) as server:
+    with socketserver.TCPServer(("127.0.0.1", int(qmp)), Qmp) as server, \
+            (Path(os.environ["TEMP"]) / "vl.fixture").open("xb") as overlay:
+        overlay.write(b"private guest writes")
+        overlay.flush()
+        server.folder = folder
         with Path(qmp + ".log").open("w", encoding="utf-8") as server.trace:
             print(folder, file=server.trace, flush=True)
             server.timeout = 30
@@ -93,13 +105,13 @@ def verify_disposable(binary):
     with tempfile.TemporaryDirectory(prefix="vphone test ") as tmp:
         root = Path(tmp)
         base = root / "source VM"
-        (base / "SEPStorage").mkdir(parents=True)
+        base.mkdir()
         disk = base / "Disk.img"
         with disk.open("wb") as stream:
             stream.truncate(64 << 20)
         (base / "config.plist").write_text("<plist><dict/></plist>", encoding="ascii")
         for name in ("AVPBooter.vresearch1.bin", "AVPSEPBooter.vresearch1.bin", "nvram.bin",
-                     "ecid", "SEPStorage/state"):
+                     "ecid", "SEPStorage"):
             (base / name).write_bytes(b"initial")
 
         def contents():
@@ -125,7 +137,7 @@ def verify_disposable(binary):
                 agent = Agent(proc, ["second"])
                 agent.initialize(10)
 
-                def call(name, **args):
+                def call(name, expected_error=None, **args):
                     agent.seq += 1
                     request = {"jsonrpc": "2.0", "id": agent.seq, "method": "tools/call",
                                "params": {"name": name, "arguments": args}}
@@ -134,6 +146,10 @@ def verify_disposable(binary):
                     _, line = agent.replies.get(timeout=75)
                     reply = json.loads(line)
                     assert reply["id"] == agent.seq and "result" in reply, reply
+                    if expected_error is not None:
+                        assert reply["result"].get("isError"), reply
+                        assert expected_error in reply["result"]["content"][0]["text"], reply
+                        return
                     assert not reply["result"].get("isError"), reply
                     return json.loads(reply["result"]["content"][0]["text"])
 
@@ -145,7 +161,9 @@ def verify_disposable(binary):
                     trace = root / (port + ".log")
                     folder, *commands = trace.read_text(encoding="utf-8").splitlines()
                     assert commands == ["qmp_capabilities", "query-status", "screendump"], commands
-                    assert (Path(folder) / "nvram.bin").read_text() == port
+                    for name in ("nvram.bin", "SEPStorage"):
+                        assert (Path(folder) / name).read_text() == port
+                    assert (Path(folder) / "vl.fixture").is_file()
                     return Path(folder), trace
 
                 first, log1 = boot("boot_vphone", "first")
@@ -159,6 +177,11 @@ def verify_disposable(binary):
                 assert log1.read_text(encoding="utf-8").splitlines()[-1] == "quit"
                 assert not first.exists() and second.is_dir()
                 assert [s["target"] for s in call("sessions")] == ["second"]
+                failed, trace = boot("boot_vphone", "failed")
+                (failed / "lose-quit").touch()
+                call("stop", target="failed", expected_error="waiting for QMP quit")
+                assert trace.read_text(encoding="utf-8").splitlines()[-1] == "quit"
+                assert not failed.exists() and second.is_dir()
                 try:
                     with disk.open("r+b"):
                         raise AssertionError("The surviving copy must keep the original disk read-only")
@@ -173,7 +196,7 @@ def verify_disposable(binary):
                 assert not second.exists() and contents() == original
                 with disk.open("r+b"):
                     pass  # The last worker released the template.
-                return {"copies": 2, "qmp_quit": 2, "base_unchanged": True}
+                return {"copies": 3, "qmp_quit": 2, "lost_quit": 1, "base_unchanged": True}
             finally:
                 if proc.poll() is None:
                     proc.stdin.close()

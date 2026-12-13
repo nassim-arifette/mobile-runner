@@ -405,6 +405,9 @@ fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)>
 pub struct Vphone {
     #[cfg(windows)]
     worker: Option<Box<crate::vphone_worker::Worker>>,
+    // Keep ownership even when the VM disappears before the agent detaches.
+    // Guest API calls use a new connection and must never reach the next VM.
+    _port_leases: Vec<File>,
     pub paused: bool,
     pub vm: Option<Value>,
     // An attached Linux guest may also have VM metadata via its CID.
@@ -483,7 +486,7 @@ impl Vphone {
         let launcher = find_launcher()
             .context("vphone launcher not found; run mobile-runner setup ios or set MOBILE_VPHONE_LAUNCHER")?
             .canonicalize()?;
-        let (port, _locks) = reserve_ports(&home().join("locks"), port)?;
+        let (port, locks) = reserve_ports(&home().join("locks"), port)?;
         let addr = format!("127.0.0.1:{port}");
         #[cfg(windows)]
         let worker = disposable
@@ -494,6 +497,11 @@ impl Vphone {
             let mut c = Command::new("powershell.exe");
             let folder = if let Some(worker) = &worker {
                 c.env("MOBILE_VPHONE_BASE", powershell_path(&vm));
+                // QEMU creates snapshot files in GLib's temporary directory.
+                // Keep those private even if QEMU exits without removing them.
+                for key in ["TMP", "TEMP", "TMPDIR"] {
+                    c.env(key, powershell_path(worker.path()));
+                }
                 worker.path()
             } else {
                 c.env_remove("MOBILE_VPHONE_BASE");
@@ -571,8 +579,13 @@ impl Vphone {
                 Ok(mut d) => {
                     d.vm = Some(read_vm_meta(&vm));
                     d.booted_here = true;
+                    d._port_leases = locks;
                     #[cfg(windows)]
                     if let Some(mut worker) = worker {
+                        d.vphoned
+                            .as_mut()
+                            .context("missing vphoned bridge")?
+                            .bind_worker(&child)?;
                         worker.adopt(child);
                         d.worker = Some(Box::new(worker));
                         return Ok((d, port));
@@ -634,6 +647,7 @@ impl Vphone {
         let mut d = Self {
             #[cfg(windows)]
             worker: None,
+            _port_leases: Vec::new(),
             paused: false,
             vm: None,
             booted_here: false,
@@ -685,6 +699,8 @@ impl Vphone {
                 Ok(_) => return Ok(()),
                 Err(e) => e,
             };
+            #[cfg(windows)]
+            guest.ensure_alive()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(error).context("vphoned app service not ready");
@@ -1035,6 +1051,7 @@ mod tests {
         let mut phone = Vphone {
             #[cfg(windows)]
             worker: None,
+            _port_leases: Vec::new(),
             paused: false,
             vm: None,
             booted_here: false,

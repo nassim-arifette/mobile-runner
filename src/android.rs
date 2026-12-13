@@ -977,6 +977,16 @@ impl AdbSocket {
 
 // A read-only instrumentation channel on an owned disposable AVD. Reuse
 // the same UiAutomation object while asking for a fresh root on every read.
+// A Quick Boot template can carry an exact copy of our tiny, single APK.
+// Compare the bytes before reusing it. Package names and version numbers
+// alone cannot distinguish builds signed with different ephemeral test keys.
+fn same_reader(path: &Path, installed: &[u8]) -> bool {
+    !installed.is_empty()
+        && installed.len() <= 131_072
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == installed.len() as u64)
+        && std::fs::read(path).is_ok_and(|local| local == installed)
+}
+
 struct UiReader {
     data: Option<AdbSocket>,
     // Keep 'am instrument -w' alive until after closing its UI socket.
@@ -1360,7 +1370,13 @@ impl Android {
                         device.info.api.is_some_and(|api| api >= 26),
                         "UI reader requires Android API 26+"
                     );
-                    device.install(&path).context("install Android UI reader")?;
+                    let reuse = quickboot && device.execute(
+                        &["exec-out", r#"p=$(pm path org.mobilerunner.ui) && test -n "$p" && head -c 131073 "${p#package:}""#],
+                        device.adb_timeout().min(Duration::from_secs(30)),
+                    ).is_ok_and(|apk| same_reader(&path, &apk));
+                    if !reuse {
+                        device.install(&path).context("install Android UI reader")?;
+                    }
                     device.ui_reader = Some(UiReader::connect(port, &device.serial, device.adb_timeout()).context(
                         "start Android UI reader. Unset MOBILE_ANDROID_UI_APK for uiautomator dump",
                     )?);
@@ -2045,6 +2061,23 @@ mod tests {
             error.to_string().contains("ADB command timed out"),
             "{error}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_reader_requires_the_same_nonempty_apk() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("reader.apk");
+        assert!(!same_reader(&path, b"signed"));
+        std::fs::write(&path, b"")?;
+        assert!(!same_reader(&path, b""));
+        std::fs::write(&path, b"signed")?;
+        assert!(!same_reader(&path, b"edited"));
+        assert!(!same_reader(&path, b"sign"));
+        assert!(same_reader(&path, b"signed"));
+        let oversized = vec![0; 131_073];
+        std::fs::write(&path, &oversized)?;
+        assert!(!same_reader(&path, &oversized));
         Ok(())
     }
 

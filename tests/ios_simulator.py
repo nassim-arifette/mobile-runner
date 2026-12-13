@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import struct
 import subprocess
 import sys
@@ -122,7 +123,7 @@ def verify_screen(page, image, engine, title, role):
     return png
 
 
-def exercise(binary, env, udid, app, apk=None):
+def exercise(binary, env, udid, app, apk=None, device=None):
     title = "Count 1" if app else env.get("IOS_SETTINGS_TITLE", "Settings")
     ios_first = env.get("IOS_TEST_FIRST") == "1"
     prepared = env.get("IOS_TEST_ANDROID_PREINSTALLED") == "1"
@@ -133,6 +134,13 @@ def exercise(binary, env, udid, app, apk=None):
     ]
     if not apk:
         steps.extend([("snapshot", {"limit": 120}), ("screenshot", {}), ("stop", {})])
+    # The preboot phase has already selected this exact, available simulator.
+    # Avoid a redundant simctl list during post-boot service initialization.
+    if device and env.get("IOS_TEST_PREBOOT") == "1" and (appium := shutil.which("appium")):
+        env["MOBILE_APPIUM_BIN"] = appium
+        for name, args in steps:
+            if name == "start_ios" and args.get("udid") == udid:
+                args["device"] = device
     # One MCP worker keeps the final, fleet-wide sessions request after both stops.
     steps.append(("sessions", {}))
     replies = run_mcp(binary, env, steps)
@@ -210,7 +218,7 @@ def main(binary, app=None, apk=None):
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:
-                exercise(binary, env, udid, app, apk)
+                exercise(binary, env, udid, app, apk, phone["device"])
             except Exception:
                 if log.is_file():
                     # Strip the ephemeral loopback server path and large payloads.

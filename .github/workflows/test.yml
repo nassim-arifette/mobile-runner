@@ -257,6 +257,7 @@ jobs:
             cat >"$RUNNER_TEMP/prepare-android.json" <<'JSON'
           [
             {"name":"start_android","arguments":{"avd":"MobileRunner","read_only":false}},
+            {"name":"install","arguments":{"path":"artifacts/mobile-runner-ui.apk"}},
             {"name":"install","arguments":{"path":"artifacts/counter.apk"}},
             {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
             {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":120000}},

@@ -108,9 +108,10 @@ python tests/pair_vphone.py target/release/mobile-runner --phone /path/to/phone 
 ```
 
 On Windows, append `.exe` to the runner path. The test pauses the iPhone only
-while Android starts and loads its counter. Both sessions must be running when
-the test checks both zeros, sends one matrix tap per device and checks both
-ones. The pixel reader recognizes only this demo's full-screen button and
+while Android starts and loads its counter. On resume, the driver probes
+the iOS app service before using the displayed frame. Both sessions must be
+running when the test checks both zeros, sends one matrix tap per device
+and checks both ones. The pixel reader recognizes only this demo's button and
 digit shapes. A successful response to an input command alone cannot pass.
 The directory keeps four original PNGs and a JSONL timeline. The test rejects
 identical frames across devices and resolution changes within one session.

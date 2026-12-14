@@ -175,6 +175,10 @@ class Trial:
         self.call("launch", "android", id=APP)
         self.observe("android", 0, 60)
         self.call("resume_device", "ios")
+        # QEMU can return its last pre-pause frame while iOS is still
+        # recovering. Require a live, read-only guest RPC before checking
+        # both displays. The two taps must never be used as a wake-up probe.
+        self.call("wait_ready", "ios", timeout_ms=180_000)
         steps = self.check_pair(0)
         self.log("input", steps=steps)
         start = time.monotonic()

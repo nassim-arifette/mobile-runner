@@ -271,15 +271,15 @@ jobs:
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
             export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_GPU=swiftshader
-            export MOBILE_ANDROID_RAM_MB=1536 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
+            export MOBILE_ANDROID_RAM_MB=1536 MOBILE_ANDROID_CORES=1 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
             export MOBILE_ANDROID_LCD_SCALE=0.4 MOBILE_ANDROID_VULKAN=0
             export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
             trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
             # Only the disposable AVD created in this CI job is writable.
-            # Restore the read-only copy and connect its reader while the
-            # prepared simulator is shut down. Pause Android during XCTest
-            # startup, then run both counters together in the same matrix.
-            export MOBILE_ANDROID_QUICKBOOT=1 MOBILE_IDLE_PAUSE_SECS=0
+            # Keep CoreSimulator booted after installing WebDriverAgent.
+            # Start XCTest before restoring the read-only Android copy.
+            # Both guests must pass the same concurrent counter matrix.
+            export MOBILE_ANDROID_QUICKBOOT=1 MOBILE_IDLE_PAUSE_SECS=0 IOS_TEST_FIRST=1
             export MOBILE_ANDROID_ADB_TIMEOUT_SECS=120
             cat >"$RUNNER_TEMP/prepare-android.json" <<'JSON'
           [

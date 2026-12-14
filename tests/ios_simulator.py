@@ -187,7 +187,7 @@ def main(binary, app=None, apk=None):
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, MOBILE_RUNNER_HOME=home, MOBILE_MCP_WORKERS="1")
         # A regular start_pair can park Android automatically while Appium
-        # starts. Intel CI disables the timer and explicitly pauses Android.
+        # starts. For prepared devices CI handles the startup order itself.
         if apk:
             env.setdefault("MOBILE_IDLE_PAUSE_SECS", "10")
         for key in ("MOBILE_APPIUM_BIN", "MOBILE_APPIUM_URL", "MOBILE_APPIUM_PREDICATES"):

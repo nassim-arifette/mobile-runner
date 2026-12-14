@@ -20,9 +20,42 @@ On an iOS 17+ simulator, set `MOBILE_WDA_INSTALL=1` together with `MOBILE_WDA_PR
 
 For a combined test on a small Mac, run `tests/ios_simulator.py` with `--pair-android` and `IOS_TEST_PREBOOT=1`. With the two settings above, the script installs WebDriverAgent during simulator preparation, then shuts down that simulator before Android's first boot. It sets `MOBILE_WDA_INSTALLED_UDID` for the MCP child to skip reinstalling the same runner on that specific simulator. A different or implicit simulator still gets a fresh installation. The Android emulator can pause while Appium connects and resumes for the parallel scenario.
 
-If Android leaves too little memory for WebDriverAgent to launch, set `IOS_TEST_FIRST=1` for this test. It opens the local Xcode session first, with Appium managing the runner, then starts a read-only Android instance. The Intel CI job installs and verifies the APK in a disposable Quick Boot template first. After that check, `IOS_TEST_ANDROID_PREINSTALLED=1` tells the test to install and launch the iOS app before opening the Android copy. The first XCTest launch can otherwise time out during the Android RAM restore. The test launches the Android app and requires both sessions to run the same `Count 0` check, single tap and `Count 1` check together in one `run_matrix`.
+If Android leaves too little memory for WebDriverAgent to launch, set `IOS_TEST_FIRST=1` for this test. It keeps the prepared simulator running and opens the Xcode session before starting the read-only Android instance. The Intel CI job first installs and verifies the APK in a disposable Quick Boot template. With `IOS_TEST_ANDROID_PREINSTALLED=1`, the test launches the iOS app before restoring the Android copy with one vCPU. It then launches the Android app and requires both sessions to run the same `Count 0` check, single tap and `Count 1` check together in one `run_matrix`.
 
 On heavily oversubscribed hosts, `MOBILE_ANDROID_ADB_TIMEOUT_SECS` extends the timeout for shell commands, UI reads and captures on managed Android emulators from 15 seconds to at most 120. The Intel CI job uses 120. The setting does not affect attached devices.
+
+### Windows memory usage with multiple devices
+
+These are individual counter runs on an Intel Core 7 350 PC with 16 GB of RAM,
+Intel Graphics and WHPX. Each Android 15 copy used one vCPU and a 432 × 768
+display. Windows memory samples include other applications on the host.
+
+| Devices | Guest RAM per device | Lowest available host RAM | Outcome |
+| --- | --- | ---: | --- |
+| One iPhone 16 and one Android 15 | 4 GiB and 1,536 MiB | 334 MiB | Both counters advanced in one tap each. The run took 351 seconds including shutdown. |
+| Three Android 15 copies | 1,536 MiB | 1,512 MiB | All nine screen checks passed in 209 seconds including shutdown. |
+| Four Android 15 copies | 1,536 MiB | 625 MiB | All four booted. The fourth app timed out before confirming its initial value. |
+| Four Android 15 copies | 1,024 MiB | 1,909 MiB | All four booted. An unresponsive Digital Wellbeing dialog interrupted the test. |
+
+For the [paired test](README.md#run-the-same-test-on-android-and-iphone),
+vphone-windows 0.5.34 ran iOS 27.0.1 with two vCPUs and a 20 Hz display.
+The test paused the iPhone during Android startup and verified the guest
+service after resume. A separate run with `MOBILE_VPHONE_TB_SIZE=1536`
+also passed but left only 155 MiB available at the lowest sample.
+Reducing the translation cache did not demonstrate a physical memory saving.
+
+For the Android-only run, start three read-only copies of the same prepared
+AVD one at a time. Disable Quick Boot and Vulkan, use host graphics, set
+`MOBILE_IDLE_PAUSE_SECS=0` and install the counter in batches of two.
+Check the three displays at each step. The initial values should be
+`0/0/0`, then `1/0/0` after tapping the first device, then `1/1/1` after
+tapping the other two. Stop the copies after the final check.
+
+Leave more headroom for heavier workloads. These runs did not test two
+simultaneous iPhones. Android API 37 and newer also require more guest memory.
+On an older Android 7 x86 image, three software-emulated instances completed
+60 screenshots with 4.37 GiB of combined proportional memory at the end.
+That test measured screenshots only.
 
 ### Android on Windows with WHPX
 

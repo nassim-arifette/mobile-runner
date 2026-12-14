@@ -306,7 +306,7 @@ For two copies of a prepared Android AVD, call `start_android` with these argume
 
 Send each action with its target. A single MCP connection runs independent devices concurrently and preserves order on a target. Match responses by JSON-RPC ID. Use `run_matrix` for the same ordered scenario on up to eight active targets. Use `stop` to release each Android emulator started by the runner.
 
-Start with two devices and measure before adding more. Three copies of a small Android 7 x86 AVD completed 60 screenshots in a software-emulation test, using 4.37 GiB of combined proportional memory at the end of the run. Newer Android versions, larger screens and app workloads need their own measurements. See [measurements, test commands and tuning](PERFORMANCE.md).
+Start with two devices and measure before adding more. On a Windows PC with 16 GB of RAM, the counter test passed on **one iPhone and one Android 15** together. A separate run passed on **three Android 15 emulators**. Four Android guests booted, but the test could not verify all four apps. See [Windows memory measurements](PERFORMANCE.md#windows-memory-usage-with-multiple-devices) before sizing a fleet.
 
 ## Resource Optimization (Eco Defaults)
 

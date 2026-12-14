@@ -1197,7 +1197,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let base = dir.path();
         let legacy = base.join("old");
-        let imported = base.join("Téléphone de test");
+        let imported = base.join("Test phone β");
         let unfinished = base.join("in progress");
         let nested = base.join("folder/another");
         for path in [&legacy, &imported, &unfinished, &nested] {
@@ -1228,7 +1228,7 @@ mod tests {
         let roots = vec![imported, unfinished.clone()];
         let phones = discover_folders(roots.clone(), entries.clone());
         assert_eq!(phones.len(), 1);
-        assert_eq!(phones[0]["name"], "Téléphone de test");
+        assert_eq!(phones[0]["name"], "Test phone β");
         fs::write(unfinished.join(".vphone-copy-done"), [])?;
         assert_eq!(discover_folders(roots, entries).len(), 2);
         Ok(())

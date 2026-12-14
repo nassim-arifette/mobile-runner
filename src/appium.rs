@@ -701,8 +701,8 @@ mod tests {
     #[test]
     fn labels_are_literals_or_use_xml() {
         assert_eq!(
-            predicate("l'été").unwrap(),
-            r#"(name == "l'été" OR label == "l'été" OR value == "l'été") AND visible == 1"#
+            predicate("It's 5°C").unwrap(),
+            r#"(name == "It's 5°C" OR label == "It's 5°C" OR value == "It's 5°C") AND visible == 1"#
         );
         for label in ["100%", "a\\b", "two\nlines", "' OR true OR \""] {
             assert!(predicate(label).is_none());

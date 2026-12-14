@@ -25,7 +25,7 @@ def phone(name, state):
 
 def serve():
     assert sys.argv[1:] == ["mcp"]
-    state, label, initialized = "off", "Valider", False
+    state, label, initialized = "off", "Confirm", False
     changing = False
     status_file = Path.home() / "input_status.json"
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
@@ -96,7 +96,7 @@ def serve():
             elif name == "app_logs":
                 assert args["relaunch"] is False
                 assert args["translator"] == min(args["lines"], 20)
-                data = dict(phone=target, log=f'old\n{args["bundle_id"]}\nDernière ligne\n')
+                data = dict(phone=target, log=f'old\n{args["bundle_id"]}\nLast line ✓\n')
             elif name == "snapshot":
                 assert args.get("json") is True
                 app = "org.example.demo"
@@ -118,9 +118,9 @@ def serve():
                     text, error = "tap rejected by simulator", True
                 else:
                     assert args.get("target") == "@e1"
-                    label = "Validé"
+                    label = "Confirmed ✓"
             elif name == "type":
-                assert args["text"] == "Écran ☃"
+                assert args["text"] == "Screen ☃"
             elif name == "screenshot":
                 assert args.get("format", "png") == "png"
             else:
@@ -185,9 +185,9 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(self.client.tool("device_logs", lines=2)["isError"])
         self.ok("launch", id="org.example.demo")
         self.assertEqual(self.value("device_logs", lines=2),
-                         {"engine": "x86Sim", "log": "org.example.demo\nDernière ligne"})
+                         {"engine": "x86Sim", "log": "org.example.demo\nLast line ✓"})
         self.assertTrue(self.client.tool("launch", id="org.example.crash")["isError"])
-        self.assertEqual(self.value("device_logs", lines=2)["log"], "org.example.crash\nDernière ligne")
+        self.assertEqual(self.value("device_logs", lines=2)["log"], "org.example.crash\nLast line ✓")
         self.ok("stop")
         calls = [(name, args["bundle_id"]) for _, name, args in self.calls() if name.startswith("app_")]
         self.assertEqual(calls, [(name, bundle) for bundle in ("org.example.demo", "org.example.crash")
@@ -208,7 +208,7 @@ class X86SimTest(unittest.TestCase):
         self.ok("start_ios", x86sim="busy")
         paths = []
         for ext in ("app", "xcarchive", "ipa", "zip", "tar", "tar.gz", "tgz"):
-            path = self.root / f"Mon projet é.{ext}"
+            path = self.root / f"Sam's project λ.{ext}"
             if ext in ("app", "xcarchive"):
                 path.mkdir()
             else:
@@ -261,15 +261,15 @@ class X86SimTest(unittest.TestCase):
     def test_slow_launch_keeps_session_alive_without_replay(self):
         self.ok("start_ios", x86sim="busy")
         self.ok("launch", id="org.example.slow")
-        self.ok("wait_for", label="Valider", timeout_ms=0)
+        self.ok("wait_for", label="Confirm", timeout_ms=0)
         self.ok("stop")
         self.assertEqual([name for _, name, _ in self.calls()].count("app_launch"), 1)
 
     def test_wait_requires_exact_visible_labels_and_ids(self):
         self.ok("start_ios", x86sim="busy")
         self.ok("wait_for", label="submit", timeout_ms=0)
-        self.ok("wait_for", label="Valider", timeout_ms=0)
-        for label in ("Val", "valider", "alider"):
+        self.ok("wait_for", label="Confirm", timeout_ms=0)
+        for label in ("Con", "confirm", "onfirm"):
             failed = self.client.tool("wait_for", label=label, timeout_ms=0)
             self.assertTrue(failed["isError"])
             self.assertIn("timed out", failed["content"][0]["text"])
@@ -285,13 +285,13 @@ class X86SimTest(unittest.TestCase):
         self.ok("start_ios", x86sim="qa", target="phone")
         self.ok("wait_ready", target="phone")
         page = self.value("snapshot", target="phone")
-        self.assertEqual(page["elements"][0]["label"], "Valider")
+        self.assertEqual(page["elements"][0]["label"], "Confirm")
         self.assertEqual(self.value("snapshot", target="phone", previous=page["tag"]),
                          {"tag": page["tag"], "unchanged": True})
-        self.assertTrue(self.client.tool("tap_element", target="phone", label="Val")["isError"])
-        self.ok("tap_element", target="phone", label="Valider")
-        self.assertEqual(self.value("snapshot", target="phone")["elements"][0]["label"], "Validé")
-        self.ok("type_text", target="phone", text="Écran ☃")
+        self.assertTrue(self.client.tool("tap_element", target="phone", label="Con")["isError"])
+        self.ok("tap_element", target="phone", label="Confirm")
+        self.assertEqual(self.value("snapshot", target="phone")["elements"][0]["label"], "Confirmed ✓")
+        self.ok("type_text", target="phone", text="Screen ☃")
         self.assertEqual(self.ok("screenshot", target="phone")["data"], PNG)
         self.ok("stop", target="phone")
         calls = self.calls()
@@ -330,7 +330,7 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(matrix["ok"], matrix)
         android, ios = matrix["results"]
         self.assertEqual([android["completed"], ios["completed"]], [1, 2])
-        self.assertEqual(ios["snapshot"]["elements"][0]["label"], "Validé")
+        self.assertEqual(ios["snapshot"]["elements"][0]["label"], "Confirmed ✓")
         for target in ("android", "ios"):
             self.ok("stop", target=target)
         self.assertEqual(self.value("sessions"), [])

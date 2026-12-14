@@ -306,7 +306,7 @@ mod tests {
 
     fn template() -> Result<(TempDir, PathBuf)> {
         let dir = tempfile::Builder::new()
-            .prefix("test é ")
+            .prefix("test β ")
             .tempdir_in("/tmp")?;
         let root = dir.path();
         File::create(root.join("Disk.img"))?.set_len(64 << 20)?;

@@ -726,13 +726,13 @@ mod tests {
         let phone = json!({"name":"qa","level":"ok","detail":"off","home":false,
             "responsive":null,"state":"off","path":"/private/path"});
         let mut data = json!({"schema":1,"ready":true,"phones":vec![phone; 65],
-            "checks":[{"name":"GPU","level":"warn","detail":"é".repeat(1030)}]});
+            "checks":[{"name":"GPU","level":"warn","detail":"λ".repeat(1030)}]});
         let report = host_report(&data)?;
         assert_eq!(report["truncated"], true);
         assert_eq!(report["phones"].as_array().unwrap().len(), 64);
         assert_eq!(report["phones"][0]["home"], false);
         assert!(report["phones"][0].get("path").is_none());
-        assert_eq!(report["checks"][0]["detail"], "é".repeat(1024));
+        assert_eq!(report["checks"][0]["detail"], "λ".repeat(1024));
         data["ready"] = json!("true");
         assert!(host_report(&data).is_err());
         Ok(())

@@ -541,9 +541,9 @@ test("A saved WSL phone starts locally once and shows the x86Sim actions", async
   const actions = el[".action-list"].children.map((b) => b.title);
   assert.ok(actions.includes("Launch app") && actions.includes("Inspect visible elements"));
   assert.ok(!actions.includes("Unlock screen") && !actions.includes("UI tree"));
-  await el.onkeydown({ key: "é", target: el, preventDefault() {} });
+  await el.onkeydown({ key: "λ", target: el, preventDefault() {} });
   assert.equal(ui.requests[1].name, "type_text");
-  assert.deepEqual(ui.requests[1].arguments, { target: "iphone-1", text: "é" });
+  assert.deepEqual(ui.requests[1].arguments, { target: "iphone-1", text: "λ" });
 });
 
 test("Add device uses a prepared Linux x86Sim phone and rejects blank names", async () => {
@@ -801,9 +801,9 @@ test("x86Sim can inspect a build with no active phone and ignores stale response
   field.value = "https://localhost/app.zip";
   await $("inspectBuildForm").onsubmit(submit);
   assert.equal(ui.requests.length, 0);
-  field.value = '"C:\\Mes apps\\Démo.ipa"';
+  field.value = '"C:\\My apps\\Demo λ.ipa"';
   const first = $("inspectBuildForm").onsubmit(submit);
-  assert.deepEqual(ui.requests[0].arguments, {path: "C:\\Mes apps\\Démo.ipa"});
+  assert.deepEqual(ui.requests[0].arguments, {path: "C:\\My apps\\Demo λ.ipa"});
   field.value = "Sample.zip";
   field.oninput();
   release(response());

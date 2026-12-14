@@ -2101,7 +2101,7 @@ mod tests {
     fn ui_reader_fetches_new_frames_across_window_changes() -> Result<()> {
         let (mut reader, mut server) = reader_pair()?;
         let timeout = Duration::from_secs(2);
-        for expected in [Some("<node/>"), None, Some("<node text=\"Écran 📱\"/>")] {
+        for expected in [Some("<node/>"), None, Some("<node text=\"Screen · 📱\"/>")] {
             let xml = expected.unwrap_or_default().as_bytes();
             server.write_all(&(xml.len() as u32).to_be_bytes())?;
             server.write_all(xml)?;

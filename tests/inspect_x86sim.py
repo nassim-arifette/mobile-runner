@@ -124,6 +124,6 @@ if __name__ == "__main__":
     mode.add_argument("--runner", action="store_true")
     args = parser.parse_args()
     scratch_dir = Path.cwd() if args.scratch_here else None
-    with tempfile.TemporaryDirectory(prefix="CI Démo ", dir=Path.cwd()) as temp, \
+    with tempfile.TemporaryDirectory(prefix="CI demo λ ", dir=Path.cwd()) as temp, \
             tempfile.TemporaryDirectory(prefix="inspection-", dir=scratch_dir) as scratch:
         check(args.executable.resolve(strict=True), Path(temp).resolve(), Path(scratch).resolve(), args.runner)

@@ -48,9 +48,9 @@ class OutputTest(unittest.TestCase):
         with self.open_writer() as writer:
             with self.assertRaisesRegex(RuntimeError, "no stdout"):
                 self.logs()
-            writer.sendall("réponse".encode())
+            writer.sendall("Reply ✓".encode())
         self.device.output.finish()
-        self.assertEqual(self.logs(), "réponse")
+        self.assertEqual(self.logs(), "Reply ✓")
 
 
 if __name__ == "__main__":

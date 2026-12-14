@@ -37,14 +37,14 @@ class SharedFleet(unittest.TestCase):
             url = owner.proc.stderr.readline().strip().split()[-1]
             peer = Agent("--join", {"MOBILE_STUDIO_URL": url})
             stack.callback(peer.close)
-            self.call(owner, "attach_android", serial="Valider", target="android")
+            self.call(owner, "attach_android", serial="Confirm", target="android")
             self.call(peer, "attach_vphone", endpoint=qmp.endpoint, control=guest.endpoint, target="ios")
             pair = ["android", "ios"]
             steps = [
                 {"name": "wait_ready", "arguments": {}},
-                {"name": "wait_for", "arguments": {"label": "Valider"}},
-                {"name": "tap_element", "arguments": {"label": "Valider"}},
-                {"name": "type_text", "only": ["ios"], "arguments": {"text": "écran"}},
+                {"name": "wait_for", "arguments": {"label": "Confirm"}},
+                {"name": "tap_element", "arguments": {"label": "Confirm"}},
+                {"name": "type_text", "only": ["ios"], "arguments": {"text": "Screen ✓"}},
             ]
             for bad in ({"snapshot": {"limit": 0}}, {"steps": steps + [
                 {"name": "tap", "arguments": {"x": 1, "y": 2}, "only": ["missing"]}]}):
@@ -72,7 +72,7 @@ class SharedFleet(unittest.TestCase):
             changed = self.call(peer, "tap_and_observe", target="ios", label="commit",
                                 snapshot={"previous":tag})
             self.assertTrue(changed["tapped"] and changed["changed"])
-            self.assertEqual(changed["snapshot"]["elements"][0]["label"], "Validé")
+            self.assertEqual(changed["snapshot"]["elements"][0]["label"], "Confirmed ✓")
             self.assertEqual([c[0] for c in guest.calls], ["ui.tap_element", "ui.tree", "ui.tree"])
             unchanged = self.call(owner, "tap_and_observe", target="android", x=1, y=2, timeout_ms=0)
             self.assertEqual(unchanged, {"tapped":True, "changed":False,

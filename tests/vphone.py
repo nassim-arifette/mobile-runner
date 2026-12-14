@@ -398,14 +398,14 @@ class Guest(socketserver.StreamRequestHandler):
         request = json.loads(self.rfile.read(int(headers[b"Content-Length"])))
         method, params = request["method"], request["params"]
         self.server.calls.append((method, params))
-        element = {"label": "Valider", "identifier": "submit", "role": "button",
+        element = {"label": "Confirm", "identifier": "submit", "role": "button",
                    "visible": True, "clickable": True, "x": 17, "y": 45}
         if method == "ui.tap_element" and params.get("text") == "commit":
             self.server.after_tap = 0
         if method == "ui.tree" and hasattr(self.server, "after_tap"):
             self.server.after_tap += 1
             if self.server.after_tap >= 2:
-                element["label"] = "Validé"
+                element["label"] = "Confirmed ✓"
         if method == "ui.tree" and getattr(self.server, "disconnected", False):
             return
         results = {
@@ -455,14 +455,14 @@ def verify(call, qmp, guest):
     qmp.calls.clear()
     reject("outside", "swipe", x=1, y=2, to_x=100, to_y=4)
     reject("60000", "wait_for", label="invalid", timeout_ms=60001)
-    reject("65536", "type_text", text="é" * 32769)
+    reject("65536", "type_text", text="λ" * 32769)
     assert not guest.calls and not qmp.calls
     # Attaching to a running VM must never change its screen lock implicitly.
     call("launch", id="org.example.demo")
     call("snapshot")
-    call("wait_for", label="Valider", timeout_ms=755)
+    call("wait_for", label="Confirm", timeout_ms=755)
     call("tap_element", label="submit")
-    call("type_text", text="n°1 🎉")
+    call("type_text", text="It's #1 🎉")
     reject("timed out", "wait_for", label="absent", timeout_ms=0)
     reject("unknown method", "tap_element", label="legacy")
     reject("waiting for vphoned", "tap_element", label="lost")
@@ -470,9 +470,9 @@ def verify(call, qmp, guest):
     assert guest.calls == [
         ("apps.launch", {"bundle_id": "org.example.demo"}),
         ("ui.tree", {"visible_only": True, "max_elements": 500}),
-        ("ui.wait", {"text": "Valider", "match": "exact", "timeout_ms": 755}),
+        ("ui.wait", {"text": "Confirm", "match": "exact", "timeout_ms": 755}),
         ("ui.tap_element", {"text": "submit", "match": "exact"}),
-        ("input.paste", {"text": "n°1 🎉"}),
+        ("input.paste", {"text": "It's #1 🎉"}),
         ("ui.wait", {"text": "absent", "match": "exact", "timeout_ms": 0}),
         ("ui.tap_element", {"text": "legacy", "match": "exact"}),
         ("ui.tap_element", {"text": "lost", "match": "exact"}),

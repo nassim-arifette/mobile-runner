@@ -298,7 +298,7 @@ class AppiumTests(unittest.TestCase):
             replies, events = run_calls(
                 ("start_ios", {"device": "sim"}), wait,
                 ("wait_for", {"label": "Hidden", "timeout_ms": 0}),
-                ("type_text", {"text": "écran %s ☃"}), ("tap", {"x": 90, "y": 120}),
+                ("type_text", {"text": "It's %s ☃"}), ("tap", {"x": 90, "y": 120}),
                 predicates=enabled)
             self.assertEqual([bool(r.get("isError")) for r in replies], [False, False, True, False, False])
             self.assertEqual(len({e["client"] for e in events if e["route"].startswith("/session")}), 1)
@@ -308,7 +308,7 @@ class AppiumTests(unittest.TestCase):
                 self.assertEqual(first["body"]["using"], "-ios predicate string")
                 self.assertIn("visible == 1", first["body"]["value"])
             sizes[enabled] = first["size"]
-            self.assertEqual(events[6]["body"], {"text": "écran %s ☃"})
+            self.assertEqual(events[6]["body"], {"text": "It's %s ☃"})
             self.assertEqual(events[7]["body"]["args"], [{"x": 30, "y": 40}])
         self.assertLess(sizes[True] * 100, sizes[False])
         print(f"Simulated wait, HTTP response body bytes: XML {sizes[False]}, predicate {sizes[True]}")

@@ -311,7 +311,7 @@ mod tests {
         for text in ["", "a; quit", "a\nquit", "a\\", "\0"] {
             assert!(safe_parameter(text).is_err());
         }
-        assert!(safe_parameter("Écran tactile").is_ok());
+        assert!(safe_parameter("Touch screen ✓").is_ok());
         let secret = Row::parse("1\tsecureTextField\t1\t1\t2\t2\tpin\tsecret\t1234\t\teh").unwrap();
         let row = secret.element(2.).unwrap();
         assert_eq!(row["secure"], true);

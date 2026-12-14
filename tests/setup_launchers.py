@@ -9,7 +9,9 @@ import time
 import unittest
 
 SETUP = Path(__file__).resolve().parents[1] / "setup"
-PS = shutil.which("powershell.exe") or shutil.which("pwsh")
+# The Windows executable inherited through WSL's PATH cannot open the Linux
+# fixture paths or inherit this process's temporary MOBILE_RUNNER_HOME.
+PS = (shutil.which("powershell.exe") if os.name == "nt" else None) or shutil.which("pwsh")
 PS_FILE = [PS, "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File"]
 LINUX = """#!/bin/bash
 set -euo pipefail
@@ -210,6 +212,37 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"./setup/setup.sh", result.stderr)
         self.assertEqual((self.root / "vphone/run-vphone.sh").read_text(), LINUX)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
+    def test_linux_disposable_uses_readonly_firmware_and_requires_overlay(self):
+        source = LINUX.replace("exec cat", '''if [ -f "$VM/Disk.qcow2" ]; then
+  disk_pflash=(-drive "file=$VM/Disk.img,if=pflash,format=raw,readonly=on,file.locking=off")
+  disk_root=(-drive "file=$VM/Disk.qcow2,if=none,id=root-pci,format=qcow2")
+else
+  echo "unsafe raw fallback"
+  exit 4
+fi
+echo "${disk_pflash[@]}" "${disk_root[@]}" "uds-path=$VSOCK_DIR/$CID.sock"''')
+        qemu = self.root / "vphone/qemu/build/qemu-system-aarch64"
+        qemu.parent.mkdir(parents=True)
+        qemu.write_text("#!/bin/sh\necho 'vresearch101 Test machine'\n")
+        qemu.chmod(0o700)
+        marker = "# mobile-runner: disposable-linux-v1"
+        unsupported = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh",
+                                 source.replace(",readonly=on", ""))
+        self.assertNotIn(marker, unsupported.read_text())
+        unsupported.unlink()
+        launcher = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh", source)
+        self.assertIn(marker, launcher.read_text())
+        vm = self.root / "one"
+        env = dict(self.env, MOBILE_VPHONE_DISPOSABLE="1", VSOCK_DIR=str(vm), CID="4455")
+        missing = subprocess.run(["bash", launcher, vm], env=env, capture_output=True, timeout=5)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn(b"no writable overlay", missing.stderr)
+        (vm / "Disk.qcow2").touch()
+        args = subprocess.check_output(["bash", launcher, vm], env=env, timeout=5)
+        self.assertIn(b"if=pflash,format=raw,readonly=on", args)
+        self.assertIn(b"Disk.qcow2,if=none,id=root-pci,format=qcow2", args)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_raw_and_overlay(self):

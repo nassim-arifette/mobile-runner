@@ -5,6 +5,8 @@ python -B tests/vphone.py target/release/mobile-runner [--baseline OLD_BINARY]
 The delay is synthetic per input command. Report includes the real 90 ms
 touch hold, MCP and loopback overhead. It does not measure guest rendering.
 On Windows, exercise disposable copies with a fake launcher and disk.
+On Linux, add --linux-disposable to exercise real qcow2 overlays on a
+synthetic raw image with a fake launcher (requires qemu-utils).
 """
 import argparse
 import contextlib
@@ -12,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import socketserver
 import statistics
@@ -22,6 +25,9 @@ import threading
 import time
 
 from benchmark import Agent
+
+if sys.platform == "linux":
+    import fcntl
 
 
 class Qmp(socketserver.StreamRequestHandler):
@@ -44,7 +50,13 @@ class Qmp(socketserver.StreamRequestHandler):
                     self.wfile.write(b'{"return":{}}\r\n')
                     return
                 if name == "screendump":
-                    Path(args["filename"]).resolve().relative_to(Path.cwd().resolve())
+                    dest = Path(args["filename"]).resolve()
+                    # capture::directory prefers a private tmpfs folder on Linux.
+                    if sys.platform == "linux" and dest.parent.parent == Path("/dev/shm"):
+                        assert dest.parent.name.startswith(".tmp") and dest.name == "screen.ppm"
+                        assert dest.parent.stat().st_uid == os.getuid() and not dest.exists()
+                    else:
+                        dest.relative_to(Path.cwd().resolve())
             result = {}
             if name == "query-status":
                 result = {"status": "running"}
@@ -79,6 +91,25 @@ exit $LASTEXITCODE
 """
 
 
+LINUX_LAUNCHER = r"""#!/usr/bin/env bash
+# mobile-runner: disposable-linux-v1
+set -eu
+exec "$FIXTURE_PYTHON" -B "$FIXTURE_SCRIPT" --linux-worker "$@"
+"""
+
+
+def worker_qmp(server, folder, cid):
+    server.folder = folder
+    with Path(cid + ".log").open("w", encoding="utf-8") as server.trace:
+        if sys.platform == "linux":
+            # An open socket can be unlinked while its server is still alive.
+            # A lock outside the worker also detects leaks after a lost quit.
+            fcntl.flock(server.trace, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print(folder, file=server.trace, flush=True)
+        server.timeout = 30
+        server.handle_request()
+
+
 def worker(vm, qmp, vsock, smp, mem):
     """Run in the launcher's child process, inside the runner's Job Object."""
     folder = Path(vm).resolve()
@@ -99,11 +130,51 @@ def worker(vm, qmp, vsock, smp, mem):
             (Path(os.environ["TEMP"]) / "vl.fixture").open("xb") as overlay:
         overlay.write(b"private guest writes")
         overlay.flush()
-        server.folder = folder
-        with Path(qmp + ".log").open("w", encoding="utf-8") as server.trace:
-            print(folder, file=server.trace, flush=True)
-            server.timeout = 30
-            server.handle_request()
+        worker_qmp(server, folder, qmp)
+
+
+def linux_worker(vm, flag, endpoint):
+    """Act as QEMU on private Unix sockets. Only a synthetic disk is opened."""
+    folder = Path(vm).resolve()
+    base = Path.cwd() / "source VM"
+    cid = os.environ["CID"]
+    assert cid.isdecimal() and 1025 <= int(cid) < 65535
+    assert folder.parent == Path("/tmp") and folder.name.startswith("mobile-vphone-")
+    assert folder.stat().st_mode & 0o777 == 0o700 and folder.stat().st_uid == os.getuid()
+    assert os.environ["MOBILE_VPHONE_DISPOSABLE"] == os.environ["MOBILE_VPHONE_MANAGED"] == "1"
+    assert os.environ["VSOCK"] == "uds" and folder.samefile(os.environ["VSOCK_DIR"])
+    assert (os.environ["SMP"], os.environ["MEM"]) == ("3", "2G")
+    qmp = folder / "qmp.sock"
+    assert (flag, endpoint) == ("-qmp", f"unix:{qmp},server=on,wait=off")
+
+    disk, overlay = folder / "Disk.img", folder / "Disk.qcow2"
+    assert disk.is_symlink() and disk.samefile(base / "Disk.img")
+    assert overlay.is_file() and not overlay.is_symlink() and not overlay.samefile(disk)
+    info = json.loads(subprocess.check_output(
+        ["qemu-img", "info", "--output=json", overlay], timeout=10))
+    assert info["format"] == "qcow2" and info["virtual-size"] == disk.stat().st_size, info
+    assert info["backing-filename-format"] == "raw", info
+    assert (folder / info["backing-filename"]).samefile(disk), info
+    # Every overlay must read the seed from the base, even after another
+    # instance has written to the same sector of its own overlay.
+    subprocess.run(["qemu-io", "-f", "qcow2", "-c", "read -P 0x5c 0 4096",
+                    "-c", "write -P 0xa5 0 4096", "-c", "read -P 0xa5 0 4096", overlay],
+                   check=True, timeout=10)
+    for name in ("nvram.bin", "SEPStorage"):
+        state = folder / name
+        assert not state.is_symlink() and not state.samefile(base / name)
+        assert state.read_bytes() == (base / name).read_bytes()
+        state.write_bytes(cid.encode())
+
+    # TCP_NODELAY is invalid for AF_UNIX. These overrides are local to the child.
+    Qmp.disable_nagle_algorithm = Guest.disable_nagle_algorithm = False
+    Qmp.timeout = 90
+    with socketserver.UnixStreamServer(str(folder / f"{cid}.sock"), Guest) as guest, \
+            socketserver.UnixStreamServer(str(qmp), Qmp) as server:
+        guest.apps = [{"bundle_id": f"fixture.{cid}"}]
+        guest.calls = []
+        threading.Thread(target=guest.serve_forever, daemon=True).start()
+        worker_qmp(server, folder, cid)
 
 
 def verify_installation(call, folder, trace):
@@ -134,7 +205,8 @@ def verify_installation(call, folder, trace):
         assert call("wait_ready", target="first", timeout_ms=15000)["ok"]
         # Only read-only RPCs and screen captures, including a final check
         # of the app service after the display has stayed clear.
-        assert guest.calls[:6] == [("apps.list", {})] * 6, guest.calls
+        assert guest.calls[0] == ("apps.list", {"limit": 1000}), guest.calls
+        assert guest.calls[1:6] == [("apps.list", {})] * 5, guest.calls
         assert [method for method, _ in guest.calls[6:]] == ["setup.settle"] * 2, guest.calls
         for _, params in guest.calls[6:]:
             assert 0 < params["timeout_ms"] < 15000
@@ -146,18 +218,44 @@ def verify_installation(call, folder, trace):
         assert len(commands) >= 5 and set(commands) == {"screendump"}, commands
 
 
+def check_lock(path, *, held):
+    if sys.platform == "linux":
+        with path.open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                assert held, f"Worker did not release {path}"
+                return
+    else:
+        try:
+            with path.open("r+b"):
+                pass
+        except PermissionError:
+            assert held, f"Worker did not release {path}"
+            return
+    assert not held, f"Expected a worker to still hold {path}"
+
+
 def verify_disposable(binary):
-    with tempfile.TemporaryDirectory(prefix="vphone test ") as tmp:
+    linux = sys.platform == "linux"
+    # Keep the fixture independent of a CI workspace or TMPDIR containing
+    # commas. Exercise the worker with TMPDIR longer than Linux's sun_path.
+    with tempfile.TemporaryDirectory(prefix="vphone test ", dir="/tmp" if linux else None) as tmp:
         root = Path(tmp)
         base = root / "source VM"
         base.mkdir()
         disk = base / "Disk.img"
         with disk.open("wb") as stream:
+            if linux:
+                stream.write(b"\x5c" * 4096)
             stream.truncate(64 << 20)
         (base / "config.plist").write_text("<plist><dict/></plist>", encoding="ascii")
         for name in ("AVPBooter.vresearch1.bin", "AVPSEPBooter.vresearch1.bin", "nvram.bin",
                      "ecid", "SEPStorage"):
             (base / name).write_bytes(b"initial")
+        if linux:
+            (base / "nvram.bin").write_bytes(b"\x00" * 16384 + b"initial")
+            (base / "ecid").write_text("0x0123456789abcdef\n", encoding="ascii")
 
         def contents():
             hashes = {}
@@ -171,9 +269,17 @@ def verify_disposable(binary):
             return hashes
 
         original = contents()
-        launcher = root / "fake launcher.ps1"
-        launcher.write_text(LAUNCHER, encoding="ascii")
-        env = dict(os.environ, TMP=tmp, TEMP=tmp, MOBILE_RUNNER_HOME=tmp, MOBILE_IDLE_PAUSE_SECS="0",
+        launcher = root / ("fake launcher.sh" if linux else "fake launcher.ps1")
+        launcher.write_text(LINUX_LAUNCHER if linux else LAUNCHER, encoding="ascii")
+        inherited = os.environ
+        if linux:
+            launcher.chmod(0o700)
+            inherited = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL")
+                         if key in os.environ}
+            long_tmp = root / ("long-temporary-directory" * 5)
+            long_tmp.mkdir()
+            inherited.update(HOME=tmp, TMPDIR=str(long_tmp))
+        env = dict(inherited, TMP=tmp, TEMP=tmp, MOBILE_RUNNER_HOME=tmp, MOBILE_IDLE_PAUSE_SECS="0",
                    MOBILE_VPHONE_LAUNCHER=str(launcher), MOBILE_VPHONE_SMP="3", MOBILE_VPHONE_MEM="2G",
                    FIXTURE_PYTHON=sys.executable, FIXTURE_SCRIPT=str(Path(__file__).resolve()))
         with subprocess.Popen([str(binary.resolve()), "mcp"], env=env, stdin=subprocess.PIPE,
@@ -201,16 +307,32 @@ def verify_disposable(binary):
                 def boot(tool, target):
                     reply = call(tool, path=str(base), disposable=True, target=target)
                     assert reply["disposable"] is True and reply["engine"] == "vphone", reply
-                    port = reply["endpoint"].rsplit(":", 1)[1]
-                    assert int(reply["control"]) == int(port) + 1
+                    if linux:
+                        port = Path(reply["control"]).stem
+                        assert port.isdecimal(), reply
+                    else:
+                        port = reply["endpoint"].rsplit(":", 1)[1]
+                        assert int(reply["control"]) == int(port) + 1
                     trace = root / (port + ".log")
                     folder, *commands = trace.read_text(encoding="utf-8").splitlines()
                     assert commands == ["qmp_capabilities", "query-status", "screendump"], commands
                     for name in ("nvram.bin", "SEPStorage"):
                         assert (Path(folder) / name).read_text() == port
-                    assert (Path(folder) / "vl.fixture").is_file()
+                    if linux:
+                        assert reply["endpoint"] == f"unix:{folder}/qmp.sock", reply
+                        assert reply["control"] == f"unix:{folder}/{port}.sock", reply
+                        assert call("vphone_apps", target=target)["apps"] == [{"bundle_id": f"fixture.{port}"}]
+                    else:
+                        assert (Path(folder) / "vl.fixture").is_file()
                     return Path(folder), trace
 
+                if linux:
+                    # A persistent writer already running on the template
+                    # must prevent even the first disposable worker.
+                    with disk.open("r+b") as writer:
+                        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        call("boot_vphone", path=str(base), disposable=True, target="first",
+                             expected_error="stop the writable vphone")
                 first, log1 = boot("boot_vphone", "first")
                 second, log2 = boot("start_ios", "second")
                 assert first != second and log1 != log2
@@ -218,21 +340,28 @@ def verify_disposable(binary):
                 assert sorted(s["target"] for s in sessions) == ["first", "second"]
                 for s in sessions:
                     assert s["disposable"] is True and base.samefile(s["profile"]), s
-                verify_installation(call, first, log1)
+                if linux:
+                    assert not (first / "Disk.qcow2").samefile(second / "Disk.qcow2")
+                    check_lock(log1, held=True)
+                    check_lock(disk, held=True)
+                    assert contents() == original
+                else:
+                    verify_installation(call, first, log1)
                 assert call("stop", target="first")["ok"]
                 assert log1.read_text(encoding="utf-8").splitlines()[-1] == "quit"
                 assert not first.exists() and second.is_dir()
+                if linux:
+                    check_lock(log1, held=False)
                 assert [s["target"] for s in call("sessions")] == ["second"]
                 failed, trace = boot("boot_vphone", "failed")
                 (failed / "lose-quit").touch()
                 call("stop", target="failed", expected_error="waiting for QMP quit")
                 assert trace.read_text(encoding="utf-8").splitlines()[-1] == "quit"
                 assert not failed.exists() and second.is_dir()
-                try:
-                    with disk.open("r+b"):
-                        raise AssertionError("The surviving copy must keep the original disk read-only")
-                except PermissionError:
-                    pass
+                check_lock(disk, held=True)
+                if linux:
+                    check_lock(trace, held=False)
+                    assert call("vphone_apps", target="second")["apps"] == [{"bundle_id": f"fixture.{log2.stem}"}]
                 agent.batch("screenshot", lambda _: {}, 10)
                 assert log2.read_text(encoding="utf-8").splitlines()[-2:] == ["screendump"] * 2
                 # EOF must also send quit and reclaim the last worker.
@@ -240,8 +369,9 @@ def verify_disposable(binary):
                 assert proc.wait(timeout=15) == 0
                 assert log2.read_text(encoding="utf-8").splitlines()[-1] == "quit"
                 assert not second.exists() and contents() == original
-                with disk.open("r+b"):
-                    pass  # The last worker released the template.
+                check_lock(disk, held=False)
+                if linux:
+                    check_lock(log2, held=False)
                 return {"copies": 3, "qmp_quit": 2, "lost_quit": 1, "base_unchanged": True}
             finally:
                 if proc.poll() is None:
@@ -392,16 +522,24 @@ if __name__ == "__main__":
     if os.name == "nt" and sys.argv[1:2] == ["--worker"]:
         worker(*sys.argv[2:])
         sys.exit(0)
+    if sys.platform == "linux" and sys.argv[1:2] == ["--linux-worker"]:
+        linux_worker(*sys.argv[2:])
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--delay-ms", type=int, default=20)
     parser.add_argument("--rounds", type=int, default=20)
+    parser.add_argument("--linux-disposable", action="store_true",
+                        help="also test Linux disposable vphone workers using qemu-utils")
     options = parser.parse_args()
+    if options.linux_disposable and (sys.platform != "linux" or
+                                     not all(shutil.which(x) for x in ("qemu-img", "qemu-io"))):
+        parser.error("--linux-disposable requires Linux and qemu-utils (qemu-img and qemu-io)")
     report = {"delay_ms": options.delay_ms}
     if options.baseline:
         report["baseline"] = run(options.baseline, options, baseline=True)
     report["current"] = run(options.binary, options)
-    if os.name == "nt":
+    if os.name == "nt" or options.linux_disposable:
         report["disposable"] = verify_disposable(options.binary)
     print(json.dumps(report, indent=2))

@@ -586,20 +586,29 @@ test("Start both keeps vphone selectable and passes only the selected iOS engine
   });
 });
 
-test("A temporary vphone is opt-in and multiple Windows copies use distinct targets", async () => {
-  const path = "C:/phones/VM 1";
+function checkVphoneHint(field, os) {
+  if (os === "linux") assert.match(field.textContent, /qemu-img.*QEMU.*VSOCK=uds.*mobile-runner setup ios.*managed launcher/);
+  else assert.doesNotMatch(field.textContent, /qemu-img|VSOCK=uds/);
+}
+
+async function temporaryVphone(os) {
+  const path = os === "windows" ? "C:/phones/VM 1" : "/data/phones/VM 1";
   const sessions = [];
   const ui = await studio(0, (req) => {
     const { target, disposable } = req.arguments;
     if (req.name === "boot_vphone") sessions.push({ target, engine: "vphone", profile: path, disposable });
     if (req.name === "stop") sessions.splice(sessions.findIndex((s) => s.target === target), 1);
     return Response.json({});
-  }, { ...prepared, vphone_launcher: true, vphone_vms: [{ name: "VM 1", path }] }, sessions);
+  }, { ...prepared, host: { os }, vphone_launcher: true, vphone_vms: [{ name: "VM 1", path }] }, sessions);
   const $ = ui.document.getElementById;
+  $("setupIphone").onclick();
+  assert.equal($("linuxVphoneHint").hidden, os !== "linux");
+  checkVphoneHint($("linuxVphoneHint"), os);
   $("vphoneBootBtn").onclick();
   assert.equal($("fDisposableField").hidden, false);
   assert.equal($("fDisposable").checked, false);
   assert.match($("fDisposableHint").textContent, /powered-off.*exiting Mobile Runner discards/);
+  checkVphoneHint($("fDisposableHint"), os);
   $("fDisposable").checked = true;
   const [folder, port] = $("fFields").querySelectorAll("input");
   folder.value = "   ";
@@ -614,6 +623,7 @@ test("A temporary vphone is opt-in and multiple Windows copies use distinct targ
   const action = (title) => card()[".action-list"].children.find((b) => b.title === title);
   assert.match(card()[".model"].textContent, /Temporary/);
   assert.equal(action("Disconnect"), undefined);
+  assert.equal(action("New copy from original").hidden, false);
   await action("New copy from original").onclick();
   assert.equal(ui.requests[1].name, "boot_vphone");
   assert.deepEqual(ui.requests[1].arguments, { target: "iphone-2", path, disposable: true });
@@ -636,19 +646,21 @@ test("A temporary vphone is opt-in and multiple Windows copies use distinct targ
   await $("addForm").onsubmit(submit);
   assert.equal(ui.requests[3].name, "attach_vphone");
   assert.equal(ui.requests[3].arguments.disposable, undefined);
-});
+}
 
-test("Windows pairs can use a temporary vphone without leaking the choice to another engine", async () => {
-  const path = "C:/phones/base";
+async function temporaryPair(os) {
+  const path = os === "windows" ? "C:/phones/base" : "/data/phones/base";
   const ui = await studio(0, pairResult, {
-    ...prepared, vphone_launcher: true, vphone_vms: [{ name: "Base", path }],
+    ...prepared, host: { os }, vphone_launcher: true, vphone_vms: [{ name: "Base", path }],
   });
   const $ = ui.document.getElementById;
   await $("pairBtn").onclick();
   assert.equal($("pairDisposableField").hidden, false);
   assert.equal($("pairDisposable").checked, false);
+  checkVphoneHint($("pairHint"), os);
   $("pairDisposable").checked = true;
   $("pairDisposable").onchange();
+  checkVphoneHint($("pairHint"), os);
   assert.match($("pairHint").textContent, /exiting Mobile Runner discards/);
   assert.doesNotMatch($("pairHint").textContent, /persist/);
   await $("pairForm").onsubmit(submit);
@@ -663,12 +675,19 @@ test("Windows pairs can use a temporary vphone without leaking the choice to ano
   $("pairIos").onchange();
   assert.equal($("pairDisposableField").hidden, true);
   assert.equal($("pairDisposable").checked, false);
+  assert.doesNotMatch($("pairHint").textContent, /qemu-img|VSOCK=uds/);
   await $("pairForm").onsubmit(submit);
   assert.deepEqual(ui.requests[1].arguments.ios, { x86sim: "qa" });
-});
+}
 
-test("Persistent vphone sessions disconnect normally and only Windows offers disposable copies", async () => {
+for (const os of ["windows", "linux"]) {
+  test(`Temporary vphone copies are opt-in and use distinct targets on ${os}`, () => temporaryVphone(os));
+  test(`Pairs on ${os} keep temporary copies specific to vphone`, () => temporaryPair(os));
+}
+
+test("Persistent vphones disconnect normally and unsupported hosts omit disposable copies", async () => {
   for (const os of ["windows", "linux", "macos", undefined]) {
+    const unsupported = os !== "windows" && os !== "linux";
     const path = "/data/phones/base";
     const ui = await studio(0, pairResult, {
       ...prepared, host: { os }, vphone_launcher: true, vphone_vms: [{ name: "Base", path }],
@@ -678,14 +697,16 @@ test("Persistent vphone sessions disconnect normally and only Windows offers dis
     assert.ok(actions.includes("Disconnect"));
     assert.ok(!actions.some((title) => /copy|discard/.test(title)));
     $("vphoneBootBtn").onclick();
-    assert.equal($("fDisposable").disabled, os !== "windows");
+    assert.equal($("fDisposable").disabled, unsupported);
+    assert.equal($("fDisposableField").hidden, unsupported);
     $("fFields").querySelectorAll("input")[0].value = path;
-    if (os !== "windows") $("fDisposable").checked = true;
+    if (unsupported) $("fDisposable").checked = true;
     await $("addForm").onsubmit(submit);
     assert.deepEqual(ui.requests[0].arguments, { target: "iphone-1", path });
     await $("pairBtn").onclick();
-    assert.equal($("pairDisposable").disabled, os !== "windows");
-    if (os !== "windows") $("pairDisposable").checked = true;
+    assert.equal($("pairDisposable").disabled, unsupported);
+    assert.equal($("pairDisposableField").hidden, unsupported);
+    if (unsupported) $("pairDisposable").checked = true;
     await $("pairForm").onsubmit(submit);
     assert.deepEqual(ui.requests[1].arguments.ios, { path });
   }

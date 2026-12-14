@@ -53,6 +53,13 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '>=24.15.0 <25'
+      - name: Install disk utilities for the isolated Linux vphone tests
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v qemu-img || ! command -v qemu-io; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-utils
+          fi
       - name: Native release
         id: build
         run: |
@@ -72,7 +79,12 @@ jobs:
           export MOBILE_TEST_SLOW_X86SIM=1
           if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
           for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
-            if [[ -f "$test" ]]; then echo "Running $test"; python -u "$test" "$bin"; fi
+            if [[ "$RUNNER_OS" == Linux && "$test" == tests/vphone.py ]]; then
+              python -u "$test" "$bin" --linux-disposable
+            elif [[ -f "$test" ]]; then
+              echo "Running $test"
+              python -u "$test" "$bin"
+            fi
           done
           node --test tests/studio.mjs
           python tests/benchmark.py "$bin" --targets 4 --rounds 20 --delay-ms 25

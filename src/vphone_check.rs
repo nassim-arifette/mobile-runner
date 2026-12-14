@@ -196,6 +196,43 @@ fn launcher_checks(launcher: Option<&Path>, custom: bool) -> Vec<Value> {
         checks.push(row("Launcher", "ok", "vphone launcher found.", ""));
     }
     checks.push(runtime(launcher));
+    #[cfg(target_os = "linux")]
+    if let Some(script) = launcher {
+        use std::os::unix::fs::PermissionsExt;
+        let capable = small_file(script, 1024 * 1024).is_some_and(|s| {
+            std::str::from_utf8(&s).is_ok_and(|text| {
+                text.lines()
+                    .any(|line| line == crate::vphone_linux_worker::SIGNATURE)
+            })
+        });
+        let image_tool = env::var_os("PATH").is_some_and(|paths| {
+            env::split_paths(&paths).any(|p| {
+                p.join("qemu-img").metadata().is_ok_and(|m| {
+                    m.is_file() && m.len() > 0 && m.permissions().mode() & 0o111 != 0
+                })
+            })
+        });
+        checks.push(match (capable, image_tool) {
+            (false, _) => row(
+                "Temporary copies",
+                "warn",
+                "Launcher lacks protected QCOW2 support.",
+                "Update vphone-linux and rerun mobile-runner setup ios.",
+            ),
+            (true, false) => row(
+                "Temporary copies",
+                "warn",
+                "Missing qemu-img.",
+                "Install qemu-utils on Debian or add qemu-img to PATH.",
+            ),
+            (true, true) => row(
+                "Temporary copies",
+                "ok",
+                "Launcher and qemu-img found. QEMU UDS support not probed.",
+                "",
+            ),
+        });
+    }
     checks
 }
 

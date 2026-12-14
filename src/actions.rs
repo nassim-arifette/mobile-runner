@@ -64,7 +64,8 @@ pub struct LocalIos {
     /// Name of an existing x86Sim phone on Linux or in WSL2. Exclusive with other engines.
     x86sim: Option<String>,
     path: Option<String>,
-    /// Windows vphone only. Start from an idle template and discard changes on stop.
+    /// On Windows or Linux, start vphone from a powered-off template and discard changes on stop.
+    /// Linux requires qemu-img, QEMU with VSOCK=uds and the managed launcher from mobile-runner setup ios.
     disposable: Option<bool>,
     port: Option<u16>,
     device: Option<String>,
@@ -225,10 +226,10 @@ catalog! {
     delete_android_avd(AvdName)=>"Delete an Android AVD by name.",
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
-    start_ios(LocalIos)=>"Start local iOS. Use path for a prepared vphone VM (Windows: disposable=true shares a stopped template and discards changes on stop), x86sim for an existing x86Sim phone by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. For source compatibility use isim with a preset like iphone15, then install and launch an isim-built .app. Choose one engine.",
+    start_ios(LocalIos)=>"Start local iOS. Use path for a prepared vphone VM. On Windows or Linux, disposable=true shares a powered-off template read-only and discards changes on stop. Temporary copies on Linux need qemu-img, QEMU with VSOCK=uds and the managed launcher from mobile-runner setup ios. Use x86sim for an existing x86Sim phone by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. For source compatibility use isim with a preset like iphone15, then install and launch an isim-built .app. Choose one engine.",
     wait_ready(Ready)=>"Wait for vphoned and the recognized first-boot installation screen to clear on a newly started iPhone. Default 180s, max 5400s. Repeat this read-only check after a timeout. Android and Appium already wait during startup.",
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
-    boot_vphone(Vm)=>"Boot a local vphone VM folder containing Disk.img. Omit port to allocate automatically. Windows: disposable=true shares a stopped template read-only. Stop shuts down disposable instances and discards changes. Normal instances detach on stop.",
+    boot_vphone(Vm)=>"Boot a local vphone VM folder containing Disk.img. Omit port to allocate automatically. On Windows or Linux, disposable=true shares a powered-off template read-only. Temporary copies on Linux need qemu-img, QEMU with VSOCK=uds and the managed launcher from mobile-runner setup ios. Stop shuts down disposable instances and discards changes. Normal instances detach on stop.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
     connect_ios(Remote)=>"Use the configured Appium XCUITest server for a simulator or physical iPhone. For Windows/Linux iPhones with iOS 18+, prepare RemoteXPC and provide udid, platform_version and preinstalled_wda_bundle_id for the signed WebDriverAgent. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
     install(App)=>"Install a local Android APK, compatible IPA on vphone, x86Sim build (.app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz), or Appium app, or stage a trusted .app directory built with isim.",
@@ -539,9 +540,10 @@ impl Runner {
         self.free()?;
         let disposable = a.disposable.unwrap_or(false);
         let (phone, port) = Vphone::boot(Path::new(&a.path), a.port, disposable)?;
+        let (endpoint, control) = phone.endpoints(port);
         self.device = Some(Device::Vphone(phone));
-        let control = (u32::from(port) + u32::from(cfg!(windows))).to_string();
-        let mut reply = json!({"engine":"vphone","endpoint":format!("tcp:127.0.0.1:{port}"),"control":control,"coordinates":"pixels"});
+        let mut reply =
+            json!({"engine":"vphone","endpoint":endpoint,"control":control,"coordinates":"pixels"});
         if disposable {
             reply["disposable"] = json!(true);
         }

@@ -15,6 +15,8 @@ mod snapshot;
 mod studio;
 mod vphone;
 mod vphone_check;
+#[cfg(target_os = "linux")]
+mod vphone_linux_worker;
 #[cfg(windows)]
 mod vphone_worker;
 mod vphoned;

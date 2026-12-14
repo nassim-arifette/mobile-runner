@@ -447,6 +447,8 @@ impl Startup {
 pub struct Vphone {
     #[cfg(windows)]
     worker: Option<Box<crate::vphone_worker::Worker>>,
+    #[cfg(target_os = "linux")]
+    worker: Option<Box<crate::vphone_linux_worker::Worker>>,
     // Keep ownership even when the VM disappears before the agent detaches.
     // Guest API calls use a new connection and must never reach the next VM.
     _port_leases: Vec<File>,
@@ -487,21 +489,40 @@ fn configure_translation_cache(cmd: &mut Command, size: Option<String>) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_copy_endpoints(folder: &Path, port: u16) -> (String, String) {
+    (
+        format!("unix:{}/qmp.sock", folder.display()),
+        format!("unix:{}/{port}.sock", folder.display()),
+    )
+}
+
 impl Vphone {
     pub fn is_disposable(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.worker.is_some()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             false
         }
     }
 
+    pub fn endpoints(&self, port: u16) -> (String, String) {
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &self.worker {
+            return linux_copy_endpoints(worker.path(), port);
+        }
+        (
+            format!("tcp:127.0.0.1:{port}"),
+            (u32::from(port) + u32::from(cfg!(windows))).to_string(),
+        )
+    }
+
     pub fn stop_disposable(&mut self) -> Result<()> {
         ensure!(self.is_disposable(), "not a disposable vphone session");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.command("quit", json!({}))?;
             self.worker.as_mut().unwrap().wait()?;
@@ -512,9 +533,16 @@ impl Vphone {
     /// Persistent VMs stay warm on detach. Disposable instances belong to this runner.
     pub fn boot(vm: &Path, port: Option<u16>, disposable: bool) -> Result<(Self, u16)> {
         ensure!(
-            !disposable || cfg!(windows),
-            "disposable vphone sessions require Windows"
+            !disposable || cfg!(any(windows, target_os = "linux")),
+            "disposable vphone sessions require Windows or Linux"
         );
+        #[cfg(target_os = "linux")]
+        if disposable {
+            ensure!(
+                vm.symlink_metadata()?.is_dir(),
+                "choose an unlinked VM directory for a temporary Linux vphone"
+            );
+        }
         let vm = vm.canonicalize().context("vphone VM folder")?;
         #[cfg(windows)]
         crate::vphone_worker::validate_path(&vm)?;
@@ -523,11 +551,23 @@ impl Vphone {
             "a prepared vphone VM containing Disk.img is required"
         );
         ensure!(copy_complete(&vm), "vphone image copy is incomplete");
-        let launcher = find_launcher()
-            .context("vphone launcher not found; run mobile-runner setup ios or set MOBILE_VPHONE_LAUNCHER")?
-            .canonicalize()?;
+        let launcher = find_launcher().context(
+            "vphone launcher not found; run mobile-runner setup ios or set MOBILE_VPHONE_LAUNCHER",
+        )?;
+        #[cfg(target_os = "linux")]
+        if disposable {
+            ensure!(
+                launcher.symlink_metadata()?.is_file(),
+                "choose the unlinked managed Linux launcher"
+            );
+        }
+        let launcher = launcher.canonicalize()?;
         let (port, locks) = reserve_ports(&home().join("locks"), port)?;
         let addr = format!("127.0.0.1:{port}");
+        #[cfg(target_os = "linux")]
+        let replica = disposable
+            .then(|| crate::vphone_linux_worker::Worker::prepare(&vm, &launcher))
+            .transpose()?;
         #[cfg(windows)]
         let worker = disposable
             .then(|| crate::vphone_worker::Worker::prepare(&vm, &launcher))
@@ -557,9 +597,18 @@ impl Vphone {
         #[cfg(unix)]
         let mut cmd = {
             let mut c = Command::new("bash");
+            let (folder, qmp) = (vm.as_path(), format!("tcp:{addr}"));
+            #[cfg(target_os = "linux")]
+            let (folder, qmp) = if let Some(worker) = &replica {
+                worker.configure(&mut c, port)?;
+                (worker.path(), linux_copy_endpoints(worker.path(), port).0)
+            } else {
+                c.env_remove("MOBILE_VPHONE_DISPOSABLE");
+                (folder, qmp)
+            };
             c.arg(&launcher)
-                .arg(&vm)
-                .args(["-qmp", &format!("tcp:{addr},server=on,wait=off")])
+                .arg(folder)
+                .args(["-qmp", &format!("{qmp},server=on,wait=off")])
                 .env("GFX", "1")
                 .env("WINDOW", "0")
                 .env("CID", port.to_string());
@@ -585,18 +634,46 @@ impl Vphone {
                 "GFX_ISOLATION",
                 env::var("MOBILE_VPHONE_GFX_ISOLATION").unwrap_or_else(|_| "on".to_string()),
             );
-        if let Ok(res) = std::fs::read_to_string(vm.join("gfx-res")) {
+        let settings = vm.as_path();
+        #[cfg(target_os = "linux")]
+        let settings = replica.as_ref().map_or(settings, |r| r.path());
+        if let Ok(res) = std::fs::read_to_string(settings.join("gfx-res")) {
             let align = env::var("MOBILE_VPHONE_ALIGN32").as_deref() == Ok("1");
             let screen = display_resolution(&res, align)?;
             cmd.env("GFX_RES", &screen);
             cmd.env("GFX_MODES", format!("{screen}@{fps}"));
         }
-        let mut child = cmd
-            .current_dir(launcher.parent().context("launcher directory")?)
+        cmd.current_dir(launcher.parent().context("launcher directory")?)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()?;
+            .stderr(Stdio::inherit());
+        #[cfg(target_os = "linux")]
+        if let Some(mut replica) = replica {
+            // Both sockets live in this replica's private directory. Never
+            // fall back to a public CID if its guest socket is not ready yet.
+            let (endpoint, control) = linux_copy_endpoints(replica.path(), port);
+            replica.spawn(cmd)?;
+            let until = Instant::now() + Duration::from_secs(60);
+            loop {
+                replica.ensure_alive()?;
+                match Self::attach(&endpoint, Some(control.clone())) {
+                    Ok(mut phone) => {
+                        replica.ensure_alive()?;
+                        phone.vm = Some(read_vm_meta(&vm));
+                        phone.startup = Startup::Started;
+                        phone._port_leases = locks;
+                        phone.worker = Some(Box::new(replica));
+                        return Ok((phone, port));
+                    }
+                    Err(e) if Instant::now() >= until => {
+                        return Err(e)
+                            .context("temporary Linux vphone did not answer QMP after 60s");
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(250)),
+                }
+            }
+        }
+        let mut child = cmd.spawn()?;
         #[cfg(windows)]
         if let Some(worker) = &worker {
             worker.arm(&mut child)?;
@@ -685,7 +762,7 @@ impl Vphone {
             _ => None,
         };
         let mut d = Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             worker: None,
             _port_leases: Vec::new(),
             paused: false,
@@ -1207,7 +1284,7 @@ mod tests {
         }
         let transport = TimedOut::default();
         let mut phone = Vphone {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             worker: None,
             _port_leases: Vec::new(),
             paused: false,

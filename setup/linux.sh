@@ -141,6 +141,33 @@ fi
 flock -xn "$disk_fd" || { echo "VM disk already in use: $VM" >&2; exit 1; }
 LOCK
     grep -Fqx '# Mobile Runner: VM disk locks' "$staged"
+    # Advertise disposable boots only for the known overlay layout. If its
+    # overlay disappears, never fall back to writing the symlinked template.
+    python3 -I -B - "$staged" <<'PY'
+from pathlib import Path
+import sys
+
+file = Path(sys.argv[1])
+source = file.read_text()
+signature = "# mobile-runner: disposable-linux-v1"
+branch = '''if [ -f "$VM/Disk.qcow2" ]; then
+  disk_pflash=(-drive "file=$VM/Disk.img,if=pflash,format=raw,readonly=on,file.locking=off")
+  disk_root=(-drive "file=$VM/Disk.qcow2,if=none,id=root-pci,format=qcow2")
+else
+'''
+if signature in source:
+    raise SystemExit("Expected the original upstream run-vphone.sh")
+if (source.count(branch) == 1 and '"${disk_pflash[@]}"' in source
+        and '"${disk_root[@]}"' in source and 'uds-path=$VSOCK_DIR/$CID.sock' in source):
+    guard = '''  if [[ ${MOBILE_VPHONE_DISPOSABLE:-0} == 1 ]]; then
+    echo "Temporary vphone has no writable overlay" >&2
+    exit 1
+  fi
+'''
+    file.write_text(source.replace(branch, signature + "\n" + branch + guard))
+else:
+    print("Unrecognized overlay or vsock layout. Temporary copies disabled.", file=sys.stderr)
+PY
     bash -n "$staged"
     chmod --reference="$launcher" "$staged"
     mv "$staged" "$dst/mobile-runner.sh"
@@ -160,6 +187,9 @@ LOCK
     exit 1
   fi
   echo "Configured $dst/mobile-runner.sh with $qemu"
+  if ! command -v qemu-img >/dev/null; then
+    echo "For temporary Linux copies, install qemu-img (qemu-utils on Debian) and use a vphone QEMU with virtio-vsock-uds-pci." >&2
+  fi
   echo "iOS is not bundled. Follow docs/SETUP.md and use ./setup/create-vm.sh from $dst to prepare your VM with Disk.img, nvram.bin, ecid, config.plist and the boot ROMs."
   echo "Stop the VM before launching it in Studio. Put the VM directory under $dst/vms or set MOBILE_VPHONE_VMS to its path."
   ;;

@@ -98,6 +98,23 @@ the runner that owns the session. This controls the wait for one `apps.launch`
 reply (1–300 seconds, default 90). Screen preparation has its own timeout.
 Inspect the display if a reply times out. The runner never repeats the launch.
 
+On a prepared Windows or Linux host, install Pillow in a Python 3.10+ environment.
+Put the two test builds in `artifacts/counter.ipa` and `artifacts/counter.apk`.
+Start with an idle, powered-off raw vphone template and a working Android AVD.
+Choose an unused output directory for each run.
+
+```bash
+python tests/pair_vphone.py target/release/mobile-runner --phone /path/to/phone --out artifacts/vphone-pair-01
+```
+
+On Windows, append `.exe` to the runner path. The test pauses the iPhone only
+while Android starts and loads its counter. Both sessions must be running when
+the test checks both zeros, sends one matrix tap per device and checks both
+ones. The pixel reader recognizes only this demo's full-screen button and
+digit shapes. A successful response to an input command alone cannot pass.
+The directory keeps four original PNGs and a JSONL timeline. Windows idle
+sleep is inhibited during the run. Closing a laptop lid can interrupt the test.
+
 To check the two real local emulators together on a Mac with a configured Android SDK, an accelerated `MobileRunner` AVD, Appium XCUITest and a stopped disposable iPhone Simulator, run these commands from the repository root. Adjust the Android SDK versions for your installation.
 
 ```bash
@@ -220,11 +237,22 @@ In Studio select **Start Android + iOS**, choose **x86Sim** and use **Check x86S
 
 Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Studio refresh never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. The runner checks for a working input service when the engine reports its status. A locked phone needs your attention in x86Sim before launch. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point. For `wait_for` the adapter checks exact visible labels or identifiers in accessibility snapshots. This avoids substring matches such as “Not Saved” when testing for “Saved”. A cold app launch can take up to 300 seconds before a transport timeout. Never reissue a launch on a lost reply without checking the guest first.
 
-## Sharing a vphone template on Windows
+## Sharing a vphone template on Windows or Linux
 
 For an initial build on one drive, [vphone-windows 0.5.34](https://github.com/atomsprout/vphone-windows/blob/v0.5.34/app/vphone-make.ps1) checks for 80 GiB of free space for its new WSL distribution and 70 GiB for the Windows phone folder. Some of these files remain after setup. Once you have a working template, simultaneous test sessions can share it. Each uses extra space for private state and the blocks it writes. Leave room on the Windows temporary drive for those writes.
 
-The experimental **Start a temporary vphone copy** option is available when adding a Windows vphone or pairing it with Android. Run `mobile-runner setup ios` after updating the runner to regenerate its managed launcher. Start with a trusted, fully prepared, powered-off raw vphone folder. Close the standalone app first. Do not update, restore, move or export the template during tests.
+The experimental **Start a temporary vphone copy** option is available when adding a Windows or Linux vphone or pairing it with Android. Run `mobile-runner setup ios` after updating the runner to regenerate its managed launcher. Start with a trusted, fully prepared, powered-off raw vphone folder. Close the standalone app first. Do not update, restore, move or export the template during tests.
+
+Linux copies require `qemu-img` (Debian package `qemu-utils`), a vphone QEMU
+with `virtio-vsock-uds-pci`, and the protected overlay layout in the
+[upstream launcher](https://github.com/YahiaAngelo/vphone-linux/blob/main/run-vphone.sh).
+Check free space in `/tmp` for each VM's changes. On a tmpfs those writes
+consume memory. Each session has a private QCOW2 overlay, independent boot
+state and its own QMP and guest control sockets. The shared disk lock protects
+against concurrent writers using the managed launcher. The Linux tests use
+real overlays, synthetic disk data and mock QMP and guest services. They
+verify isolation and cleanup without starting iOS. The Windows counter test
+has also run against a real prepared guest.
 
 Each of these MCP calls uses `boot_vphone` with its own target. They can share one base. Use the same `path` and `disposable` fields inside `ios` with `start_pair`.
 

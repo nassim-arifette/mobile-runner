@@ -1592,6 +1592,7 @@
       </p>
       <pre class="code-box" id="vphoneStatus"></pre>
       <div id="vphoneCheck"></div>
+      <div class="hint-box" id="linuxVphoneHint" hidden></div>
       <div style="margin: 12px 0 4px; font-size: 12px; color: var(--muted)">
         1. On Windows, install vphone-windows. Run <code>mobile-runner setup ios</code> and follow its engine checks.<br />
         2. Prepare an iOS VM (<code>Disk.img</code>) with
@@ -1629,7 +1630,8 @@
       let discovered = {
         avds: [],
         adb: [],
-        windows: false,
+        disposableVphone: false,
+        linux: false,
         vphone: false,
         vphonePath: null,
         vms: [],
@@ -1849,10 +1851,10 @@
         }
       }
       const disposableHint = "Use a powered-off VM as the source. Each temporary copy reads the original disk without changing it. Stopping the copy or exiting Mobile Runner discards its changes.";
-      $("fDisposableHint").textContent = disposableHint;
+      const linuxVphoneHint = "Temporary copies on Linux need qemu-img and QEMU with VSOCK=uds. Run mobile-runner setup ios to configure the managed launcher.";
       function showDisposable(prefix, vphone) {
         const field = $(prefix + "Disposable");
-        field.disabled = $(prefix + "DisposableField").hidden = !discovered.windows || !vphone;
+        field.disabled = $(prefix + "DisposableField").hidden = !discovered.disposableVphone || !vphone;
         if (field.disabled) field.checked = false;
       }
       function renderBackendFields() {
@@ -2223,7 +2225,7 @@
             notify("Preinstalled WDA requires the iPhone UDID, iOS version and WDA base bundle ID.", true);
             return;
           }
-          if (backend === "boot_vphone" && discovered.windows && $("fDisposable").checked) {
+          if (backend === "boot_vphone" && discovered.disposableVphone && $("fDisposable").checked) {
             if (!args.path) {
               notify("Enter the source VM folder.", true);
               return;
@@ -2290,6 +2292,8 @@
               : "none (folder containing Disk.img)"),
           "vphoned protocol: native Rust (AF_VSOCK / Unix / TCP)",
         ];
+        $("linuxVphoneHint").hidden = !discovered.linux;
+        $("linuxVphoneHint").textContent = discovered.linux ? linuxVphoneHint : "";
         $("vphoneStatus").textContent = lines.join("\n");
         $("vphoneCheck").replaceChildren(...hostCheck("vphone"));
         $("vphoneDialog").showModal();
@@ -2367,6 +2371,7 @@
         if (!$("pairDisposable").disabled) {
           hint = $("pairDisposable").checked ? "Android also runs in a temporary copy. " + disposableHint
             : "Android uses a disposable copy. Changes on iOS persist. Choose a temporary copy to keep the original iPhone disk read-only.";
+          if (discovered.linux) hint += " " + linuxVphoneHint;
         }
         $("pairHint").textContent = issues.join(" ") || hint;
         $("submitPair").disabled = !!issues.length;
@@ -2393,7 +2398,7 @@
         const phone = $("pairIos").value;
         const ios = phone === "isim" ? { isim: $("pairIsim").value }
           : phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
-        if (ios.path && discovered.windows && $("pairDisposable").checked) ios.disposable = true;
+        if (ios.path && discovered.disposableVphone && $("pairDisposable").checked) ios.disposable = true;
         const args = { android_target, ios_target, avd: $("pairAvd").value, ios };
         if ($("pairStagger").checked) args.stagger_boot = true;
         pendingTargets.add(android_target);
@@ -2756,7 +2761,8 @@
             avds,
             avdDetails,
             adb,
-            windows: d.host?.os === "windows",
+            disposableVphone: linuxOrWindows,
+            linux: d.host?.os === "linux",
             vphone: !!d.vphone_launcher,
             vphonePath: d.vphone_launcher_path || null,
             vms: Array.isArray(d.vphone_vms) ? d.vphone_vms : [],
@@ -2767,9 +2773,10 @@
             simulators: Array.isArray(d.ios_simulators) ? d.ios_simulators : [],
             appium: !!d.appium_configured,
           };
+          $("fDisposableHint").textContent = discovered.linux ? disposableHint + " " + linuxVphoneHint : disposableHint;
           showDisposable("f", $("fBackend").value === "boot_vphone");
           for (const card of cards.values()) {
-            if (card.copyButton) card.copyButton.hidden = !discovered.windows;
+            if (card.copyButton) card.copyButton.hidden = !discovered.disposableVphone;
           }
           if (d.local_ios === "simulator") $("setupIphone").textContent = "Local iPhone setup · Xcode";
           $("setupX86sim").hidden = $("setupIsim").hidden = !linuxOrWindows;
@@ -3510,11 +3517,11 @@
           if (engine === "vphone") {
             if (c.disposable && profile) {
               c.copyButton = addAction("plus", "New copy from original", () => {
-                if (!discovered.windows) return;
+                if (!discovered.disposableVphone) return;
                 const next = nextName("vphone");
                 return startDevice("boot_vphone", { path: profile, target: next, disposable: true }, next);
               });
-              c.copyButton.hidden = !discovered.windows;
+              c.copyButton.hidden = !discovered.disposableVphone;
             }
             addAction("unlock", "Unlock screen", () => interact("vphone_unlock"));
             addAction("apps", "Installed apps", async () => {

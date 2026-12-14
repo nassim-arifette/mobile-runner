@@ -4,11 +4,12 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs::File,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(unix)]
@@ -20,6 +21,9 @@ const GUEST_PORT: u32 = 1339;
 const GUEST_UI_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const APPS_PAGE_SIZE: usize = 1000;
+const MAX_APP_PAGES: usize = 10;
+const MAX_APP_BYTES: usize = 16 * 1024 * 1024;
 const UPLOAD_CHUNK: usize = 256 * 1024;
 
 fn launch_timeout(value: Option<&str>) -> Result<Duration> {
@@ -222,6 +226,10 @@ fn percent_encode(s: &str) -> String {
 }
 
 fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
+    read_http_response_bounded(s, MAX_BODY_BYTES)
+}
+
+fn read_http_response_bounded(s: &mut dyn Read, limit: usize) -> Result<(u16, Vec<u8>)> {
     let mut s = BufReader::new(s);
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -258,8 +266,8 @@ fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
     }
     let len = content_length.context("missing Content-Length from vphoned")?;
     ensure!(
-        len <= MAX_BODY_BYTES,
-        "vphoned response exceeds {MAX_BODY_BYTES} bytes"
+        len <= limit,
+        "vphoned response exceeds remaining budget of {limit} bytes"
     );
     let mut body = vec![0u8; len];
     s.read_exact(&mut body)
@@ -339,6 +347,17 @@ impl Client {
     }
 
     pub fn rpc(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let mut budget = MAX_BODY_BYTES;
+        self.rpc_bounded(method, params, timeout, &mut budget)
+    }
+
+    fn rpc_bounded(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        budget: &mut usize,
+    ) -> Result<Value> {
         let payload = serde_json::to_vec(&json!({
             "method": method,
             "params": params,
@@ -353,8 +372,9 @@ impl Client {
         packet.extend_from_slice(&payload);
         s.write_all(&packet)?;
         s.flush()?;
-        let (_, body) = read_http_response(&mut *s)
+        let (_, body) = read_http_response_bounded(&mut *s, *budget)
             .with_context(|| format!("waiting for vphoned response to {method}"))?;
+        *budget -= body.len();
         let mut reply: Value =
             serde_json::from_slice(&body).context("invalid JSON from vphoned")?;
         if let Some(err) = reply.get("error").filter(|v| !v.is_null()) {
@@ -436,7 +456,118 @@ impl Client {
     }
 
     pub fn list_apps(&self) -> Result<Value> {
-        self.rpc("apps.list", json!({}), GUEST_UI_TIMEOUT)
+        self.list_apps_bounded(MAX_APP_BYTES)
+    }
+
+    fn list_apps_bounded(&self, mut budget: usize) -> Result<Value> {
+        let deadline = Instant::now() + GUEST_UI_TIMEOUT;
+        let mut fetch = |cursor: Option<&str>| {
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            ensure!(!timeout.is_zero(), "apps.list pagination timed out");
+            ensure!(budget > 0, "apps.list response byte budget exhausted");
+            let mut params = json!({"limit": APPS_PAGE_SIZE});
+            if let Some(cursor) = cursor {
+                params["cursor"] = json!(cursor);
+            }
+            self.rpc_bounded("apps.list", params, timeout, &mut budget)
+        };
+        let mut page = fetch(None)?;
+        // Older daemons returned an unpaged result. Leave its shape intact.
+        if page["next_cursor"].is_null()
+            && (page.get("truncated").is_none()
+                || (page["truncated"] == false && page.get("total").is_none()))
+        {
+            return Ok(page);
+        }
+        let key = ["apps", "applications", "items"]
+            .into_iter()
+            .find(|key| page[*key].is_array())
+            .context("apps.list missing app array")?;
+        let total = page["total"].as_u64().context("apps.list invalid total")?;
+        ensure!(
+            total <= (APPS_PAGE_SIZE * MAX_APP_PAGES) as u64,
+            "apps.list exceeds the {MAX_APP_PAGES}-page budget"
+        );
+        let mut cursors = HashSet::new();
+        let mut apps = Vec::new();
+        loop {
+            ensure!(
+                page["total"].as_u64() == Some(total),
+                "apps.list changed during pagination: inconsistent total"
+            );
+            let truncated = page["truncated"]
+                .as_bool()
+                .context("apps.list invalid truncated flag")?;
+            let batch = page
+                .get_mut(key)
+                .and_then(Value::as_array_mut)
+                .context("apps.list missing app array")?;
+            let count = batch.len();
+            ensure!(
+                count <= APPS_PAGE_SIZE,
+                "apps.list page exceeds {APPS_PAGE_SIZE} apps"
+            );
+            if apps.is_empty() {
+                apps = std::mem::take(batch);
+            } else {
+                apps.append(batch);
+            }
+            if let Some(value) = page.get("count") {
+                ensure!(
+                    value.as_u64() == Some(count as u64),
+                    "apps.list inconsistent page count"
+                );
+            }
+            let received = apps.len() as u64;
+            if !truncated {
+                ensure!(
+                    page["next_cursor"].is_null(),
+                    "apps.list unexpected final next_cursor"
+                );
+                ensure!(
+                    received == total,
+                    "apps.list changed during pagination: received {received} of {total} apps"
+                );
+                break;
+            }
+            let cursor = page
+                .get("next_cursor")
+                .context("apps.list missing next_cursor")?
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+                .context("apps.list invalid next_cursor")?;
+            ensure!(
+                cursors.insert(cursor.to_owned()),
+                "apps.list repeated next_cursor"
+            );
+            ensure!(
+                cursors.len() < MAX_APP_PAGES,
+                "apps.list exceeds the {MAX_APP_PAGES}-page budget"
+            );
+            ensure!(
+                count > 0 && received < total,
+                "apps.list changed during pagination: inconsistent partial page"
+            );
+            page = fetch(Some(cursor))?;
+        }
+        if !cursors.is_empty() {
+            // A cursor points into a fresh listing. A shift can repeat an
+            // entry even when total stayed constant. Keep distinct paths.
+            let mut seen = HashSet::new();
+            for app in &apps {
+                let id = app["bundle_id"]
+                    .as_str()
+                    .context("apps.list missing bundle_id")?;
+                let path = app["path"].as_str().or_else(|| app["bundle_path"].as_str());
+                ensure!(
+                    seen.insert((id, path)),
+                    "apps.list changed during pagination: repeated app"
+                );
+            }
+            page["count"] = json!(total);
+        }
+        page[key] = Value::Array(apps);
+        Ok(page)
     }
 
     // Recent vphoned builds expose accessibility and Unicode input directly.
@@ -739,6 +870,7 @@ mod tests {
         let addr = listener.local_addr()?;
 
         let server = thread::spawn(move || -> Result<()> {
+            let mut list_params = json!({"limit":1000});
             for (method, reply) in replies {
                 let (mut s, _) = listener.accept()?;
                 s.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -775,23 +907,133 @@ mod tests {
                     assert_eq!(v["method"], method);
                     if method == "screen.unlock" {
                         assert_eq!(v["params"], json!({}));
+                    } else if method == "apps.list" {
+                        assert_eq!(v["params"], list_params);
+                        if let Some(cursor) = reply["result"].get("next_cursor") {
+                            list_params["cursor"] = cursor.clone();
+                        }
                     }
                 }
                 if reply.is_null() {
                     continue; // Request arrived, but the reply was lost.
                 }
                 let resp = reply.to_string();
-                write!(
-                    s,
+                let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
                     resp.len(),
                     resp
-                )?;
+                );
+                s.write_all(response.as_bytes())?;
                 s.flush()?;
             }
             Ok(())
         });
         Ok((Client::new(Endpoint::Tcp(addr)), server))
+    }
+
+    fn app_guest(pages: Vec<Value>) -> Result<(Client, thread::JoinHandle<Result<()>>)> {
+        scripted_guest(
+            pages
+                .into_iter()
+                .map(|page| ("apps.list", json!({"id":1, "result":page})))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn app_list_fits_259_apps_in_one_call_and_preserves_legacy_replies() -> Result<()> {
+        let apps: Vec<_> = (0..259)
+            .map(|i| json!({"bundle_id":format!("app{i:03}")}))
+            .collect();
+        for reply in [
+            json!({"apps":apps,"count":259,"total":259,"truncated":false}),
+            json!({"apps":[]}),
+            json!({"apps":[],"truncated":false,"next_cursor":null}),
+            json!({"applications":[{"bundle_id":"demo"}],"legacy":true}),
+            json!([{"bundle_id":"old"}]),
+        ] {
+            let (client, server) = app_guest(vec![reply.clone()])?;
+            assert_eq!(client.list_apps()?, reply);
+            server.join().unwrap()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn app_list_passes_opaque_cursors_and_keeps_distinct_paths() -> Result<()> {
+        let a = json!({"bundle_id":"same","path":"/a"});
+        let b = json!({"bundle_id":"same","path":"/b"});
+        let (client, server) = app_guest(vec![
+            json!({"apps":[a],"count":1,"total":2,"truncated":true,"next_cursor":" opaque:/+A= "}),
+            json!({"apps":[b],"count":1,"total":2,"truncated":false}),
+        ])?;
+        assert_eq!(
+            client.list_apps()?,
+            json!({"apps":[a,b],"count":2,"total":2,"truncated":false})
+        );
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn app_list_rejects_bad_cursors_and_inconsistent_pages() -> Result<()> {
+        let reject = |pages, reason: &str| -> Result<()> {
+            let (client, server) = app_guest(pages)?;
+            let error = client.list_apps().unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            server.join().unwrap()?;
+            Ok(())
+        };
+        let mut first = json!({"apps":[{"bundle_id":"a"}],"total":3,"truncated":true});
+        reject(vec![first.clone()], "missing next_cursor")?;
+        for bad in [
+            Value::Null,
+            json!(42),
+            json!(""),
+            json!(" "),
+            json!("x".repeat(4097)),
+        ] {
+            first["next_cursor"] = bad;
+            reject(vec![first.clone()], "invalid next_cursor")?;
+        }
+        first["next_cursor"] = json!("c1");
+        reject(vec![first.clone(), first.clone()], "repeated next_cursor")?;
+        for last in [
+            json!({"apps":[{"bundle_id":"b"}],"total":2,"truncated":false}),
+            json!({"apps":[{"bundle_id":"b"}],"total":3,"truncated":false}),
+            json!({"apps":[{"bundle_id":"a"},{"bundle_id":"b"}],"total":3,"truncated":false}),
+        ] {
+            reject(vec![first.clone(), last], "changed during pagination")?;
+        }
+        first["count"] = json!(2);
+        reject(vec![first], "inconsistent page count")?;
+        Ok(())
+    }
+
+    #[test]
+    fn app_list_bounds_pages_and_combined_http_bytes() -> Result<()> {
+        let pages = (0..10).map(|i| json!({
+            "apps":[{"bundle_id":format!("app{i}")}],"total":11,"truncated":true,"next_cursor":i.to_string()
+        })).collect();
+        let (client, server) = app_guest(pages)?;
+        assert!(client
+            .list_apps()
+            .unwrap_err()
+            .to_string()
+            .contains("10-page budget"));
+        server.join().unwrap()?;
+
+        let first =
+            json!({"apps":[{"bundle_id":"a"}],"total":2,"truncated":true,"next_cursor":"b"});
+        let budget = json!({"id":1,"result":first}).to_string().len() + 4;
+        let (client, server) = app_guest(vec![
+            first,
+            json!({"apps":[{"bundle_id":"b"}],"total":2,"truncated":false}),
+        ])?;
+        let error = client.list_apps_bounded(budget).unwrap_err();
+        assert!(format!("{error:#}").contains("remaining budget of 4 bytes"));
+        server.join().unwrap()?;
+        Ok(())
     }
 
     #[test]

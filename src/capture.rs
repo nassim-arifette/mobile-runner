@@ -17,6 +17,55 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 impl Frame {
+    // vphoned can answer apps.list while the installation bar is still on
+    // screen. Inspect the borrowed QEMU pixels only, without decoding PNGs.
+    pub(crate) fn vphone_installing(&self) -> Result<bool> {
+        let Self::Ppm(bytes) = self else {
+            return Ok(false);
+        };
+        let (w, h, rgb) = ppm(bytes)?;
+        let (w, h) = (u64::from(w), u64::from(h));
+        if w < 300 || h < 600 || !(450 * h..=480 * h).contains(&(1000 * w)) {
+            return Ok(false);
+        }
+
+        // Positions in thousandths of the frame keep the same landmarks
+        // across display scales. ppm() has checked the exact pixel count.
+        let range = |x: u64, y: u64| {
+            let i = ((y * h / 1000 * w + x * w / 1000) * 3) as usize;
+            let (r, g, b) = (rgb[i], rgb[i + 1], rgb[i + 2]);
+            (r.min(g).min(b), r.max(g).max(b))
+        };
+        let black = |x, y| range(x, y).1 <= 16;
+        let mark = [(450, 480), (500, 480), (540, 480), (518, 447)];
+        let gaps = [(480, 447), (562, 480), (500, 540), (500, 580)];
+        if !mark.iter().all(|&(x, y)| range(x, y).0 >= 224)
+            || !gaps.iter().all(|&(x, y)| black(x, y))
+            || ![70, 250, 375, 675, 900]
+                .iter()
+                .all(|&y| (50..1000).step_by(100).all(|x| black(x, y)))
+        {
+            return Ok(false);
+        }
+
+        // A thin horizontal bar, white fill followed by a neutral gray track.
+        // Allow one blended sample at the boundary, and empty or full bars.
+        let bar = |y| {
+            let mut track = false;
+            black(170, y)
+                && black(830, y)
+                && (210..=790).step_by(20).all(|x| {
+                    let (lo, hi) = range(x, y);
+                    if hi - lo > 12 || lo < 56 || (track && hi > 100) {
+                        return false;
+                    }
+                    track |= lo < 224;
+                    black(x, y - 6) && black(x, y + 6)
+                })
+        };
+        Ok((558..=564).any(|y| bar(y) && bar(y + 2)))
+    }
+
     pub fn png(self) -> Result<Vec<u8>> {
         match self {
             Self::Png(bytes) => Ok(bytes),
@@ -153,6 +202,58 @@ pub fn encode(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Plain rectangles stand in for the bright areas of the startup screen.
+    fn progress_frame(mark: bool, fill: Option<usize>, track: [u8; 3]) -> Frame {
+        let mut bytes = b"P6\n320 700\n255\n".to_vec();
+        let header = bytes.len();
+        bytes.resize(header + 320 * 700 * 3, 0);
+        let pixels = bytes[header..].as_chunks_mut::<3>().0;
+        if mark {
+            for y in 324..360 {
+                pixels[y * 320 + 140..y * 320 + 176].fill([255; 3]);
+            }
+            for y in 308..318 {
+                pixels[y * 320 + 163..y * 320 + 170].fill([255; 3]);
+            }
+        }
+        if let Some(end) = fill {
+            for y in 392..395 {
+                let row = &mut pixels[y * 320..(y + 1) * 320];
+                row[62..end].fill([255; 3]);
+                row[end..258].fill(track);
+                if end < 258 {
+                    row[end] = [180; 3];
+                }
+            }
+        }
+        Frame::Ppm(bytes)
+    }
+
+    #[test]
+    fn vphone_detects_a_thin_progress_bar_at_any_fill() -> Result<()> {
+        for end in [62, 144, 258] {
+            assert!(progress_frame(true, Some(end), [77; 3]).vphone_installing()?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vphone_requires_the_mark_and_a_neutral_track() -> Result<()> {
+        assert!(!progress_frame(false, Some(144), [77; 3]).vphone_installing()?);
+        assert!(!progress_frame(true, None, [77; 3]).vphone_installing()?);
+        assert!(!progress_frame(true, Some(144), [77, 120, 77]).vphone_installing()?);
+        for level in [0, 77, 255] {
+            let mut bytes = b"P6\n320 700\n255\n".to_vec();
+            bytes.resize(bytes.len() + 320 * 700 * 3, level);
+            assert!(!Frame::Ppm(bytes).vphone_installing()?);
+        }
+        assert!(!Frame::Png(vec![]).vphone_installing()?);
+        assert!(Frame::Ppm(b"P6\n320 700\n255\n".to_vec())
+            .vphone_installing()
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn lossless_qemu_pixels() -> Result<()> {

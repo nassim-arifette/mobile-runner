@@ -49,7 +49,12 @@ class Qmp(socketserver.StreamRequestHandler):
             if name == "query-status":
                 result = {"status": "running"}
             elif name == "screendump":
-                Path(args["filename"]).write_bytes(b"P6\n100 200\n255\n" + bytes(60000))
+                frame = b"P6\n100 200\n255\n" + bytes(60000)
+                if hasattr(self.server, "folder"):
+                    display = self.server.folder / "display.ppm"
+                    if display.is_file():
+                        frame = display.read_bytes()
+                Path(args["filename"]).write_bytes(frame)
             elif name == "input-send-event":
                 self.server.calls.append(args["events"])
                 time.sleep(self.server.delay)
@@ -99,6 +104,46 @@ def worker(vm, qmp, vsock, smp, mem):
             print(folder, file=server.trace, flush=True)
             server.timeout = 30
             server.handle_request()
+
+
+def verify_installation(call, folder, trace):
+    # Same synthetic landmarks as capture.rs::tests::progress_frame.
+    header = b"P6\n320 700\n255\n"
+    pixels = bytearray(320 * 700 * 3)
+    for left, right, top, bottom, shade in ((140, 176, 324, 360, 255), (163, 170, 308, 318, 255),
+                                             (62, 144, 392, 395, 255), (144, 258, 392, 395, 77)):
+        for y in range(top, bottom):
+            start = (320 * y + left) * 3
+            pixels[start:(320 * y + right) * 3] = bytes([shade]) * ((right - left) * 3)
+    installing = header + pixels
+    clear = header + bytes(len(pixels))
+    display = folder / "display.ppm"
+    # The fake launcher names its trace after the QMP port. On Windows the
+    # disposable guest bridge listens on the next port.
+    with serve(Guest, int(trace.stem) + 1) as guest:
+        guest.apps = [{"bundle_id": "org.example.demo"}]
+        assert call("vphone_apps", target="first")["apps"] == guest.apps
+        # A single clear frame is not enough. The returning bar must block
+        # even after the original three-second settling period would expire.
+        for frame, timeout in ((installing, 1000), (clear, 1000), (installing, 3000)):
+            display.write_bytes(frame)
+            call("wait_ready", target="first", timeout_ms=timeout,
+                 expected_error="iOS installation screen has not cleared")
+        display.write_bytes(clear)
+        guest.migrating = True
+        assert call("wait_ready", target="first", timeout_ms=15000)["ok"]
+        # Only read-only RPCs and screen captures, including a final check
+        # of the app service after the display has stayed clear.
+        assert guest.calls[:6] == [("apps.list", {})] * 6, guest.calls
+        assert [method for method, _ in guest.calls[6:]] == ["setup.settle"] * 2, guest.calls
+        for _, params in guest.calls[6:]:
+            assert 0 < params["timeout_ms"] < 15000
+            assert params["poll_ms"] == 1000 and params["stable_polls"] == 2
+        # A warm session can check the app service immediately.
+        assert call("wait_ready", target="first", timeout_ms=1500)["ok"]
+        assert guest.calls[8:] == [("apps.list", {})]
+        commands = trace.read_text(encoding="utf-8").splitlines()[4:]
+        assert len(commands) >= 5 and set(commands) == {"screendump"}, commands
 
 
 def verify_disposable(binary):
@@ -173,6 +218,7 @@ def verify_disposable(binary):
                 assert sorted(s["target"] for s in sessions) == ["first", "second"]
                 for s in sessions:
                     assert s["disposable"] is True and base.samefile(s["profile"]), s
+                verify_installation(call, first, log1)
                 assert call("stop", target="first")["ok"]
                 assert log1.read_text(encoding="utf-8").splitlines()[-1] == "quit"
                 assert not first.exists() and second.is_dir()
@@ -229,13 +275,16 @@ class Guest(socketserver.StreamRequestHandler):
         if method == "ui.tree" and getattr(self.server, "disconnected", False):
             return
         results = {
-            "apps.list": {"apps": []},
+            "apps.list": {"apps": getattr(self.server, "apps", [])},
+            "setup.settle": {"settled": not getattr(self.server, "migrating", False)},
             "apps.launch": {"pid": 442, "frontmost_verified": True},
             "ui.tree": {"elements": [element], "count": 1},
             "input.paste": {"sent": 1, "method": "unicode"},
             "ui.tap_element": {"tapped": True, "element": element},
             "ui.wait": {"found": True, "element": element, "waited_ms": 300},
         }
+        if method == "setup.settle":
+            self.server.migrating = False
         if method == "input.button" or params.get("text") == "lost":
             return  # The guest received the request but its reply was lost.
         if params.get("text") == "absent":
@@ -249,8 +298,8 @@ class Guest(socketserver.StreamRequestHandler):
 
 
 @contextlib.contextmanager
-def serve(handler):
-    with socketserver.TCPServer(("127.0.0.1", 0), handler) as server:
+def serve(handler, port=0):
+    with socketserver.TCPServer(("127.0.0.1", port), handler) as server:
         server.calls = []
         server.endpoint = f"tcp:127.0.0.1:{server.server_address[1]}"
         threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()

@@ -19,6 +19,20 @@ impl<T: Read + Write + Send> Stream for T {}
 
 const QMP_TIMEOUT: Duration = Duration::from_secs(8);
 
+fn unsupported_settle(err: &anyhow::Error) -> bool {
+    let message = err.to_string().to_ascii_lowercase();
+    message.starts_with("vphoned setup.settle failed:")
+        && [
+            "unknown method",
+            "method not found",
+            "unsupported method",
+            "unknown_method",
+            "-32601",
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
+}
+
 /// Resolve the vphone launcher script (env var or default install inside MOBILE_RUNNER_HOME/vphone).
 pub fn find_launcher() -> Option<PathBuf> {
     if let Some(p) = env::var_os("MOBILE_VPHONE_LAUNCHER") {
@@ -402,6 +416,34 @@ fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)>
     bail!("QMP or control port unavailable; choose another port or use attach_vphone")
 }
 
+// An attached Linux guest may also have VM metadata via its CID. Only the
+// session that booted a VM checks installation progress or prepares its screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Startup {
+    Attached,
+    Started,
+    Installing,
+    Clearing(Instant),
+    Checked,
+}
+
+impl Startup {
+    fn needs_display(self) -> bool {
+        !matches!(self, Self::Attached | Self::Checked)
+    }
+
+    fn observe(&mut self, installing: bool, now: Instant) {
+        if !self.needs_display() {
+            return;
+        }
+        if installing {
+            *self = Self::Installing;
+        } else if *self == Self::Installing {
+            *self = Self::Clearing(now);
+        }
+    }
+}
+
 pub struct Vphone {
     #[cfg(windows)]
     worker: Option<Box<crate::vphone_worker::Worker>>,
@@ -410,9 +452,7 @@ pub struct Vphone {
     _port_leases: Vec<File>,
     pub paused: bool,
     pub vm: Option<Value>,
-    // An attached Linux guest may also have VM metadata via its CID.
-    // Only the session that actually booted the VM prepares its screen.
-    booted_here: bool,
+    startup: Startup,
     socket: BufReader<Box<dyn Stream>>,
     pending: bool,
     vphoned: Option<vphoned::Client>,
@@ -578,7 +618,7 @@ impl Vphone {
             match Self::attach(&endpoint, Some(control_id.to_string())) {
                 Ok(mut d) => {
                     d.vm = Some(read_vm_meta(&vm));
-                    d.booted_here = true;
+                    d.startup = Startup::Started;
                     d._port_leases = locks;
                     #[cfg(windows)]
                     if let Some(mut worker) = worker {
@@ -650,7 +690,7 @@ impl Vphone {
             _port_leases: Vec::new(),
             paused: false,
             vm: None,
-            booted_here: false,
+            startup: Startup::Attached,
             socket: BufReader::new(stream),
             pending: false,
             vphoned,
@@ -677,7 +717,8 @@ impl Vphone {
     }
 
     pub fn launch(&self, bundle: &str) -> Result<()> {
-        self.guest()?.launch(bundle, self.booted_here)?;
+        self.guest()?
+            .launch(bundle, self.startup != Startup::Attached)?;
         Ok(())
     }
 
@@ -685,9 +726,74 @@ impl Vphone {
         self.guest()?.list_apps()
     }
 
-    pub fn wait_ready(&self, timeout: Duration) -> Result<()> {
-        let guest = self.guest()?;
+    pub fn wait_ready(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
+        self.wait_apps(deadline)?;
+        if !self.startup.needs_display() {
+            return Ok(());
+        }
+
+        // On a fresh restore apps.list can already return hundreds of apps.
+        // Everything below is read-only. Never replay a launch, unlock or tap.
+        // Older daemons lack setup.settle and can still show the progress bar.
+        loop {
+            self.capture()?;
+            let delay = match self.startup {
+                Startup::Installing => Duration::from_secs(8),
+                Startup::Clearing(since) => {
+                    let remaining = Duration::from_secs(3).saturating_sub(since.elapsed());
+                    if remaining.is_zero() {
+                        self.wait_apps(deadline)?;
+                        break;
+                    }
+                    remaining
+                }
+                _ => break,
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left <= delay {
+                thread::sleep(left);
+                bail!("vphoned app service not ready: iOS installation screen has not cleared");
+            }
+            thread::sleep(delay);
+        }
+        self.wait_migration(deadline)?;
+        self.startup = Startup::Checked;
+        Ok(())
+    }
+
+    fn wait_migration(&self, deadline: Instant) -> Result<()> {
+        let guest = self.guest()?;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // Two samples at least a second apart, with transport headroom.
+            ensure!(
+                left >= Duration::from_secs(3),
+                "vphoned app service not ready: allow more time to check iOS migration"
+            );
+            let budget = left.min(Duration::from_secs(35));
+            let params = json!({
+                "timeout_ms": budget.as_millis() - 1500,
+                "poll_ms": 1000, "stable_polls": 2
+            });
+            let started = Instant::now();
+            match guest.rpc("setup.settle", params, budget) {
+                Ok(reply) if reply["settled"] == true => return Ok(()),
+                Ok(reply) if reply["settled"] == false => {
+                    // Bound the poll rate even if a daemon returns immediately.
+                    thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
+                }
+                Ok(_) => bail!("invalid vphoned setup.settle response"),
+                Err(e) if unsupported_settle(&e) => return Ok(()),
+                Err(e) => {
+                    return Err(e).context("vphoned app service not ready: checking iOS migration")
+                }
+            }
+        }
+    }
+
+    fn wait_apps(&self, deadline: Instant) -> Result<()> {
+        let guest = self.guest()?;
         let mut interval = Duration::from_millis(250);
         // QMP becomes available well before iOS does. Probe a read-only RPC,
         // never the caller's install, launch or input operation.
@@ -808,7 +914,9 @@ impl Vphone {
 
     pub fn booting(&self) -> bool {
         // The firmware exposes a placeholder VGA framebuffer until iOS starts its display.
-        self.size == (640, 480) && self.attached_at.elapsed() < Duration::from_secs(600)
+        let elapsed = self.attached_at.elapsed();
+        (self.size == (640, 480) && elapsed < Duration::from_secs(600))
+            || (self.startup == Startup::Installing && elapsed < Duration::from_secs(3600))
     }
     pub fn pause(&mut self) -> Result<()> {
         if !self.paused {
@@ -840,12 +948,18 @@ impl Vphone {
             if let Ok(bytes) = capture::read(&self.screendump("ppm")?) {
                 let (w, h, _) = capture::ppm(&bytes)?;
                 self.size = (w, h);
-                return Ok(capture::Frame::Ppm(bytes));
+                let frame = capture::Frame::Ppm(bytes);
+                if self.startup.needs_display() {
+                    self.startup
+                        .observe(frame.vphone_installing()?, Instant::now());
+                }
+                return Ok(frame);
             }
         }
         let bytes = capture::read(&self.screendump("png")?)?;
         let r = png::Decoder::new(bytes.as_slice()).read_info()?;
         self.size = (r.info().width, r.info().height);
+        self.startup.observe(false, Instant::now());
         Ok(capture::Frame::Png(bytes))
     }
 
@@ -958,6 +1072,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migration_fallback_requires_an_unsupported_method() {
+        for error in [
+            "unknown method",
+            "method not found",
+            "unknown_method",
+            "-32601",
+        ] {
+            assert!(unsupported_settle(&anyhow::anyhow!(
+                "vphoned setup.settle failed: {error}"
+            )));
+        }
+        for error in [
+            "vphoned setup.settle failed: busy",
+            "connection dropped",
+            "unknown method",
+        ] {
+            assert!(!unsupported_settle(&anyhow::anyhow!("{error}")));
+        }
+    }
+
+    #[test]
+    fn installation_must_stay_clear_across_repeated_waits() {
+        let now = Instant::now();
+        let mut startup = Startup::Started;
+        startup.observe(false, now);
+        assert_eq!(startup, Startup::Started);
+        startup.observe(true, now);
+        assert_eq!(startup, Startup::Installing);
+        startup.observe(false, now);
+        let later = now + Duration::from_secs(2);
+        startup.observe(false, later);
+        assert_eq!(startup, Startup::Clearing(now));
+        startup.observe(true, later);
+        startup.observe(false, later);
+        assert_eq!(startup, Startup::Clearing(later));
+        for state in [Startup::Attached, Startup::Checked] {
+            let mut unchanged = state;
+            unchanged.observe(true, now);
+            assert_eq!(unchanged, state);
+            assert!(!unchanged.needs_display());
+        }
+    }
+
+    #[test]
     fn discover_registered_phones_and_ignore_partial_copies() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let base = dir.path();
@@ -1054,7 +1212,7 @@ mod tests {
             _port_leases: Vec::new(),
             paused: false,
             vm: None,
-            booted_here: false,
+            startup: Startup::Attached,
             socket: BufReader::new(Box::new(transport.clone())),
             pending: false,
             vphoned: None,

@@ -226,7 +226,7 @@ catalog! {
     clone_vphone(CloneVm)=>"Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
     start_android(Avd)=>"Boot an Android AVD and wait until ready. Pass read_only: true to launch additional concurrent instances of the same AVD.",
     start_ios(LocalIos)=>"Start local iOS. Use path for a prepared vphone VM (Windows: disposable=true shares a stopped template and discards changes on stop), x86sim for an existing x86Sim phone by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. For source compatibility use isim with a preset like iphone15, then install and launch an isim-built .app. Choose one engine.",
-    wait_ready(Ready)=>"Wait for the local vphoned app service after QMP connects. Call before installing on a cold iOS VM. Default 180s, max 600s. Android and Appium already wait during startup.",
+    wait_ready(Ready)=>"Wait for vphoned and the recognized first-boot installation screen to clear on a newly started iPhone. Default 180s, max 5400s. Repeat this read-only check after a timeout. Android and Appium already wait during startup.",
     attach_android(Serial)=>"Reuse a running Android emulator or device by exact adb serial.",
     boot_vphone(Vm)=>"Boot a local vphone VM folder containing Disk.img. Omit port to allocate automatically. Windows: disposable=true shares a stopped template read-only. Stop shuts down disposable instances and discards changes. Normal instances detach on stop.",
     attach_vphone(Endpoint)=>"Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock port, tcp:/unix:).",
@@ -1013,7 +1013,7 @@ impl Runner {
         }
     }
     fn wait_ready(&mut self, a: Ready) -> Result<Reply> {
-        let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(180000).min(600000).into());
+        let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(180_000).min(5_400_000).into());
         if let Device::Vphone(d) = self.current()? {
             d.wait_ready(timeout)?;
         }

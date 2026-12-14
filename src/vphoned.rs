@@ -22,6 +22,16 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const UPLOAD_CHUNK: usize = 256 * 1024;
 
+fn launch_timeout(value: Option<&str>) -> Result<Duration> {
+    let Some(value) = value else {
+        return Ok(GUEST_UI_TIMEOUT);
+    };
+    match value.parse::<u64>() {
+        Ok(seconds @ 1..=300) => Ok(Duration::from_secs(seconds)),
+        _ => bail!("MOBILE_VPHONE_LAUNCH_TIMEOUT_SECS must be between 1 and 300"),
+    }
+}
+
 trait Transport: Read + Write + Send {}
 impl<T: Read + Write + Send> Transport for T {}
 
@@ -397,6 +407,13 @@ impl Client {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
             "invalid iOS bundle identifier"
         );
+        // Validate before touching the display. Memory pressure on a paired
+        // host can delay the guest reply after the system accepted the launch.
+        let timeout = launch_timeout(
+            std::env::var("MOBILE_VPHONE_LAUNCH_TIMEOUT_SECS")
+                .ok()
+                .as_deref(),
+        )?;
         if prepare_screen {
             // A working apps.list can precede a usable display. The official
             // screen.unlock checks the current state and never gets a passcode.
@@ -410,11 +427,7 @@ impl Client {
                 "vphoned screen.unlock did not confirm an unlocked, active display"
             );
         }
-        let result = self.rpc(
-            "apps.launch",
-            json!({"bundle_id": bundle_id}),
-            GUEST_UI_TIMEOUT,
-        )?;
+        let result = self.rpc("apps.launch", json!({"bundle_id": bundle_id}), timeout)?;
         ensure!(
             result["frontmost_verified"] != false,
             "vphoned could not confirm that {bundle_id} reached the foreground"
@@ -624,6 +637,21 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn launch_wait_is_opt_in_and_bounded() -> Result<()> {
+        assert_eq!(launch_timeout(None)?, Duration::from_secs(90));
+        for seconds in [1, 210, 300] {
+            assert_eq!(
+                launch_timeout(Some(&seconds.to_string()))?,
+                Duration::from_secs(seconds)
+            );
+        }
+        for invalid in ["", "0", "301", "-1", "2s", "1.5"] {
+            assert!(launch_timeout(Some(invalid)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn uploads_stream_in_large_bounded_writes() -> Result<()> {

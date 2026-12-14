@@ -86,6 +86,18 @@ target/release/mobile-runner run examples/pair-counter.json artifacts/pair
 
 Set `ios.udid` in the first step to pick a specific Xcode device. For x86Sim, select `ios.x86sim` and supply a compatible simulator build. For vphone, select `ios.path` and substitute a compatible development IPA. Match the accessibility labels and build IDs in the scenario. Each engine has different build requirements.
 
+The macOS CI job packages the same UIKit counter for vphone in the separate
+`counter-iphoneos-arm64` artifact. To rebuild with Xcode installed, run
+`python3 tests/counter-ios/build_vphone.py`. On any host, check the downloaded
+fixture with `python tests/counter-ios/build_vphone.py --verify artifacts/counter.ipa`.
+The verifier checks the bundle and Mach-O platform. The IPA has no provisioning
+profile and is intended only for the test VM. Building it does not exercise iOS.
+
+For slow ARM64 translation, set `MOBILE_VPHONE_LAUNCH_TIMEOUT_SECS=210` on
+the runner that owns the session. This controls the wait for one `apps.launch`
+reply (1–300 seconds, default 90). Screen preparation has its own timeout.
+Inspect the display if a reply times out. The runner never repeats the launch.
+
 To check the two real local emulators together on a Mac with a configured Android SDK, an accelerated `MobileRunner` AVD, Appium XCUITest and a stopped disposable iPhone Simulator, run these commands from the repository root. Adjust the Android SDK versions for your installation.
 
 ```bash

@@ -35,6 +35,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Build and verify the arm64 iPhoneOS counter for local vphone tests
+        if: matrix.os == 'macos-15'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          xcodebuild -version
+          python tests/counter-ios/build_vphone.py
+          python tests/counter-ios/build_vphone.py --verify artifacts/counter.ipa
+      - name: Save the unprovisioned test app separately from Simulator products
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: counter-iphoneos-arm64
+          path: artifacts/counter.ipa
+          if-no-files-found: error
       - uses: actions/setup-node@v6
         with:
           node-version: '>=24.15.0 <25'

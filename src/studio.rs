@@ -6,6 +6,7 @@ use std::{
     io::Read,
     sync::{mpsc, Mutex},
     thread,
+    time::Duration,
 };
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 #[derive(Deserialize)]
@@ -30,6 +31,51 @@ pub struct Client {
     url: String,
     token: String,
 }
+
+fn joined_timeout(name: &str, args: &Value) -> Duration {
+    let default = Duration::from_secs(630);
+    // Match wait_ready's default and maximum in actions.rs. The transport
+    // must allow time to return the device result after the wait expires.
+    let wait = |args: &Value| {
+        Duration::from_millis(
+            args["timeout_ms"]
+                .as_u64()
+                .unwrap_or(180_000)
+                .min(5_400_000),
+        )
+    };
+    match name {
+        // A joined client may wait behind the entire Studio boot queue.
+        "start_android" | "start_pair" => Duration::from_secs((BOOT_QUEUE as u64 + 1) * 1800 + 60),
+        "start_ios" | "create_android_avd" => Duration::from_secs(3600),
+        "wait_ready" => default.max(wait(args) + Duration::from_secs(60)),
+        "run_matrix" => {
+            // Preserve the hour for other actions. The longest target sets
+            // the readiness budget because targets run in parallel.
+            let mut longest = Duration::ZERO;
+            if let (Some(targets), Some(steps)) =
+                (args["targets"].as_array(), args["steps"].as_array())
+            {
+                for target in targets.iter().take(8) {
+                    let mut total = Duration::ZERO;
+                    for step in steps.iter().take(100) {
+                        if step["name"] == "wait_ready"
+                            && step["only"]
+                                .as_array()
+                                .is_none_or(|only| only.contains(target))
+                        {
+                            total += wait(&step["arguments"]);
+                        }
+                    }
+                    longest = longest.max(total);
+                }
+            }
+            Duration::from_secs(3600) + longest
+        }
+        _ => default,
+    }
+}
+
 impl Client {
     pub fn from_env() -> Result<Self> {
         let link = std::env::var("MOBILE_STUDIO_URL")
@@ -45,10 +91,7 @@ impl Client {
                 && token.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid local Studio address"
         );
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(std::time::Duration::from_secs(630))
-            .build();
+        let agent = ureq::AgentBuilder::new().redirects(0).build();
         Ok(Self {
             agent,
             url: format!("http://{addr}/call"),
@@ -56,20 +99,11 @@ impl Client {
         })
     }
     pub fn call(&self, name: &str, args: Value) -> Result<Reply> {
-        let mut request = self
+        let request = self
             .agent
             .post(&self.url)
+            .timeout(joined_timeout(name, &args))
             .set("X-Mobile-Token", &self.token);
-        if matches!(name, "start_android" | "start_pair") {
-            // A joined client may wait behind the entire Studio boot queue.
-            // The timeout per boot is set on Studio, not this process.
-            let seconds = (BOOT_QUEUE as u64 + 1) * 1800 + 60;
-            request = request.timeout(std::time::Duration::from_secs(seconds));
-        } else if matches!(name, "run_matrix" | "start_ios" | "create_android_avd") {
-            // A matrix may span multiple independent device deadlines. Keep a
-            // finite transport timeout and never retry an ambiguous mutation.
-            request = request.timeout(std::time::Duration::from_secs(3600));
-        }
         let result = request.send_json(json!({"name":name,"arguments":args}));
         let r = match result {
             Ok(r) => r,
@@ -282,5 +316,33 @@ impl Studio {
             });
             drop(boots);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joined_readiness_allows_response_time_and_caps_large_waits() {
+        let timeout = |args| joined_timeout("wait_ready", &args).as_secs();
+        assert_eq!(timeout(json!({})), 630);
+        assert_eq!(timeout(json!({"timeout_ms": 600_000})), 660);
+        assert_eq!(timeout(json!({"timeout_ms": 5_400_000})), 5460);
+        assert_eq!(timeout(json!({"timeout_ms": u64::MAX})), 5460);
+    }
+
+    #[test]
+    fn joined_matrix_adds_serial_waits_on_the_longest_target() {
+        let args = json!({"targets": ["android", "ios"], "steps": [
+            {"name": "wait_ready", "arguments": {}},
+            {"name": "wait_ready", "only": ["ios"], "arguments": {"timeout_ms": 5_400_000}},
+            {"name": "wait_ready", "only": ["android"], "arguments": {"timeout_ms": 600_000}},
+            {"name": "wait_for", "arguments": {"timeout_ms": 60_000}}
+        ]});
+        assert_eq!(
+            joined_timeout("run_matrix", &args).as_secs(),
+            3600 + 180 + 5400
+        );
     }
 }

@@ -273,6 +273,48 @@ test("Guided tests can wait for a stable tap target on Android only", async () =
   assert.deepEqual((await copy()).steps.slice(2), [wait("Draft"), wait("Saved")]);
 });
 
+test("Guided tests budget the vphone readiness wait only when selected", async () => {
+  const sessions = [matrixSessions[0], matrixSessions[2]];
+  const ui = await studio(0, () => Response.json({
+    ok: true, results: sessions.map(({ target }) => ({ target, ok: true, completed: 2 })),
+  }), {}, sessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const [, phone] = $("matrixTargets").querySelectorAll("input");
+  $("matrixAndroidId").value = $("matrixIosId").value = "org.demo.app";
+  const minutes = $("matrixReadyMinutes");
+  assert.equal($("matrixReadyField").hidden, false);
+  assert.equal(minutes.disabled, false);
+  assert.equal(minutes.value, "10");
+  for (const invalid of ["", "0", "1.5", "91"]) {
+    minutes.value = invalid;
+    await $("copyScenario").onclick();
+    assert.match($("matrixStatus").textContent, /1 to 90/);
+    await $("matrixForm").onsubmit(submit);
+  }
+  assert.equal(ui.requests.length, 0);
+  assert.equal(ui.clipboard.text, undefined);
+  for (const limit of [1, 90]) {
+    minutes.value = String(limit);
+    await $("copyScenario").onclick();
+    const args = JSON.parse(ui.clipboard.text)[0].arguments;
+    assert.deepEqual(args.steps[0], { name: "wait_ready", arguments: { timeout_ms: limit * 60000 } });
+    await $("matrixForm").onsubmit(submit);
+    assert.deepEqual(ui.requests.at(-1).arguments, args);
+  }
+  minutes.value = "91";
+  $("matrixAdvanced").onclick();
+  assert.equal(minutes.disabled, true);
+  $("matrixGuided").onclick();
+  assert.equal(minutes.disabled, false);
+  phone.checked = false;
+  phone.onchange();
+  assert.equal(minutes.disabled, true);
+  assert.equal($("matrixReadyField").hidden, true);
+  await $("copyScenario").onclick();
+  assert.deepEqual(JSON.parse(ui.clipboard.text)[0].arguments.steps[0], { name: "wait_ready", arguments: {} });
+});
+
 test("Guided tests validate selected engines, launch installed apps, and scope log consent", async () => {
   const ui = await studio(0, () => Response.json({
     ok: true, report_error: "disk full", results: [{ target: "standby", ok: true, completed: 2 }],
@@ -309,7 +351,7 @@ test("Guided tests validate selected engines, launch installed apps, and scope l
   assert.deepEqual(ui.requests[0].arguments, {
     targets: ["standby"],
     steps: [
-      { name: "wait_ready", arguments: {} },
+      { name: "wait_ready", arguments: { timeout_ms: 600000 } },
       { name: "launch", arguments: { id: "com.example.demo" }, only: ["standby"] },
     ],
     evidence: { when: "always", logs: true, process: "MyApp" },

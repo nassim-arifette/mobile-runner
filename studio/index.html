@@ -1525,6 +1525,9 @@
                 </label>
               </div>
               <p class="matrix-help" id="matrixIosHint"></p>
+              <label class="field" id="matrixReadyField" hidden>Wait for vphone to be ready (1–90 minutes)
+                <input id="matrixReadyMinutes" type="number" min="1" max="90" step="1" required disabled />
+              </label>
             </div>
             <div class="matrix-fields matrix-checks">
               <label class="field">Wait for
@@ -2496,6 +2499,7 @@
         const engines = new Set(matrixChoices().map((i) => i.dataset.engine));
         $("matrixAndroid").hidden = !engines.has("Android");
         $("matrixStableTapField").hidden = matrixAdvanced || !engines.has("Android");
+        $("matrixReadyMinutes").disabled = $("matrixReadyField").hidden = matrixAdvanced || !engines.has("vphone");
         engines.delete("Android");
         $("matrixIos").hidden = !engines.size;
         const hints = {
@@ -2566,12 +2570,20 @@
           box.append(l);
         }
         $("matrixStableTap").checked = false;
+        $("matrixReadyMinutes").value = "10";
         matrixMode(false);
         $("matrixDialog").showModal();
       };
       $("cancelMatrix").onclick = () => $("matrixDialog").close();
       function guidedSteps(choices) {
-        const steps = [{ name: "wait_ready", arguments: {} }];
+        const ready = {};
+        if (choices.some((i) => i.dataset.engine === "vphone")) {
+          const minutes = Number($("matrixReadyMinutes").value);
+          if (!Number.isInteger(minutes) || minutes < 1 || minutes > 90)
+            throw new Error("Enter a whole number from 1 to 90 for the vphone wait in minutes.");
+          ready.timeout_ms = minutes * 60000;
+        }
+        const steps = [{ name: "wait_ready", arguments: ready }];
         const targets = { Android: [], Ios: [] };
         for (const platform of ["Android", "Ios"]) {
           const android = platform === "Android";

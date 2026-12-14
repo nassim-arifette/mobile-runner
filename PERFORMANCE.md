@@ -108,9 +108,13 @@ On the Windows Intel Core 7 350 PC, a cold Android 15 Pixel run with ordinary vi
 
 These are individual measurements of the [49-step revision](https://github.com/nassim-arifette/mobile-runner/blob/1914949d04cb8cebcb1484fd224a574540172ecf/examples/real-android-apps.json). Reader overhead, app startup and host load all contribute. The runs do not establish the cause of the earlier timeout or a success rate.
 
-A subsequent screenshot captured the last note while the window was still moving. Another run saved a title without its first character. The 54-step scenario now checks input focus before each text entry, confirms titles before submitting and waits for stable label bounds before each screenshot. The [optional checker](tests/public_apps.py) validates UI labels and checks the image dimensions, opacity and toolbar colors after the run.
+A subsequent screenshot captured the last note while the window was still moving. Another run saved a title without its first character. The 55-step scenario now checks the two-digit operand before multiplication, checks input focus before each text entry, confirms titles before submitting and waits for stable label bounds before each screenshot. The [optional checker](tests/public_apps.py) validates UI labels and checks the image dimensions, opacity and toolbar colors after the run.
 
-To run the current scenario, follow the [reader setup](README.md#speed-up-ui-reads-on-disposable-android-emulators) for the instrumentation runs. In PowerShell, use an English Android 15 AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
+On one failed Calculator launch, the final screen showed 2 × 7 instead of 12 × 7. Six additional Android 15 launches with window tracing all accepted the first digit. In one trace Android reported launch completion at 2.34 s, and the first sample with the same activity in both the focused and top opaque window fields ended at 3.92 s. The trace shows that focus and rendering can become ready at different times. It does not prove which event caused the earlier failure. On Windows, owned API 35 and 36 emulators with the instrumentation reader now use the same bounded foreground check after launch as API 37. The check adds no delay to subsequent individual taps.
+
+A further launch with that window check missed both digits. The Windows instrumentation profile on API 35 and 36 now also holds ADB taps for 55 ms. This adds a short dwell to each press and sends no extra taps. One run completed the 55 steps but returned an identical screen for three different apps. The graphics translator logged OpenGL errors and the screenshot checker rejected the run. With Intel host graphics and the emulator's Vulkan feature disabled, two cold runs completed all 55 steps and passed the four screenshot checks in 107.55 s and 113.31 s. This sample is too small to isolate the effect of Vulkan. Apps requiring Vulkan need a separate graphics profile.
+
+To reproduce the last two runs, follow the [reader setup](README.md#speed-up-ui-reads-on-disposable-android-emulators) and use Python 3.10+ with Pillow. In PowerShell, use a clean, light-theme English Android 15 Pixel AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
 
 ```powershell
 python -B tests/fetch_public_apks.py
@@ -120,9 +124,10 @@ $env:MOBILE_ANDROID_RAM_MB = '2048'
 $env:MOBILE_ANDROID_GPU = 'host'
 $env:MOBILE_ANDROID_QUICKBOOT = '0'
 $env:MOBILE_ANDROID_CONSOLE = '0'
-# Set MOBILE_ANDROID_UI_APK to 0 for the standard reader.
+$env:MOBILE_ANDROID_VULKAN = '0'
+$env:MOBILE_ANDROID_UI_APK = (Resolve-Path artifacts/mobile-runner-ui.apk).Path
 $out = 'artifacts/public-apps-' + (Get-Date -Format yyyyMMdd-HHmmss)
-target/release/mobile-runner.exe run examples/real-android-apps.json $out
+python -B tests/public_apps.py --runner target/release/mobile-runner.exe --out $out
 ```
 
 ### Keeping Android UI automation active

@@ -13,7 +13,7 @@ from fetch_public_apks import RELEASES, verify
 
 SCENARIO = Path(__file__).resolve().parents[1] / "examples/real-android-apps.json"
 CHECKS = [
-    (17, {"12×7", "84"}, (172, 170, 173)),
+    (18, {"12×7", "84"}, (172, 170, 173)),
     (17, {"SprintDemo", "Release 42 Mobile Runner"}, (254, 251, 255)),
     (17, {"MobileRunnerQA"}, (3, 169, 244)),
     (3, {"SprintDemo", "Release 42 Mobile Runner"}, (254, 251, 255)),

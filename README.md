@@ -192,7 +192,7 @@ Use SDK Command-line Tools 22.0 or later for decimal API levels. Version 12.0 ca
 
 On Windows, the runner uses ADB input and screenshots by default for new API 37 sessions. This avoids stale console frames observed with WHPX. Set `MOBILE_ANDROID_CONSOLE=1` before launch to try emulator console input and screenshots instead. The rendering GPU and the input transport can be selected independently.
 
-On API 37 and newer emulators started by Mobile Runner, Android can report boot completion or an accessible button while a window is still appearing. The runner checks for a stable foreground window at startup and after launching an activity. These checks are bounded so agents can still inspect permission dialogs. ADB taps on these guests use one stationary 55 ms touch. No tap is retried automatically. Use `wait_for` to verify the result in your app.
+On API 37 and newer emulators started by Mobile Runner, Android can report boot completion or an accessible button while a window is still appearing. The runner checks for a stable foreground window at startup and after launching an activity. ADB taps on these guests use one stationary 55 ms touch. On Windows the post-launch window check and 55 ms ADB tap also apply to API 35 and 36 emulators started with the optional instrumentation reader. Console input keeps its own timing. These checks are bounded so agents can still inspect permission dialogs. No tap is retried automatically. Use `wait_for` to verify the result in your app.
 
 ## Reuse a clean Android startup
 

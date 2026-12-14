@@ -1053,7 +1053,7 @@ fn restored_guest(uptime: &[u8], elapsed: Duration) -> bool {
         .is_some_and(|secs| secs.is_finite() && secs >= elapsed.as_secs_f64() + 30.0)
 }
 
-// A cold API 37 guest can publish its UI while a splash window is still on
+// A cold guest can publish its UI while a splash window is still on
 // top. Use the actual window identity, independent of launcher and locale.
 fn foreground_window<'a>(dump: &'a str, package: Option<&str>, restored: bool) -> Option<&'a str> {
     let field = |key: &str| dump.lines().find_map(|line| line.trim().strip_prefix(key));
@@ -1077,6 +1077,12 @@ fn foreground_window<'a>(dump: &'a str, package: Option<&str>, restored: bool) -
     package.is_none_or(|p| owner == p).then_some(focus)
 }
 
+fn needs_input_sync(owned: bool, api: Option<u32>, windows: bool, reader: bool) -> bool {
+    // On WHPX the first hierarchy can arrive before the main activity
+    // replaces the splash window. The stock reader already waits for idle.
+    owned && (api >= Some(37) || (windows && reader && api >= Some(35)))
+}
+
 pub struct Android {
     pub serial: String,
     pub info: DeviceInfo,
@@ -1093,6 +1099,15 @@ pub struct Android {
     last_input: Option<Instant>,
 }
 impl Android {
+    fn sync_input(&self) -> bool {
+        needs_input_sync(
+            self.owned.is_some(),
+            self.info.api,
+            cfg!(windows),
+            self.ui_reader.is_some(),
+        )
+    }
+
     pub fn attach(serial: String) -> Result<Self> {
         ensure!(!serial.is_empty(), "select an adb serial from devices");
         let mut device = Self {
@@ -1539,7 +1554,7 @@ impl Android {
                         && !started.contains("Status: timeout"),
                     "launch failed: {started}"
                 );
-                if self.owned.is_some() && self.info.api >= Some(37) {
+                if self.sync_input() {
                     self.settle_window(
                         Some(package),
                         Instant::now() + Duration::from_secs(4),
@@ -1667,7 +1682,7 @@ impl Android {
             self.last_input = Some(Instant::now());
             return Ok(());
         }
-        if self.owned.is_some() && self.info.api >= Some(37) {
+        if self.sync_input() {
             // Give the guest a complete press and release even under load.
             // A stationary swipe is one touch sequence, never a retry.
             return self.swipe(x, y, x, y, 55);
@@ -1980,6 +1995,20 @@ mod tests {
     }
 
     #[test]
+    fn extra_input_synchronization_is_limited_to_owned_emulators() {
+        for api in [Some(35), Some(36)] {
+            assert!(needs_input_sync(true, api, true, true));
+            assert!(!needs_input_sync(false, api, true, true));
+            assert!(!needs_input_sync(true, api, false, true));
+            assert!(!needs_input_sync(true, api, true, false));
+        }
+        assert!(needs_input_sync(true, Some(37), false, false));
+        assert!(!needs_input_sync(false, Some(37), true, true));
+        assert!(!needs_input_sync(true, Some(34), true, true));
+        assert!(!needs_input_sync(true, None, true, true));
+    }
+
+    #[test]
     fn foreground_window_excludes_transitions_and_other_apps() {
         fn ordinary<'a>(dump: &'a str, package: Option<&str>) -> Option<&'a str> {
             foreground_window(dump, package, false)
@@ -1997,6 +2026,13 @@ mod tests {
             None
         );
         assert_eq!(ordinary(&dump.replacen("123", "124", 1), None), None);
+        assert_eq!(
+            ordinary(
+                &format!("mCurrentFocus={window}\r\nmObscuringWindow=null\r\n"),
+                Some("org.demo")
+            ),
+            None
+        );
         assert_eq!(ordinary("mCurrentFocus=null", None), None);
     }
 

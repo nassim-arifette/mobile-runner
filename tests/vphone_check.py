@@ -11,6 +11,39 @@ from protocol import Agent, BINARY
 
 
 class CheckVm(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "vphone-linux engine registration")
+    def test_external_engine_discovery_does_not_execute_qemu(self):
+        from setup_launchers import LINUX, linux_qemu
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        engine = root / "External engine"
+        qemu = linux_qemu(engine)
+        (engine / "run-vphone.sh").write_text(LINUX)
+        phone = engine / "vms" / "External phone"
+        phone.mkdir(parents=True)
+        (phone / "Disk.img").touch()
+        env = dict(os.environ, HOME=tmp.name, MOBILE_RUNNER_HOME=str(root / "runner"),
+                   VSETUP_DEVICES=str(root / "empty"))
+        for key in ("MOBILE_VPHONE_LAUNCHER", "MOBILE_VPHONE_VMS", "ACCEL", "QEMU"):
+            env.pop(key, None)
+        subprocess.run([BINARY, "setup", "ios", "--use", engine], env=env, check=True,
+                       capture_output=True, timeout=15)
+        marker = root / "called"
+        qemu.write_text('#!/bin/sh\ntouch "$HOME/called"\nexit 1\n')
+
+        def check():
+            result = subprocess.check_output([BINARY, "check-vphone"], env=env, timeout=15)
+            report = json.loads(result)
+            self.assertEqual([item["name"] for item in report["phones"]], ["External phone"])
+            self.assertFalse(report["ready"])  # Only an empty file, never a bootable image.
+            return next(c for c in report["checks"] if c["name"] == "vphone-linux")
+
+        self.assertEqual(check()["level"], "ok")
+        self.assertFalse(marker.exists())
+        qemu.unlink()
+        self.assertEqual(check()["level"], "fail")
+
     @unittest.skipUnless(sys.platform == "linux", "vphone-linux library")
     def test_upstream_device_library_and_additional_search_paths(self):
         with tempfile.TemporaryDirectory() as home:

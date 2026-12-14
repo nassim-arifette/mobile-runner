@@ -52,7 +52,12 @@ impl Transport {
         let qemu = std::env::var_os("QEMU")
             .filter(|s| !s.is_empty())
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| base.join("qemu/build/qemu-system-aarch64"));
+            .unwrap_or_else(|| {
+                crate::vphone::linux_engine(launcher)
+                    .as_deref()
+                    .unwrap_or(base)
+                    .join("qemu/build/qemu-system-aarch64")
+            });
         let devices = output(
             Command::new(qemu)
                 .current_dir(base)

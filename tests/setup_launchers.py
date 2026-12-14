@@ -60,6 +60,25 @@ $drives = @(
 function Start-Process""")
 
 
+def linux_qemu(engine, *, machine="vresearch101", accel="tcg",
+               graphics="  resolution=<str>\n  process-isolation=<bool>", device="virtio-vsock-uds-pci"):
+    qemu = engine / "qemu/build/qemu-system-aarch64"
+    qemu.parent.mkdir(parents=True, exist_ok=True)
+    # Even an unknown device can return status zero with no properties.
+    qemu.write_text(f"""#!/bin/sh
+case "$*" in
+    '-machine help') echo '{machine} Test machine' ;;
+    '-accel help') echo 'Accelerators supported in QEMU binary:'
+               echo '{accel}' ;;
+    '-device apple-gfx-mmio,help') echo '{graphics}' ;;
+    '-device help') echo 'name "{device}", bus PCI' ;;
+    *) touch "$MOBILE_RUNNER_HOME/unexpected-qemu"; exit 42 ;;
+esac
+""")
+    qemu.chmod(0o700)
+    return qemu
+
+
 class LauncherTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -74,6 +93,13 @@ class LauncherTest(unittest.TestCase):
         self.env.pop("MOBILE_VPHONE_WINDOWS_DIR", None)
         self.env.pop("MOBILE_VPHONE_BASE", None)
         self.env.pop("QEMU", None)
+        self.env.pop("ACCEL", None)
+        if sys.platform.startswith("linux"):
+            # A missing launcher must never turn a fixture into a network request.
+            git = self.root / "git"
+            git.write_text('#!/bin/sh\ntouch "$MOBILE_RUNNER_HOME/git-called"\nexit 33\n')
+            git.chmod(0o700)
+            self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
         for vm in ("one", "two"):
             (self.root / vm).mkdir()
             (self.root / vm / "Disk.img").touch()
@@ -202,16 +228,82 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
             self.assertEqual((avds / f"{name}.ini").read_text().strip(), "target=android-" + version)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
-    def test_linux_reports_incompatible_qemu(self):
-        (self.root / "vphone/run-vphone.sh").write_text(LINUX)
-        qemu = self.root / "ordinary-qemu"
-        qemu.write_text("#!/bin/sh\necho 'virt Ordinary ARM virtual machine'\n")
-        qemu.chmod(0o700)
-        result = subprocess.run(["bash", SETUP / "linux.sh", "ios"], capture_output=True,
-                                env={**self.env, "QEMU": str(qemu)}, timeout=15)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"./setup/setup.sh", result.stderr)
-        self.assertEqual((self.root / "vphone/run-vphone.sh").read_text(), LINUX)
+    def test_linux_prebuilt_and_incompatible_qemu(self):
+        engine = self.root / "vphone"
+        (engine / ".git").rmdir()
+        linux_qemu(self.root / "vphone")
+        command = ["bash", SETUP / "linux.sh"]
+        managed = self.patch(command, "run-vphone.sh", LINUX)
+        original = managed.read_bytes()
+        # A failed refresh must keep the last working version, even if the
+        # upstream script has changed since we installed it.
+        updated = LINUX + "# newer launcher\n"
+        (engine / "run-vphone.sh").write_text(updated)
+        for options, accel, expected in [
+            ({"machine": "virt"}, "tcg", b"./build.sh"),
+            ({"accel": "kvm"}, "tcg", b"support tcg"),
+            ({"accel": "tcg"}, "kvm", b"support kvm"),
+            ({"graphics": ""}, "tcg", b"apple-gfx-mmio"),
+            ({"graphics": "  resolution=<str>"}, "tcg", b"process-isolation"),
+            ({"graphics": "  process-isolation=<bool>"}, "tcg", b"resolution"),
+            ({"device": "vhost-user-vsock-pci"}, "tcg", b"Missing guest control"),
+        ]:
+            with self.subTest(options=options, accel=accel):
+                linux_qemu(self.root / "vphone", **options)
+                result = subprocess.run(command + ["ios"], env=dict(self.env, ACCEL=accel),
+                                        capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertEqual(managed.read_bytes(), original)
+        linux_qemu(self.root / "vphone", accel="kvm")
+        subprocess.run(command + ["ios"], env=dict(self.env, ACCEL="kvm"), capture_output=True,
+                       check=True, timeout=15)
+        self.assertIn(b"# newer launcher", managed.read_bytes())
+        self.assertEqual((engine / "run-vphone.sh").read_text(), updated)
+        self.assertFalse((self.root / "git-called").exists())
+        self.assertFalse((self.root / "unexpected-qemu").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
+    def test_linux_use_external_engine_offline(self):
+        engine = self.root / "Runner's $(touch unexpected) & $HOME [engine]"
+        qemu = linux_qemu(engine)
+        source = engine / "run-vphone.sh"
+        source.write_text(LINUX.replace("exec cat", r'''
+QEMU=${QEMU:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/qemu/build/qemu-system-aarch64}
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+printf '%s\n' "$QEMU" "$root/qemu/pc-bios"
+'''))
+
+        def contents():
+            return {p: p.stat().st_mtime_ns for p in (engine, *engine.rglob("*"))}
+
+        before = contents()
+        dst = self.root / "vphone"
+        managed = dst / "mobile-runner.sh"
+        command = ["bash", SETUP / "linux.sh", "ios", "--use", engine.name]
+        for attempt in range(2):
+            subprocess.run(command, cwd=self.root, env=self.env, check=True, capture_output=True, timeout=15)
+            if attempt == 0:
+                first = managed.read_bytes()
+            self.assertEqual(managed.read_bytes(), first)
+        result = subprocess.check_output(["bash", managed, self.root / "one"], env=self.env,
+                                         cwd=dst, text=True, timeout=5)
+        self.assertEqual(result.splitlines(), [str(qemu), str(engine / "qemu/pc-bios")])
+        self.assertEqual(contents(), before)
+        self.assertFalse(any(self.root.rglob("unexpected")))
+        self.assertFalse((self.root / "unexpected-qemu").exists())
+
+        # Never replace the selected engine with a clone or a broken launcher.
+        bad = self.root / "incomplete"
+        linux_qemu(bad)
+        (bad / "run-vphone.sh").write_text(LINUX + "if bad syntax\n")
+        for args in [[], ["--use", bad]]:
+            result = subprocess.run(command[:3] + args, cwd=self.root, env=self.env,
+                                    capture_output=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(managed.read_bytes(), first)
+            self.assertFalse(list(dst.glob(".launcher.*")))
+        self.assertFalse((self.root / "git-called").exists())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_disposable_uses_readonly_firmware_and_requires_overlay(self):
@@ -223,10 +315,7 @@ else
   exit 4
 fi
 echo "${disk_pflash[@]}" "${disk_root[@]}" "uds-path=$VSOCK_DIR/$CID.sock"''')
-        qemu = self.root / "vphone/qemu/build/qemu-system-aarch64"
-        qemu.parent.mkdir(parents=True)
-        qemu.write_text("#!/bin/sh\necho 'vresearch101 Test machine'\n")
-        qemu.chmod(0o700)
+        linux_qemu(self.root / "vphone")
         marker = "# mobile-runner: disposable-linux-v1"
         unsupported = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh",
                                  source.replace(",readonly=on", ""))
@@ -247,6 +336,7 @@ echo "${disk_pflash[@]}" "${disk_root[@]}" "uds-path=$VSOCK_DIR/$CID.sock"''')
         self.assertIn(b"Disk.qcow2,if=none,id=root-pci,format=qcow2", args)
         launcher.unlink()
         dual = source + '''
+VSOCK=${VSOCK:-vhost}
 if [ "$VSOCK" = uds ]; then
   args+=(-device "virtio-vsock-uds-pci,guest-cid=$CID,uds-path=$VSOCK_DIR/$CID.sock")
 else
@@ -256,21 +346,17 @@ fi
         launcher = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh", dual)
         self.assertIn(auto, launcher.read_text())
         for device, expected in [("virtio-vsock-uds-pci", b"private Unix socket"),
-                                 ("vhost-vsock-pci", b"kernel vsock"),
-                                 ("vhost-user-vsock-pci", b"No supported temporary copy transport")]:
-            qemu.write_text("#!/bin/sh\n"
-                            "if [ \"$*\" = '-machine help' ]; then echo 'vresearch101 Test machine'; "
-                            f"else echo 'name \"{device}\", bus PCI'; fi\n")
+                                 ("vhost-vsock-pci", b"kernel vsock")]:
+            linux_qemu(self.root / "vphone", device=device)
             check = subprocess.run(["bash", SETUP / "linux.sh", "ios"], env=self.env,
                                    capture_output=True, timeout=15, check=True)
             self.assertIn(expected, check.stdout + check.stderr)
+            default = "uds" if device == "virtio-vsock-uds-pci" else "vhost"
+            self.assertIn("VSOCK=${VSOCK:-" + default + "}", launcher.read_text())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_raw_and_overlay(self):
-        qemu = self.root / "vphone/qemu/build/qemu-system-aarch64"
-        qemu.parent.mkdir(parents=True)
-        qemu.write_text("#!/bin/sh\necho 'vresearch101 Test machine'\n")
-        qemu.chmod(0o700)
+        linux_qemu(self.root / "vphone")
         launcher = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh", LINUX)
         self.run_vm, self.expected = ["bash", launcher], "2 4G"
         first = self.hold("one")

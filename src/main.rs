@@ -85,8 +85,7 @@ fn run() -> Result<()> {
                 "isim" => linux_engine::Engine::Isim.setup(&args.collect::<Vec<_>>())?,
                 "x86sim" => linux_engine::Engine::X86Sim.setup(&args.collect::<Vec<_>>())?,
                 _ => {
-                    if args.next().is_some() { bail!("use setup android or setup ios"); }
-                    proc::setup_script(&runtime)?;
+                    proc::setup_script(&runtime, &args.collect::<Vec<_>>())?;
                 }
             }
         }
@@ -158,7 +157,7 @@ fn run() -> Result<()> {
             result?;
         }
         Some("--version")=>println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
-        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | {} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]",build_ios::USAGE),
+        Some("--help")|Some("-h")=>println!("mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | setup ios --use LINUX_ENGINE_DIR | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | {} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]",build_ios::USAGE),
         Some(other)=>bail!("unknown command {other}; use --help")
     }
     Ok(())

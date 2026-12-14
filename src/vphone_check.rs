@@ -138,7 +138,13 @@ fn runtime(launcher: Option<&Path>) -> Value {
     let qemu = env::var_os("QEMU")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| "qemu/build/qemu-system-aarch64".into());
+        .unwrap_or_else(|| {
+            #[cfg(target_os = "linux")]
+            if let Some(engine) = launcher.and_then(vphone::linux_engine) {
+                return engine.join("qemu/build/qemu-system-aarch64");
+            }
+            "qemu/build/qemu-system-aarch64".into()
+        });
     let mut missing = vec![];
     if !available(&qemu) {
         missing.push("qemu-system-aarch64");

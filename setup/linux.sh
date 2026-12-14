@@ -108,14 +108,53 @@ ios)
     echo "Select an available iOS Simulator in Studio, or pass its UDID to start_ios. Install a runtime in Xcode if needed."
     exit 0
   fi
-  dst="$root/vphone"
-  if [[ ! -d "$dst/.git" ]]; then
+  # Never clone into, update or build in a caller-supplied installation.
+  # Keep all generated files under the runner's home, even for read-only engines.
+  unset CDPATH
+  dst="$(cd -- "$root" && pwd -P)/vphone"
+  engine=$dst
+  if [[ $# -gt 1 ]]; then
+    [[ $# == 3 && $2 == --use && -n $3 ]] || { echo "Use setup ios --use ENGINE_DIR" >&2; exit 2; }
+    engine=$(cd -- "$3" && pwd -P)
+  elif [[ ! -f "$dst/run-vphone.sh" ]]; then
+    if [[ -f "$dst/mobile-runner.sh" ]]; then
+      echo "Provide the existing engine directory with setup ios --use ENGINE_DIR." >&2
+      exit 1
+    fi
     git clone --depth 1 https://github.com/YahiaAngelo/vphone-linux.git "$dst"
   fi
+  [[ -f "$engine/run-vphone.sh" ]] || { echo "Missing run-vphone.sh in $engine" >&2; exit 1; }
+  mkdir -p "$dst"
+  # Match the working directory used for QEMU and the launcher at boot.
+  cd -- "$dst"
+  qemu=${QEMU:-"$engine/qemu/build/qemu-system-aarch64"}
+  if ! command -v "$qemu" >/dev/null || ! "$qemu" -machine help 2>/dev/null | grep -E '^vresearch101[[:space:]]' >/dev/null; then
+    echo "Missing or incompatible vphone QEMU at $qemu. For a prepared VM, install the engine dependencies and run ./build.sh from $engine. Rerun setup ios with the same options." >&2
+    exit 1
+  fi
+  accel=tcg
+  [[ ${ACCEL:-} != kvm ]] || accel=kvm
+  if ! "$qemu" -accel help 2>/dev/null | grep -Fx "$accel" >/dev/null; then
+    echo "This vphone QEMU does not support $accel. Check ACCEL and the QEMU build." >&2
+    exit 1
+  fi
+  # The runner always enables graphics, even for a headless Studio session.
+  # Some QEMU versions succeed on an unknown device help request.
+  graphics=$("$qemu" -device apple-gfx-mmio,help 2>/dev/null || true)
+  if ! grep -Eq '^[[:space:]]*resolution=' <<<"$graphics" ||
+     ! grep -Eq '^[[:space:]]*process-isolation=' <<<"$graphics"; then
+    echo "Missing apple-gfx-mmio resolution or process-isolation. Use the vphone QEMU built with reims-vgpu." >&2
+    exit 1
+  fi
+  devices=$("$qemu" -device help 2>/dev/null || true)
+  if [[ $devices != *'"virtio-vsock-uds-pci"'* && $devices != *'"vhost-vsock-pci"'* ]]; then
+    echo "Missing guest control. QEMU needs virtio-vsock-uds-pci or vhost-vsock-pci." >&2
+    exit 1
+  fi
   # Keep the upstream launcher intact for its own setup and VM creation tools.
-  if [[ -f "$dst/run-vphone.sh" ]]; then
+  prepare_vphone_launcher() {
     command -v flock >/dev/null || { echo "Install util-linux (flock) first." >&2; exit 1; }
-    launcher="$dst/run-vphone.sh"
+    launcher="$engine/run-vphone.sh"
     staged=$(mktemp "$dst/.launcher.XXXXXX")
     trap 'rm -f "$staged"' EXIT
     edits=()
@@ -143,12 +182,24 @@ LOCK
     grep -Fqx '# Mobile Runner: VM disk locks' "$staged"
     # Advertise disposable boots only for the known overlay layout. If its
     # overlay disappears, never fall back to writing the symlinked template.
-    python3 -I -B - "$staged" <<'PY'
+    python3 -I -B - "$staged" "$engine" "$dst" <<'PY'
 from pathlib import Path
+import shlex
 import sys
 
 file = Path(sys.argv[1])
 source = file.read_text()
+engine, dst = sys.argv[2:]
+prefix = "# mobile-runner: linux-engine "
+if prefix in source or any(c in engine for c in "\r\n"):
+    raise SystemExit("Expected an original launcher and a single-line engine path")
+if engine != dst:
+    # Keep upstream-relative QEMU, firmware data (-L) and helper paths intact.
+    # Run the managed copy from our writable directory for its diagnostic files.
+    first, rest = source.split("\n", 1)
+    original = shlex.quote(str(Path(engine) / "run-vphone.sh"))
+    rest = rest.replace('${BASH_SOURCE[0]}', '${mobile_runner_source}')
+    source = f"{first}\n{prefix}{engine}\nmobile_runner_source={original}\n{rest}"
 signature = "# mobile-runner: disposable-linux-v1"
 auto = "# mobile-runner: vsock-auto-linux-v1"
 branch = '''if [ -f "$VM/Disk.qcow2" ]; then
@@ -172,34 +223,32 @@ if (source.count(branch) == 1 and '"${disk_pflash[@]}"' in source
             and '"vhost-vsock-pci,guest-cid=$CID"' in source
             and '"virtio-vsock-uds-pci,guest-cid=$CID,uds-path=$VSOCK_DIR/$CID.sock"' in source):
         markers += "\n" + auto
-    file.write_text(source.replace(branch, markers + "\n" + branch + guard))
+    source = source.replace(branch, markers + "\n" + branch + guard)
 else:
     print("Unrecognized overlay or vsock layout. Temporary copies disabled.", file=sys.stderr)
+file.write_text(source)
 PY
+    # Upstream defaults to vhost. A UDS-only build cannot use that default
+    # for persistent boots. Disposable sessions select their own transport.
+    if [[ $devices != *'"vhost-vsock-pci"'* ]]; then
+      sed -i 's/^VSOCK=${VSOCK:-vhost}$/VSOCK=${VSOCK:-uds}/' "$staged"
+    fi
     bash -n "$staged"
-    chmod --reference="$launcher" "$staged"
-    mv "$staged" "$dst/mobile-runner.sh"
-  else
-    echo "Missing vphone-linux launcher in $dst." >&2
-    exit 1
-  fi
+    chmod 700 "$staged"
+    mv -T "$staged" "$dst/mobile-runner.sh"
+    trap - EXIT
+  }
+  prepare_vphone_launcher
   mkdir -p "$dst/vms"
-  if [[ -x "$dst/tools/check-host.sh" ]]; then
+  if [[ $# == 1 && -x "$dst/tools/check-host.sh" ]]; then
     echo "Checking Vulkan, RAM and vsock with vphone-linux's host check."
     "$dst/tools/check-host.sh" || echo "Review the host warnings before building or booting." >&2
   fi
-  qemu=${QEMU:-"$dst/qemu/build/qemu-system-aarch64"}
-  echo "See $dst/docs/SETUP.md for memory, Vulkan and vsock requirements."
-  if ! command -v "$qemu" >/dev/null || ! "$qemu" -machine help 2>/dev/null | grep -w vresearch101 >/dev/null; then
-    echo "Missing or incompatible vphone QEMU at $qemu. From $dst run ./setup/setup.sh to build it, then rerun setup ios. You can also set QEMU to a compatible binary." >&2
-    exit 1
-  fi
-  echo "Configured $dst/mobile-runner.sh with $qemu"
+  echo "Configured $dst/mobile-runner.sh with $qemu ($accel, apple-gfx-mmio). No VM booted."
   if ! command -v qemu-img >/dev/null; then
     echo "For temporary Linux copies, install qemu-img (qemu-utils on Debian)." >&2
   fi
   if grep -Fqx '# mobile-runner: disposable-linux-v1' "$dst/mobile-runner.sh"; then
-    devices=$("$qemu" -device help 2>/dev/null || true)
     if [[ $devices == *'"virtio-vsock-uds-pci"'* ]]; then
       echo "Temporary copy control uses a private Unix socket."
     elif [[ $devices == *'"vhost-vsock-pci"'* ]] &&
@@ -212,8 +261,8 @@ PY
       echo "No supported temporary copy transport detected. Check the vphone QEMU build and launcher." >&2
     fi
   fi
-  echo "iOS is not bundled. Follow docs/SETUP.md and use ./setup/create-vm.sh from $dst to prepare your VM with Disk.img, nvram.bin, ecid, config.plist and the boot ROMs."
-  echo "Stop the VM before launching it in Studio. Studio discovers ${VSETUP_DEVICES:-$HOME/vphone-setup-work/devices} and $dst/vms. Set MOBILE_VPHONE_VMS to include another directory."
+  echo "iOS is not bundled. Use check-vphone to check an authorized, prepared VM before starting it."
+  echo "Stop the VM before launching it in Studio. Studio discovers ${VSETUP_DEVICES:-$HOME/vphone-setup-work/devices} and $engine/vms. Set MOBILE_VPHONE_VMS to include another directory."
   ;;
 *) exit 2 ;;
 esac

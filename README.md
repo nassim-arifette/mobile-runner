@@ -15,7 +15,7 @@ For source tests on Windows and Linux, [set up isim](#test-from-source-without-a
 Apple's [Xcode agreement, section 2](https://www.apple.com/legal/sla/docs/xcode.pdf) and [Developer Program agreement, section 2.6](https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf#page=16) restrict use of its software on non-Apple hardware. Check the terms applicable to your use before preparing any images. Mobile Runner includes no Apple software. See the [Windows engine comparison](WINDOWS-IOS.md).
 
 1. Install a JDK (17 or later) and run `mobile-runner setup android` in a terminal to review the SDK terms. Windows also looks for a portable JDK in `%LOCALAPPDATA%\mobile-runner\jdk`. Check [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) before the first boot. Prepare the AVD once and close it cleanly for disposable runs. Set `MOBILE_AVD` to change the default profile for setup and `start_pair`.
-2. On Windows or Linux, choose [x86Sim](#using-x86sim) or vphone. For vphone on Windows, install vphone-windows from its official releases. The upstream project specifies a compatible Vulkan GPU with `VK_EXT_external_memory_host`, 16 GB RAM and WSL2 for image creation. Budget 150 GiB of free space for creation, plus space for Android. For vphone on Linux, run `mobile-runner setup ios`, follow the engine build instructions it prints, then rerun the command. On both hosts, use the upstream preparation tools, shut down the VM, run `mobile-runner setup ios` to configure the managed launcher and set `MOBILE_VPHONE_VMS` if needed. GPU and guest compatibility vary.
+2. On Windows or Linux, choose [x86Sim](#using-x86sim) or vphone. On Windows, install vphone-windows from its official releases and run `mobile-runner setup ios`. The upstream project specifies a compatible Vulkan GPU with `VK_EXT_external_memory_host`, 16 GB RAM and WSL2 for image creation. Budget 150 GiB of free space for creation, plus space for Android. On Linux, [register a built engine](#use-an-existing-vphone-linux-engine) or run `mobile-runner setup ios`, follow the engine build instructions it prints, then rerun the command. On both hosts, use a prepared, powered-off VM and set `MOBILE_VPHONE_VMS` if needed. GPU and guest compatibility vary.
 3. On macOS, install Xcode and an iOS Simulator runtime, Node.js and Appium, then run `mobile-runner setup ios` to check the simulator and install the XCUITest driver if missing. The driver uses loopback. Several simulators share the Appium process with distinct WDA ports and build caches. A simulator needs an app built for that simulator.
 4. Run `mobile-runner doctor` to see profiles. Open `mobile-runner studio` and choose **Start Android + iOS**. Select the local AVD and VM or simulator. Copy **Agent setup** to use these sessions from an MCP client. The URL grants access to the whole fleet. Keep it private.
 
@@ -51,10 +51,12 @@ Call `stop` per target. An owned Android emulator stops. A vphone session detach
 
 1. Start one or more local devices. Open **Run test** and select up to eight active targets.
 2. In **Guided**, supply an Android package name and/or iOS bundle ID. Give the local build path for each platform or leave it blank to launch an installed app. Use absolute paths when possible. Use **Advanced JSON** for per-device builds or more actions.
-3. Optionally enter a label to wait for, a control to tap and a result to verify. For the counter example use `Count 0`, `Count 0`, then `Count 1`. Each wait allows 30 seconds. Only the expected label verifies the outcome.
+3. If you select a vphone, choose how long to wait for its app service before installation (1–90 minutes, default 10). The test proceeds as soon as the service is ready. Optionally enter a label to wait for, a control to tap and a result to verify. For the counter example use `Count 0`, `Count 0`, then `Count 1`. Each label wait allows 30 seconds. Only the expected label verifies the outcome.
 4. Choose when to save screenshots, then run the test. Each target stops at its first error. Other targets continue. Use **Copy path** to locate the report, or **Copy scenario** to save the same test as a JSON file.
 
 To run the copied test on the existing sessions, set `MOBILE_STUDIO_URL` in the calling process to the full local URL from **Agent setup**, including the secret fragment. Keep it private. Run `mobile-runner run --join test.json`. The client reads the scenario locally and Studio resolves any relative build paths. The sessions remain available unless the scenario calls `stop`. The CLI writes the matrix result before exiting with an error on a failed assertion. After a lost connection inspect the device before retrying an action.
+
+The copied scenario keeps the vphone wait as `wait_ready.timeout_ms`. Joined CLI and MCP calls allow time for that wait, including inside a matrix. Check the deadline in your MCP client too. A client timeout can leave the test running in Studio.
 
 For MCP clients, use `run_matrix` with the copied arguments. The optional `evidence` object accepts `{"when":"failure","logs":false}` (the guided default) or `{"when":"always"}`. Omitting it disables both file output and per-step timings. A successful failure-only run creates no directory. Otherwise the response includes `report` pointing to `reports/run-*/report.json` inside `MOBILE_RUNNER_HOME`, by default `%LOCALAPPDATA%/mobile-runner` or `~/.local/share/mobile-runner`. Each selected target gets a PNG and optional log under the same session lock. Check `report_error`, `screenshot_error` and `log_error` separately from the step result. Step durations exclude evidence collection.
 
@@ -220,7 +222,7 @@ export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
 
 Use `start_pair` (disposable by default) or `start_android` with `"read_only":true`. Look for `"ui_reader":"instrumentation"` in the Android device info. The runner installs this APK only in its own temporary AVDs with local ADB, on API 26 or newer. It ignores the setting on persistent and attached devices. Use a clean test AVD and only an APK you trust. The reader can see UI content across apps. Avoid running another UI automation service on the same guest.
 
-The APK stays in the disposable guest until shutdown. Each build uses a fresh test signing key. If startup fails, check the guest and the reader build. Unset the variable or set it to `0` to return to stock UI reads on the next launch. See [measurements and limitations](PERFORMANCE.md).
+The APK stays in the disposable guest until shutdown. Each build uses a fresh test signing key. If startup fails, check the guest and the reader build. An early instrumentation exit means the reader stopped before accepting a connection, even if the shell status was zero. A socket timeout means the reader did not become available in time. The runner retries a rejected socket connection with increasing delays up to 400 ms. It sends the instrumentation command once. Unset the variable or set it to `0` to return to stock UI reads on the next launch. See [measurements and limitations](PERFORMANCE.md).
 
 ## Exercise three public Android applications
 
@@ -269,6 +271,25 @@ In Studio select **Start Android + iOS**, choose **x86Sim** and use **Check x86S
 
 Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Studio refresh never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. The runner checks for a working input service when the engine reports its status. A locked phone needs your attention in x86Sim before launch. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point. For `wait_for` the adapter checks exact visible labels or identifiers in accessibility snapshots. This avoids substring matches such as “Not Saved” when testing for “Saved”. A cold app launch can take up to 300 seconds before a transport timeout. Never reissue a launch on a lost reply without checking the guest first.
 
+## Use an existing vphone-linux engine
+
+Use the directory containing `run-vphone.sh` and `qemu/build/qemu-system-aarch64`. It can be a checkout or an extracted build. Keep the engine separate from the VM directory containing `Disk.img`. Use a trusted build because setup runs QEMU to inspect its capabilities.
+
+```bash
+mobile-runner setup ios --use "/opt/vphone-linux"
+mobile-runner check-vphone "/path/to/prepared/phone"
+```
+
+Registration works offline. Mobile Runner writes a managed launcher under its own home, keeps the original engine files in place and discovers phones under the engine's `vms` directory. Rerun the same `--use` command after an engine update. For a source checkout, install the [upstream dependencies](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/SETUP.md#2-install-the-dependencies) and run [`./build.sh`](https://github.com/YahiaAngelo/vphone-linux/blob/main/build.sh) there to build the emulator and graphics libraries. Image preparation is separate.
+
+Setup checks the `vresearch101` machine, the requested accelerator, the `apple-gfx-mmio` properties and a guest control device. An x86-64 Linux host uses TCG for this ARM guest. KVM accelerates the separate x86 Android emulator. A successful capability check cannot establish Vulkan compatibility, guest readiness or permission to use a given image.
+
+For an optional check with a real QEMU and no firmware image, run the following command on Linux. It uses a temporary runner home, instantiates the guest control device, attaches over a private QMP socket, verifies a VGA capture and detaches. This uses a generic ARM machine held before execution. It does not test iOS, the guest daemon or Metal rendering. Use the [paired counter](#run-the-same-test-on-android-and-iphone) for those guest checks when an authorized template is available.
+
+```bash
+python3 -B tests/linux_vphone_engine.py ./mobile-runner "/opt/vphone-linux"
+```
+
 ## Sharing a vphone template on Windows or Linux
 
 For an initial build on one drive, [vphone-windows 0.5.34](https://github.com/atomsprout/vphone-windows/blob/v0.5.34/app/vphone-make.ps1) checks for 80 GiB of free space for its new WSL distribution and 70 GiB for the Windows phone folder. Some of these files remain after setup. Once you have a working template, simultaneous test sessions can share it. Each uses extra space for private state and the blocks it writes. Leave room on the Windows temporary drive for those writes.
@@ -282,7 +303,7 @@ to check the files and shared memory available to the current user.
 
 Linux copies require `qemu-img` (Debian package `qemu-utils`), a vphone QEMU
 build and the protected overlay layout in the [upstream launcher](https://github.com/YahiaAngelo/vphone-linux/blob/main/run-vphone.sh).
-Run `mobile-runner setup ios` to refresh the managed launcher. When starting a
+Repeat the original setup command (including `--use` for external engines) to refresh the managed launcher. When starting a
 temporary copy, the runner checks the installed QEMU devices and prefers
 `virtio-vsock-uds-pci` with a private Unix socket. A build with only
 `vhost-vsock-pci` needs read/write access to `/dev/vhost-vsock` and Linux 5.3+
@@ -328,7 +349,7 @@ The file check reads launcher and bundle metadata, including the disk, NVRAM, EC
 - `mobile-runner setup android` — installs the Android SDK and creates the `MobileRunner` AVD.
 - `mobile-runner setup isim` and `mobile-runner setup x86sim` — install a Linux engine or register one with `--use`.
 - `mobile-runner build-ios` — compile a trusted project with the chosen local toolchain.
-- `mobile-runner setup ios` — checks platform prerequisites and configures the installed iOS engine.
+- `mobile-runner setup ios` — checks platform prerequisites and configures the installed iOS engine. On Linux, use `setup ios --use ENGINE_DIR` to register a trusted local build.
 - `mobile-runner doctor` — discovers Android AVDs, ADB devices, vphone launcher, local iOS VMs (`Disk.img`), and Appium.
 - `mobile-runner run examples/android-settings.json` — executes a JSON scenario from the CLI.
 

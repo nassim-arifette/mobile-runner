@@ -176,11 +176,21 @@ pub fn sdk_tool(dir: &str, name: &str) -> PathBuf {
     PathBuf::from(bin)
 }
 
-pub fn setup_script(runtime: &str) -> Result<()> {
+pub fn setup_script(runtime: &str, args: &[String]) -> Result<()> {
     anyhow::ensure!(
         matches!(runtime, "android" | "ios"),
         "choose android, ios, isim or x86sim"
     );
+    match args {
+        [] => {}
+        [flag, dir] if runtime == "ios" && flag == "--use" && !dir.is_empty() => {
+            anyhow::ensure!(
+                cfg!(target_os = "linux"),
+                "setup ios --use is for Linux hosts"
+            );
+        }
+        _ => bail!("use setup android, setup ios or setup ios --use LINUX_ENGINE_DIR"),
+    }
     let script = if cfg!(windows) {
         include_str!("../setup/windows.ps1")
     } else {
@@ -206,6 +216,7 @@ pub fn setup_script(runtime: &str) -> Result<()> {
     let result = cmd
         .arg(Path::new(&path))
         .arg(runtime)
+        .args(args)
         .env("MOBILE_RUNNER_HOME", home())
         .status()?;
     anyhow::ensure!(result.success(), "setup exited with {result}");

@@ -55,6 +55,17 @@ pub fn find_launcher() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+// setup ios --use keeps its managed script in the runner home. Read only the
+// generated header to locate the original tools and library without sourcing it.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_engine(launcher: &Path) -> Option<PathBuf> {
+    let file = File::open(launcher).ok()?;
+    let mut lines = BufReader::new(std::io::Read::take(file, 8192)).lines();
+    let header = lines.nth(1)?.ok()?;
+    let dir = Path::new(header.strip_prefix("# mobile-runner: linux-engine ")?);
+    dir.is_absolute().then(|| dir.to_owned())
+}
+
 fn read_vm_meta(canon: &Path) -> Value {
     let name = canon
         .file_name()
@@ -318,6 +329,10 @@ fn registered_phones(dir: &Path) -> Vec<PathBuf> {
 
 pub fn discover_vms() -> Vec<Value> {
     let mut roots = vec![home().join("vphone/vms"), home().join("vms")];
+    #[cfg(target_os = "linux")]
+    if let Some(engine) = find_launcher().as_deref().and_then(linux_engine) {
+        roots.push(engine.join("vms"));
+    }
     #[cfg(windows)]
     if let Some(local) = env::var_os("LOCALAPPDATA") {
         roots.push(PathBuf::from(local).join("vphone-windows"));

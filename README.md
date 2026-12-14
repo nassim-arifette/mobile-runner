@@ -56,7 +56,17 @@ Call `stop` per target. An owned Android emulator stops. A vphone session detach
 
 To run the copied test on the existing sessions, set `MOBILE_STUDIO_URL` in the calling process to the full local URL from **Agent setup**, including the secret fragment. Keep it private. Run `mobile-runner run --join test.json`. The client reads the scenario locally and Studio resolves any relative build paths. The sessions remain available unless the scenario calls `stop`. The CLI writes the matrix result before exiting with an error on a failed assertion. After a lost connection inspect the device before retrying an action.
 
-The copied scenario keeps the vphone wait as `wait_ready.timeout_ms`. Joined CLI and MCP calls allow time for that wait, including inside a matrix. Check the deadline in your MCP client too. A client timeout can leave the test running in Studio.
+For an Android APK, Guided waits up to 60 seconds for the package manager before installing. The iPhone keeps its own readiness budget. The copied scenario retains both waits. Joined CLI and MCP calls allow time for them, including inside a matrix. Check the deadline in your MCP client too. A client timeout can leave the test running in Studio.
+
+### Check Android before installation
+
+On a newly started emulator, `start_android` already waits for Android to report boot completion. When background services can lag behind, use this read-only step in a scenario, or pass its arguments to the MCP tool of the same name.
+
+```json
+[{"name":"wait_ready","arguments":{"target":"android","android":"package_manager","timeout_ms":60000}}]
+```
+
+The check requires boot completion and a successful lookup of the Android framework APK on the selected device. Use `"android":"foreground"` to also require two consecutive observations of the same focused window. This stricter check can time out on images that hide window details. It does not assert which app is open. Use `wait_for` for the expected control after launch. Omitting `android` keeps the existing behavior on Android. In a matrix, pass targets to `run_matrix` and use the step's `only` array to select specific targets.
 
 For MCP clients, use `run_matrix` with the copied arguments. The optional `evidence` object accepts `{"when":"failure","logs":false}` (the guided default) or `{"when":"always"}`. Omitting it disables both file output and per-step timings. A successful failure-only run creates no directory. Otherwise the response includes `report` pointing to `reports/run-*/report.json` inside `MOBILE_RUNNER_HOME`, by default `%LOCALAPPDATA%/mobile-runner` or `~/.local/share/mobile-runner`. Each selected target gets a PNG and optional log under the same session lock. Check `report_error`, `screenshot_error` and `log_error` separately from the step result. Step durations exclude evidence collection.
 
@@ -341,6 +351,8 @@ Mobile Runner opens `Disk.img` read-only, copies the boot configuration and auxi
 Choose **Setup & connections → Local iPhone setup · vphone → Check vphone files**, or check the selected VM in **Start Android + iOS**. The CLI command `mobile-runner check-vphone` and the MCP tool `check_vphone` report the same file checks. For an incomplete or unlisted copy, run `mobile-runner check-vphone "path/to/VM"` or supply the MCP `path` field. Inspect `ready`, individual `checks` and `phones` even if the command exits successfully. A diagnostic with `ready: false` indicates a missing or unverified requirement.
 
 The file check reads launcher and bundle metadata, including the disk, NVRAM, ECID and boot files referenced in XML configuration. It does not execute the launcher or create a VM. A custom launcher's dependencies require separate verification. A binary property list on Linux requires separate verification as well. A passing result says nothing about graphics, firmware rights, active locks or whether iOS actually boots. Use `wait_ready` after starting the VM.
+
+On Linux, check `shared_memory_sufficient` separately from file readiness. A value of `false` means the standard launcher's current `/dev/shm` space falls short for one guest. The corresponding check gives the available and required bytes. A value of `true` confirms only the mount capacity at that moment. A value of `null` means this check did not apply or could not determine the size. It does not estimate available physical RAM.
 
 ## Commands
 

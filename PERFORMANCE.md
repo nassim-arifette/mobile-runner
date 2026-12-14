@@ -22,7 +22,9 @@ For a combined test on a small Mac, run `tests/ios_simulator.py` with `--pair-an
 
 If Android leaves too little memory for WebDriverAgent to launch, set `IOS_TEST_FIRST=1` for this test. It keeps the prepared simulator running and opens the Xcode session before starting the read-only Android instance. The Intel CI job first installs and verifies the APK in a disposable Quick Boot template. With `IOS_TEST_ANDROID_PREINSTALLED=1`, the test launches the iOS app before restoring the Android copy with one vCPU. It then launches the Android app and requires both sessions to run the same `Count 0` check, single tap and `Count 1` check together in one `run_matrix`.
 
-On heavily oversubscribed hosts, `MOBILE_ANDROID_ADB_TIMEOUT_SECS` extends the timeout for shell commands, UI reads and captures on managed Android emulators from 15 seconds to at most 120. The Intel CI job uses 120. The setting does not affect attached devices.
+Managed Android emulators allow 15 seconds for normal ADB commands and 45 seconds for the `am start -W` activity launch report. A newly installed app can draw its first screen while Android is still preparing that report. A longer deadline does not delay a fast reply. An explicit `MOBILE_ANDROID_ADB_TIMEOUT_SECS` overrides both defaults (15–120 seconds). The Intel CI job uses 120. Attached devices keep their existing 15-second ADB command timeout.
+
+The Windows pair test checks Android's package manager before installing the APK. It still pauses iOS during Android setup, verifies the initial Android counter screen and waits for a live iOS service after resuming. Historical timings below include a fixed 26-second delay before installation. Compare the time from boot completion to verified UI and keep failed trials in the results.
 
 ### Windows memory usage with multiple devices
 

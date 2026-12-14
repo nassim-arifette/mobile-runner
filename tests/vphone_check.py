@@ -11,6 +11,15 @@ from protocol import Agent, BINARY
 
 
 class CheckVm(unittest.TestCase):
+    def assert_shared_memory(self, report):
+        row = next((c for c in report["checks"] if c["name"] == "Shared memory"), {})
+        if row and sys.platform == "linux" and os.sysconf("SC_PAGE_SIZE") > 0:
+            self.assertIn("available_bytes", row)
+            self.assertIn("required_bytes", row)
+        free, need = row.get("available_bytes"), row.get("required_bytes")
+        expected = None if free is None or need is None else free >= need
+        self.assertIs(report["shared_memory_sufficient"], expected)
+
     @unittest.skipUnless(sys.platform == "linux", "vphone-linux engine registration")
     def test_external_engine_discovery_does_not_execute_qemu(self):
         from setup_launchers import LINUX, linux_qemu
@@ -37,6 +46,7 @@ class CheckVm(unittest.TestCase):
             report = json.loads(result)
             self.assertEqual([item["name"] for item in report["phones"]], ["External phone"])
             self.assertFalse(report["ready"])  # Only an empty file, never a bootable image.
+            self.assert_shared_memory(report)
             return next(c for c in report["checks"] if c["name"] == "vphone-linux")
 
         self.assertEqual(check()["level"], "ok")
@@ -97,9 +107,10 @@ class CheckVm(unittest.TestCase):
                 # The two hosts sample available shared memory at different
                 # times. Validate their structure without assuming a fixed load.
                 for result in (report, other):
+                    self.assert_shared_memory(result)
+                    result.pop("shared_memory_sufficient")
                     for row in result["checks"]:
                         if row["name"] == "Shared memory":
-                            self.assertIn("available_bytes", row)
                             for key in ("available_bytes", "level", "detail", "fix"):
                                 row.pop(key, None)
                 self.assertEqual(report, other)
@@ -108,6 +119,13 @@ class CheckVm(unittest.TestCase):
                 self.assertEqual([], list(vm.iterdir()))
             finally:
                 owner.close()
+
+            launcher = Path(root) / "custom-launcher"
+            launcher.write_text("# custom launcher")
+            env["MOBILE_VPHONE_LAUNCHER"] = str(launcher)
+            data = subprocess.check_output([BINARY, "check-vphone", str(vm)],
+                                           env={**os.environ, **env}, timeout=15)
+            self.assertIsNone(json.loads(data)["shared_memory_sufficient"])
 
 
 if __name__ == "__main__":

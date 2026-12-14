@@ -10,6 +10,7 @@ use std::{
 };
 
 const LIMIT: usize = 64;
+const SHARED_MEMORY: &str = "Shared memory";
 const SETUP: &str =
     "Run mobile-runner setup ios after installing vphone, or set MOBILE_VPHONE_LAUNCHER.";
 const IMPORT: &str =
@@ -224,7 +225,6 @@ fn shared_memory_check(
     memory: Option<&str>,
     available: impl FnOnce() -> Option<u64>,
 ) -> Option<Value> {
-    const NAME: &str = "Shared memory";
     const MIB: u64 = 1 << 20;
     // run-vphone.sh uses a sealed memfd on hosts with 16 KiB or larger pages.
     if page_size >= 16 * 1024 {
@@ -232,7 +232,7 @@ fn shared_memory_check(
     }
     if page_size == 0 {
         return Some(row(
-            NAME,
+            SHARED_MEMORY,
             "warn",
             "Could not determine the host page size.",
             "Check whether the Linux launcher uses /dev/shm or memfd.",
@@ -242,19 +242,19 @@ fn shared_memory_check(
     let free = available();
     let mut check = match (required, free) {
         (None, _) => row(
-            NAME,
+            SHARED_MEMORY,
             "warn",
             "Cannot estimate /dev/shm usage for MOBILE_VPHONE_MEM.",
             "Use an explicit guest size such as 4G or 4096M.",
         ),
         (_, None) => row(
-            NAME,
+            SHARED_MEMORY,
             "warn",
             "Could not read available space in /dev/shm.",
             "Check the /dev/shm mount and its available capacity.",
         ),
         (Some(need), Some(have)) if have < need => row(
-            NAME,
+            SHARED_MEMORY,
             "warn",
             &format!(
                 "{} MiB available in /dev/shm, {} MiB required per iPhone.",
@@ -267,7 +267,7 @@ fn shared_memory_check(
             ),
         ),
         (Some(_), Some(have)) => row(
-            NAME,
+            SHARED_MEMORY,
             "ok",
             &format!(
                 "/dev/shm has enough space for one iPhone ({} MiB free).",
@@ -573,6 +573,11 @@ fn check_bundle(path: &Path) -> Value {
 }
 
 fn report(mut checks: Vec<Value>, paths: &[PathBuf]) -> Value {
+    // A warning can mean either a known shortfall or an unknown capacity.
+    let shared_memory_sufficient = checks
+        .iter()
+        .find(|row| row["name"] == SHARED_MEMORY)
+        .and_then(|row| Some(row["available_bytes"].as_u64()? >= row["required_bytes"].as_u64()?));
     let phones: Vec<Value> = paths.iter().take(LIMIT).map(|p| check_bundle(p)).collect();
     let any = phones.iter().any(|phone| phone["ready"] == true);
     if !any {
@@ -591,6 +596,7 @@ fn report(mut checks: Vec<Value>, paths: &[PathBuf]) -> Value {
     }
     json!({
         "schema": 1, "scope":"files_only",
+        "shared_memory_sufficient": shared_memory_sufficient,
         "ready": any && !checks.iter().any(|r| r["level"] == "fail"),
         "checks": checks, "phones": phones, "truncated": paths.len() > LIMIT
     })
@@ -669,15 +675,21 @@ mod tests {
         assert_eq!(low["available_bytes"], free);
         assert!(low["fix"].as_str().unwrap().contains("215 MiB"));
         let valid = fixture()?;
-        assert_eq!(report(vec![low], &[valid.path().to_owned()])["ready"], true);
-        for (bytes, level) in [
-            (0, "warn"),
-            (need - 1, "warn"),
-            (need, "ok"),
-            (need + 1, "ok"),
+        let result = report(vec![low], &[valid.path().to_owned()]);
+        assert_eq!(result["ready"], true);
+        assert_eq!(result["shared_memory_sufficient"], false);
+        for (bytes, level, sufficient) in [
+            (0, "warn", false),
+            (need - 1, "warn", false),
+            (need, "ok", true),
+            (need + 1, "ok", true),
         ] {
             let check = shared_memory_check(4096, Some("4096M"), || Some(bytes)).unwrap();
             assert_eq!(check["level"], level);
+            assert_eq!(
+                report(vec![check], &[])["shared_memory_sufficient"],
+                sufficient
+            );
         }
         Ok(())
     }
@@ -687,12 +699,21 @@ mod tests {
         for check in [
             shared_memory_check(0, None, || panic!("unknown backend")),
             shared_memory_check(4096, Some("bad"), || Some(u64::MAX)),
+            shared_memory_check(4096, Some("4096"), || Some(0)),
             shared_memory_check(4096, None, || None),
         ] {
             let item = check.unwrap();
             assert_eq!(item["level"], "warn");
             assert!(item["fix"].is_string());
+            assert_eq!(
+                report(vec![item], &[]).get("shared_memory_sufficient"),
+                Some(&Value::Null)
+            );
         }
+        assert_eq!(
+            report(vec![], &[]).get("shared_memory_sufficient"),
+            Some(&Value::Null)
+        );
         for size in [16384, 65536] {
             assert!(shared_memory_check(size, None, || panic!("memfd host")).is_none());
         }

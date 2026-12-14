@@ -1195,20 +1195,24 @@ fn restored_guest(uptime: &[u8], elapsed: Duration) -> bool {
 
 // A cold guest can publish its UI while a splash window is still on
 // top. Use the actual window identity, independent of launcher and locale.
-fn foreground_window<'a>(dump: &'a str, package: Option<&str>, restored: bool) -> Option<&'a str> {
+fn foreground_window<'a>(
+    dump: &'a str,
+    package: Option<&str>,
+    allow_wallpaper: bool,
+) -> Option<&'a str> {
     let field = |key: &str| dump.lines().find_map(|line| line.trim().strip_prefix(key));
     let focus = field("mCurrentFocus=")?;
     // Pixel Launcher is transparent. A restored home screen can keep the
     // wallpaper as the top opaque window indefinitely. Require the exact
     // focused window to own the wallpaper, with the screen fully awake.
-    let restored_home = restored
+    let visible_home = allow_wallpaper
         && package.is_none()
         && dump.contains("mScreenOnFully=true")
         && field("mWallpaperTarget=") == Some(focus)
         && field("mObscuringWindow=").is_some_and(|top| top.ends_with(".ImageWallpaper}"));
     if !focus.starts_with("Window{")
         || focus.contains("Splash Screen ")
-        || (!restored_home && field("mObscuringWindow=").is_some_and(|top| top != focus))
+        || (!visible_home && field("mObscuringWindow=").is_some_and(|top| top != focus))
         || dump.contains("mScreenOnFully=false")
     {
         return None;
@@ -1221,6 +1225,34 @@ fn needs_input_sync(owned: bool, api: Option<u32>, windows: bool, reader: bool) 
     // On WHPX the first hierarchy can arrive before the main activity
     // replaces the splash window. The stock reader already waits for idle.
     owned && (api >= Some(37) || (windows && reader && api >= Some(35)))
+}
+
+#[derive(Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Readiness {
+    PackageManager,
+    Foreground,
+}
+
+fn package_manager_ready(output: &str) -> bool {
+    let mut lines = output.lines().map(str::trim);
+    lines.next() == Some("1")
+        && lines
+            .next()
+            .is_some_and(|line| line.starts_with("package:/") && line.ends_with(".apk"))
+}
+
+fn command_timeout(owned: bool, configured: Option<&str>, launching: bool) -> Duration {
+    // A cold activity can reach its welcome screen while am start -W still
+    // waits for its launch report. Never send a second start to find out.
+    let seconds = if owned {
+        configured
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(if launching { 45 } else { 15 })
+    } else {
+        15
+    };
+    Duration::from_secs(seconds.clamp(15, 120))
 }
 
 pub struct Android {
@@ -1558,13 +1590,16 @@ impl Android {
         c
     }
     fn adb_timeout(&self) -> Duration {
-        let seconds = self.owned.as_ref().and_then(|_| {
+        self.command_timeout(false)
+    }
+    fn command_timeout(&self, launching: bool) -> Duration {
+        command_timeout(
+            self.owned.is_some(),
             std::env::var("MOBILE_ANDROID_ADB_TIMEOUT_SECS")
-                .ok()?
-                .parse::<u64>()
                 .ok()
-        });
-        Duration::from_secs(seconds.unwrap_or(15).clamp(15, 120))
+                .as_deref(),
+            launching,
+        )
     }
     pub fn text(&self, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8(self.execute(args, self.adb_timeout())?)?)
@@ -1607,6 +1642,52 @@ impl Android {
             "install failed: {text}"
         );
         Ok(())
+    }
+    // Explicit, read-only barrier for resource-constrained paired launches.
+    // Keep ordinary start_android and already-warm matrix calls unchanged.
+    pub fn wait_ready(&mut self, mode: Readiness, timeout: Duration) -> Result<()> {
+        let query = match mode {
+            Readiness::PackageManager => "getprop sys.boot_completed && pm path android",
+            Readiness::Foreground => {
+                "getprop sys.boot_completed && pm path android && dumpsys window displays"
+            }
+        };
+        let until = Instant::now() + timeout;
+        let mut last_window = None;
+        let mut waiting_for = "boot completion and package manager";
+        loop {
+            self.check()?;
+            let left = until.saturating_duration_since(Instant::now());
+            ensure!(
+                !left.is_zero(),
+                "Android readiness timed out waiting for {waiting_for}"
+            );
+            // Discard diagnostics and window titles from transient ADB failures.
+            let reply = self.execute(&["shell", query], left.min(Duration::from_secs(5)));
+            let text = reply.as_deref().ok().map(String::from_utf8_lossy);
+            let current = if let Some(output) = text.as_deref().filter(|s| package_manager_ready(s))
+            {
+                if matches!(mode, Readiness::PackageManager) {
+                    return Ok(());
+                }
+                waiting_for = "a stable foreground window";
+                // This check needs a visible window, not a particular app.
+                // A transparent launcher can own its wallpaper on any boot.
+                foreground_window(output, None, true)
+            } else {
+                waiting_for = "boot completion and package manager";
+                None
+            };
+            if current.is_some() && last_window.as_deref() == current {
+                return Ok(());
+            }
+            last_window = current.map(str::to_owned);
+            thread::sleep(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(200)),
+            );
+        }
     }
     // Best effort: OEM dumps may differ and a permission dialog may own
     // focus. Let the caller inspect those screens after the bounded wait.
@@ -1671,23 +1752,29 @@ impl Android {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$'))
             }) {
-                let started = self.text(&[
-                    "shell",
-                    "am",
-                    "start",
-                    // A cold app can expose its UI before receiving input.
-                    // Wait for the activity launch report before the first tap.
-                    "-W",
-                    "-a",
-                    "android.intent.action.MAIN",
-                    "-c",
-                    "android.intent.category.LAUNCHER",
-                    "-f",
-                    "0x10200000",
-                    "-n",
-                    &format!("'{component}'"),
-                    "2>&1",
-                ])?;
+                let started = String::from_utf8(
+                    self.execute(
+                        &[
+                            "shell",
+                            "am",
+                            "start",
+                            // A cold app can expose its UI before receiving input.
+                            // Wait for the activity launch report before the first tap.
+                            "-W",
+                            "-a",
+                            "android.intent.action.MAIN",
+                            "-c",
+                            "android.intent.category.LAUNCHER",
+                            "-f",
+                            "0x10200000",
+                            "-n",
+                            &format!("'{component}'"),
+                            "2>&1",
+                        ],
+                        self.command_timeout(true),
+                    )
+                    .context("wait for Android activity launch (am start -W)")?,
+                )?;
                 ensure!(
                     started.contains("Starting: Intent")
                         && !started.contains("Error:")
@@ -2146,6 +2233,36 @@ mod tests {
         assert!(!needs_input_sync(false, Some(37), true, true));
         assert!(!needs_input_sync(true, Some(34), true, true));
         assert!(!needs_input_sync(true, None, true, true));
+    }
+
+    #[test]
+    fn package_readiness_requires_boot_and_a_real_package_path() {
+        assert!(package_manager_ready(
+            "1\r\npackage:/system/framework/framework-res.apk\r\n"
+        ));
+        for reply in [
+            "0\npackage:/system/framework/framework-res.apk",
+            "1\n",
+            "1\nError: package service unavailable",
+            "1\npackage:broken.apk",
+            "1\npackage:/",
+            "1\nunavailable\npackage:/wrong.apk",
+        ] {
+            assert!(!package_manager_ready(reply), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn cold_launch_budget_applies_only_to_managed_activity_starts() {
+        let secs = |owned, setting, launch| command_timeout(owned, setting, launch).as_secs();
+        assert_eq!(secs(true, None, true), 45);
+        assert_eq!(secs(true, None, false), 15);
+        assert_eq!(secs(true, Some("30"), true), 30);
+        assert_eq!(secs(true, Some("30"), false), 30);
+        assert_eq!(secs(true, Some("2"), true), 15);
+        assert_eq!(secs(true, Some("500"), true), 120);
+        assert_eq!(secs(false, Some("120"), true), 15);
+        assert_eq!(secs(false, None, false), 15);
     }
 
     #[test]

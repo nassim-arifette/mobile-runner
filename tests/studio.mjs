@@ -195,7 +195,7 @@ test("Guided tests copy and run the same platform-scoped scenario, then show loc
   const args = {
     targets: ["qa <build>", "__proto__"],
     steps: [
-      { name: "wait_ready", arguments: {} },
+      { name: "wait_ready", arguments: { android: "package_manager", timeout_ms: 60000 } },
       { name: "install", arguments: { path: "C:\\Builds\\App 1.apk" }, only: ["qa <build>"] },
       { name: "launch", arguments: { id: "org.demo.a" }, only: ["qa <build>"] },
       { name: "install", arguments: { path: "counter.app" }, only: ["__proto__"] },
@@ -302,6 +302,17 @@ test("Guided tests budget the vphone readiness wait only when selected", async (
     await $("matrixForm").onsubmit(submit);
     assert.deepEqual(ui.requests.at(-1).arguments, args);
   }
+  $("matrixAndroidPath").value = "build/demo.apk";
+  await $("copyScenario").onclick();
+  const withApk = JSON.parse(ui.clipboard.text)[0].arguments;
+  assert.deepEqual(withApk.steps.slice(0, 3), [
+    { name: "wait_ready", arguments: { timeout_ms: 5400000 }, only: [sessions[1].target] },
+    { name: "wait_ready", arguments: { android: "package_manager", timeout_ms: 60000 }, only: [sessions[0].target] },
+    { name: "install", arguments: { path: "build/demo.apk" }, only: [sessions[0].target] },
+  ]);
+  await $("matrixForm").onsubmit(submit);
+  assert.deepEqual(ui.requests.at(-1).arguments, withApk);
+  $("matrixAndroidPath").value = "";
   minutes.value = "91";
   $("matrixAdvanced").onclick();
   assert.equal(minutes.disabled, true);
@@ -876,6 +887,21 @@ test("vphone checks run only on request, and the selected VM is scoped to the cu
   $("pairIos").onchange();
   assert.equal($("pairVphoneCheck").hidden, true);
   assert.deepEqual(ui.requests.map((req) => req.name), Array(3).fill("check_vphone"));
+});
+
+test("vphone file readiness and Linux shared memory are separate checks", async () => {
+  for (const sufficient of [true, false, null]) {
+    const ui = await studio(0, () => Response.json({
+      ready: true, shared_memory_sufficient: sufficient, checks: [], phones: [],
+    }), { ...prepared, vphone_launcher: true });
+    const $ = ui.document.getElementById;
+    await $("setupIphone").onclick();
+    const [check, report] = $("vphoneCheck").children;
+    await check.onclick();
+    const message = report.children[0].textContent;
+    assert.match(message, /File checks passed/);
+    assert.equal(message.includes("/dev/shm"), sufficient === false);
+  }
 });
 
 test("x86Sim can inspect a build with no active phone and ignores stale responses", async () => {

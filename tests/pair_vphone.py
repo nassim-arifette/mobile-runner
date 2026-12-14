@@ -120,6 +120,7 @@ class Trial:
 
     def observe(self, target, expected, timeout):
         deadline = time.monotonic() + timeout
+        delay = 0.15 if target == "android" else 0.3
         while True:
             frame = self.call("screenshot", target)
             count = read_count(frame, target)
@@ -135,7 +136,10 @@ class Trial:
             if count is not None and count > expected or time.monotonic() >= deadline:
                 (self.out / f"unexpected-{target}.png").write_bytes(frame)
                 raise RuntimeError(f"{target} expected Count {expected}, observed {count}")
-            time.sleep(2)
+            # Fast frames need no fixed wait. Back off when a guest is busy
+            # so a slow resume does not trigger a stream of full-screen reads.
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
+            delay = min(delay * 2, 2)
 
     def check_pair(self, expected):
         states = self.call("sessions")
@@ -187,7 +191,7 @@ class Trial:
         if android.get("owned") is not True:
             raise RuntimeError("Expected a runner-owned Android emulator")
         self.log("booted", target="android", api=android.get("info", {}).get("api"))
-        time.sleep(26)
+        self.call("wait_ready", "android", android="package_manager", timeout_ms=60_000)
         self.call("install", "android", path=str(args.apk.resolve()))
         self.call("launch", "android", id=APP)
         self.observe("android", 0, 60)
@@ -204,7 +208,6 @@ class Trial:
                 {r["target"] for r in result["results"] if r["ok"] and r["completed"] == 1}
                 != set(TARGETS)):
             raise RuntimeError("One or more taps failed")
-        time.sleep(2)
         self.check_pair(1)
         self.log("pair_verified", elapsed=round(time.monotonic() - start, 3))
         for target in TARGETS:

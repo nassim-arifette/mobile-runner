@@ -63,6 +63,8 @@ class Fixture(Trial):
         self.calls = []
         self.count = 0
         self.fail_resume_check = False
+        self.fail_android_check = False
+        self.stale_frames = {}
         self.duplicate = False
         self.resize = False
 
@@ -79,6 +81,10 @@ class Fixture(Trial):
             return {"owned": True}
         if name == "vphone_apps":
             return {"apps": [{"bundle_id": APP}]}
+        if name == "wait_ready" and target == "android":
+            assert args == {"android": "package_manager", "timeout_ms": 60_000}
+            if self.fail_android_check:
+                raise TimeoutError("Android package manager unavailable")
         if name == "wait_ready" and ("resume_device", "ios") in self.calls and self.fail_resume_check:
             raise TimeoutError("guest still suspended")
         if name == "sessions":
@@ -88,6 +94,9 @@ class Fixture(Trial):
                     {"target": "ios", "engine": "vphone", "paused": False, "disposable": True}]
         if name == "screenshot":
             width = 432 if target == "android" or self.duplicate else 860
+            if self.count and self.stale_frames.get(target, 0):
+                self.stale_frames[target] -= 1
+                return bytes(16) + struct.pack(">IIB", width, 768, 0)
             if self.resize and self.count:
                 width += 1
             return bytes(16) + struct.pack(">IIB", width, 768, self.count)
@@ -110,17 +119,35 @@ class PairTests(unittest.TestCase):
         self.trial = Fixture(path)
         self.args = types.SimpleNamespace(ipa=path, apk=path, phone=path, avd="fixture")
         clock = patch("time.sleep")
-        clock.start()
+        self.sleep = clock.start()
         self.addCleanup(clock.stop)
 
     def test_guest_must_answer_after_resuming_and_before_tapping(self):
         self.trial.run(self.args)
         calls = self.trial.calls
+        start = calls.index(("start_android", "android"))
+        self.assertEqual(calls[start+1:start+3], [
+            ("wait_ready", "android"), ("install", "android")])
         start = calls.index(("resume_device", "ios"))
         self.assertEqual(calls[start+1:start+6], [
             ("wait_ready", "ios"), ("sessions", None), ("screenshot", "android"),
             ("screenshot", "ios"), ("run_matrix", None)])
         self.assertEqual(calls.count(("run_matrix", None)), 1)
+        self.sleep.assert_not_called()
+
+    def test_slow_redraw_backs_off_without_repeating_the_input(self):
+        self.trial.stale_frames = {"android": 2, "ios": 5}
+        self.trial.run(self.args)
+        self.assertEqual(self.trial.calls.count(("run_matrix", None)), 1)
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list],
+                         [0.15, 0.3, 0.3, 0.6, 1.2, 2, 2])
+
+    def test_android_check_must_succeed_before_install_or_input(self):
+        self.trial.fail_android_check = True
+        with self.assertRaisesRegex(TimeoutError, "package manager"):
+            self.trial.run(self.args)
+        self.assertNotIn(("install", "android"), self.trial.calls)
+        self.assertNotIn(("run_matrix", None), self.trial.calls)
 
     def test_no_tap_on_stale_frame(self):
         self.trial.fail_resume_check = True

@@ -22,6 +22,10 @@ from unittest.mock import patch
 from android import frame
 from protocol import Agent, BINARY
 
+PACKAGE_CHECK = "getprop sys.boot_completed && pm path android"
+FOREGROUND_CHECK = PACKAGE_CHECK + " && dumpsys window displays"
+PACKAGE_READY = "1\npackage:/system/framework/framework-res.apk\n"
+
 
 def packet(stream, data):
     return struct.pack("<BI", stream, len(data)) + data
@@ -66,6 +70,15 @@ class Adb(socketserver.StreamRequestHandler):
         out = b""
         if command.startswith("echo M="):
             out = f"M={serial}\nS=35\nPhysical size: 720x1280".encode()
+        elif command in (PACKAGE_CHECK, FOREGROUND_CHECK):
+            # Keep returning the final observation until the caller stops polling.
+            samples = self.server.samples or [""]
+            reply = samples.pop(0) if len(samples) > 1 else samples[0]
+            out = reply.encode()
+        elif command.startswith("cmd package resolve-activity "):
+            out = b"org.demo/.Main\n"
+        elif command.startswith("am start -W "):
+            return  # The service accepted the launch but lost its exit packet.
         elif "uiautomator dump " in command:
             # Queue XML strings and binary stderr responses in observation order.
             dumps = getattr(self.server, "dumps", None)
@@ -107,6 +120,7 @@ class AndroidSocketTest(unittest.TestCase):
         server = socketserver.TCPServer(("127.0.0.1", 0), Adb)
         self.calls = server.calls = []
         self.dumps = server.dumps = []
+        self.samples = server.samples = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -125,6 +139,74 @@ class AndroidSocketTest(unittest.TestCase):
         result = self.agent.tool(name, **args)
         self.assertNotIn("isError", result)
         return result["content"][0]
+
+    def test_android_readiness_is_opt_in_and_checks_boot_and_package(self):
+        self.tool("attach_android", serial="alpha")
+        self.calls.clear()
+        self.assertTrue(json.loads(self.tool("wait_ready")["text"])["ok"])
+        self.assertTrue(self.agent.tool("wait_ready", android="unknown")["isError"])
+        self.assertFalse(self.calls)
+        self.samples.extend(["0" + PACKAGE_READY[1:], "1\n", PACKAGE_READY])
+        reply = self.tool("wait_ready", android="package_manager", timeout_ms=5000)
+        self.assertTrue(json.loads(reply["text"])["ok"])
+        self.assertEqual(self.calls, [("alpha", PACKAGE_CHECK)] * 3)
+
+    def test_matrix_requires_consecutive_matching_foreground_windows(self):
+        self.tool("attach_android", serial="alpha")
+        self.calls.clear()
+        focus = "Window{123 u0 org.demo/.Main}"
+        ready = (PACKAGE_READY + f"mCurrentFocus={focus}\nmObscuringWindow={focus}\n"
+                 "mScreenOnFully=true\n")
+        splash = ready.replace("u0 ", "u0 Splash Screen ")
+        changed = ready.replace("123", "456")
+        screens = [splash, splash, ready, PACKAGE_READY, ready, changed, changed]
+        self.samples.extend(screens)
+        steps = [
+            {"name": "wait_ready", "arguments": {"android": "foreground", "timeout_ms": 8000}},
+            {"name": "tap", "arguments": {"x": 1, "y": 2}},
+        ]
+        result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.calls, [("alpha", FOREGROUND_CHECK)] * len(screens)
+                         + [("alpha", "input tap 1 2")])
+
+    def test_transparent_home_requires_an_awake_screen_and_wallpaper_ownership(self):
+        self.tool("attach_android", serial="alpha")
+        self.calls.clear()
+        focus = "Window{abc u0 org.home/.Launcher}"
+        home = (PACKAGE_READY + f"mCurrentFocus={focus}\nmWallpaperTarget={focus}\n"
+                "mObscuringWindow=Window{def u0 com.android.systemui.ImageWallpaper}\n"
+                "mScreenOnFully=true\n")
+        other = home.replace("mWallpaperTarget=Window{abc", "mWallpaperTarget=Window{999")
+        asleep = home.replace("Fully=true", "Fully=false")
+        self.samples.extend([other, other, asleep, asleep, home, home])
+        reply = self.tool("wait_ready", android="foreground", timeout_ms=8000)
+        self.assertTrue(json.loads(reply["text"])["ok"])
+        self.assertEqual(self.calls, [("alpha", FOREGROUND_CHECK)] * 6)
+
+    def test_foreground_timeout_is_bounded_and_keeps_window_details_private(self):
+        self.tool("attach_android", serial="alpha")
+        self.calls.clear()
+        self.samples.append(PACKAGE_READY + "mCurrentFocus=Window{123 u0 private.app/.Secret}\n"
+                            "mScreenOnFully=false\n")
+        start = time.monotonic()
+        result = self.agent.tool("wait_ready", android="foreground", timeout_ms=450)
+        elapsed = time.monotonic() - start
+        self.assertTrue(result["isError"])
+        self.assertNotIn("private.app", json.dumps(result))
+        self.assertGreaterEqual(elapsed, 0.35)
+        self.assertLess(elapsed, 3)
+        self.assertIn(("alpha", FOREGROUND_CHECK), self.calls)
+
+    def test_lost_launch_acknowledgement_never_replays_or_falls_back_to_monkey(self):
+        self.tool("attach_android", serial="alpha")
+        self.calls.clear()
+        result = self.agent.tool("launch", id="org.demo")
+        self.assertTrue(result["isError"])
+        self.assertEqual(len(self.calls), 2)
+        self.assertTrue(self.calls[0][1].startswith("cmd package resolve-activity "))
+        self.assertTrue(self.calls[1][1].startswith("am start -W "))
+        self.assertIn("org.demo/.Main", self.calls[1][1])
 
     def test_cli_joins_live_studio_and_collects_failed_target_once(self):
         url = self.agent.proc.stderr.readline().strip().split()[-1]

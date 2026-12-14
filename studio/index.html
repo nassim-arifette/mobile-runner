@@ -1786,6 +1786,10 @@
             summary.textContent = data.ready
               ? (vphone ? "File checks passed. Boot and graphics are untested." : "Host checks passed. No phone was started.")
               : "Some requirements are missing. No phone was started.";
+            if (vphone && data.shared_memory_sufficient === false) {
+              summary.textContent = (data.ready ? "File checks passed. " : "Some files are missing. ") +
+                "The Linux launcher needs more space in /dev/shm before boot.";
+            }
             report.replaceChildren(summary);
             for (const level of ["fail", "warn", "ok"]) {
               for (const item of [...data.checks, ...data.phones].filter((c) => c.level === level)) {
@@ -2605,6 +2609,16 @@
               const format = buildFormats[engine];
               if (format && !format[0].test(path))
                 throw new Error(engine + " needs " + format[1] + ". Use Advanced JSON for separate builds.");
+            }
+            if (android) {
+              const installReady = { android: "package_manager", timeout_ms: 60000 };
+              if (ready.timeout_ms) {
+                // Give the iPhone its own longer wait without extending Android startup.
+                steps[0].only = choices.filter((i) => i.dataset.engine !== "Android").map((i) => i.value);
+                steps.push({ name: "wait_ready", arguments: installReady, only });
+              } else {
+                steps[0].arguments = installReady;
+              }
             }
             steps.push({ name: "install", arguments: { path }, only });
           }

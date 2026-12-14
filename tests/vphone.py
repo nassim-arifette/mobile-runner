@@ -143,6 +143,9 @@ def linux_worker(vm, flag, endpoint):
     assert folder.stat().st_mode & 0o777 == 0o700 and folder.stat().st_uid == os.getuid()
     assert os.environ["MOBILE_VPHONE_DISPOSABLE"] == os.environ["MOBILE_VPHONE_MANAGED"] == "1"
     assert os.environ["VSOCK"] == "uds" and folder.samefile(os.environ["VSOCK_DIR"])
+    assert Path(os.environ["REIMS_VGPU_CENSUS_DIR"]) == folder / "census"
+    assert not {"LOG", "DFLAGS", "TRACE", "GDB"}.intersection(os.environ)
+    (folder / "census").mkdir(exist_ok=True)
     assert (os.environ["SMP"], os.environ["MEM"]) == ("3", "2G")
     qmp = folder / "qmp.sock"
     assert (flag, endpoint) == ("-qmp", f"unix:{qmp},server=on,wait=off")
@@ -278,7 +281,8 @@ def verify_disposable(binary):
                          if key in os.environ}
             long_tmp = root / ("long-temporary-directory" * 5)
             long_tmp.mkdir()
-            inherited.update(HOME=tmp, TMPDIR=str(long_tmp))
+            inherited.update(HOME=tmp, TMPDIR=str(long_tmp), REIMS_VGPU_CENSUS_DIR=tmp,
+                             LOG="shared.log", DFLAGS="guest_errors", TRACE="shared", GDB="1234")
         env = dict(inherited, TMP=tmp, TEMP=tmp, MOBILE_RUNNER_HOME=tmp, MOBILE_IDLE_PAUSE_SECS="0",
                    MOBILE_VPHONE_LAUNCHER=str(launcher), MOBILE_VPHONE_SMP="3", MOBILE_VPHONE_MEM="2G",
                    FIXTURE_PYTHON=sys.executable, FIXTURE_SCRIPT=str(Path(__file__).resolve()))

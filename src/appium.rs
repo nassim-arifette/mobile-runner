@@ -588,11 +588,17 @@ impl Appium {
                 thread::sleep(delay);
             }
         }
-        self.call(
-            "POST",
-            "/execute/sync",
+        let mut request = self.http.post(&format!("{}/execute/sync", self.url));
+        if command == "installApp" && self.local.is_some() {
+            // A cold CoreSimulator on a shared Intel host took 264s to
+            // acknowledge the first install. Keep a single POST in flight.
+            request = request.timeout(Duration::from_secs(420));
+        }
+        let (status, bytes) = response(
+            request,
             Some(json!({"script":format!("mobile: {command}"),"args":[args]})),
-        )
+        )?;
+        value(status, &bytes)
     }
     pub fn install(&mut self, app: &str) -> Result<()> {
         if let Some(local) = &mut self.local {

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import threading
 import time
 
 from counter_frame import read_count
@@ -64,6 +65,7 @@ class Trial:
         self.proc, self.out = process, out
         self.started = time.monotonic()
         self.seq = 0
+        self.sizes = {}
 
     def log(self, event, **info):
         row = dict(seconds=round(time.monotonic() - self.started, 3), event=event, **info)
@@ -105,6 +107,13 @@ class Trial:
             frame = self.call("screenshot", target)
             count = read_count(frame, target)
             if count == expected:
+                # Anchor each guest to its first good frame, before the pair
+                # resumes. A later change would invalidate the tap coordinates.
+                size = struct.unpack_from(">II", frame, 16)
+                initial = self.sizes.setdefault(target, size)
+                if size != initial:
+                    (self.out / f"unexpected-{target}.png").write_bytes(frame)
+                    raise RuntimeError(f"{target} screenshot size changed from {initial} to {size}")
                 return frame
             if count is not None and count > expected or time.monotonic() >= deadline:
                 (self.out / f"unexpected-{target}.png").write_bytes(frame)
@@ -119,15 +128,24 @@ class Trial:
             raise RuntimeError("Both disposable sessions must be running")
         self.log("active", targets=TARGETS)
         steps = []
+        digests = set()
         for target in TARGETS:
             # Before input both frames must already show zero. Never tap a
             # stale screen, and never retry a tap after an uncertain result.
-            frame = self.observe(target, expected, 60 if expected else 0)
-            w, h = struct.unpack_from(">II", frame, 16)
+            # A resumed iOS guest took 58 seconds to repaint on a 16 GB PC.
+            # Extend observation only, never issue a second input.
+            timeout = 120 if target == "ios" else 60
+            frame = self.observe(target, expected, timeout if expected else 0)
+            w, h = self.sizes[target]
+            digest = hashlib.sha256(frame).hexdigest()
+            if digest in digests:
+                (self.out / f"unexpected-{target}.png").write_bytes(frame)
+                raise RuntimeError("Android and iOS returned identical PNGs")
+            digests.add(digest)
             filename = f"{target}-{expected}.png"
             (self.out / filename).write_bytes(frame)
             self.log("verified", target=target, count=expected, width=w, height=h,
-                     filename=filename, sha256=hashlib.sha256(frame).hexdigest())
+                     filename=filename, sha256=digest)
             steps.append({"name": "tap", "only": [target],
                           "arguments": {"x": w // 2, "y": h // 2}})
         return steps
@@ -173,6 +191,47 @@ class Trial:
         if self.call("sessions"):
             raise RuntimeError("Session cleanup incomplete")
 
+    def run_bounded(self, args, timeout=75 * 60, grace=60):
+        expired = threading.Event()
+        forced = threading.Event()
+
+        def close_input():
+            # EOF requests normal cleanup, even when a test assertion fails.
+            with contextlib.suppress(OSError, ValueError):
+                self.proc.stdin.close()
+
+        def expire():
+            if self.proc.poll() is None:
+                expired.set()
+                close_input()
+
+        def force_exit():
+            if self.proc.poll() is None:
+                expired.set()
+                forced.set()
+                self.proc.kill()
+
+        # A blocked pipe can stall both readline and close. Keep the final
+        # fallback independent of the thread requesting graceful shutdown.
+        timers = (threading.Timer(timeout, expire), threading.Timer(timeout + grace, force_exit))
+        for timer in timers:
+            timer.daemon = True
+            timer.start()
+        try:
+            self.run(args)
+        finally:
+            try:
+                close_input()
+                self.proc.wait()
+            finally:
+                for timer in timers:
+                    timer.cancel()
+                    timer.join()
+            if expired.is_set():
+                self.log("timeout", limit_seconds=timeout, cleanup_grace_seconds=grace,
+                         forced_exit=forced.is_set())
+                raise TimeoutError(f"Counter test exceeded {timeout} seconds")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -190,12 +249,7 @@ def main():
     with stay_awake(), subprocess.Popen([args.runner.resolve(), "mcp"], env=configuration(),
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         trial = Trial(proc, args.out)
-        try:
-            trial.run(args)
-        finally:
-            # EOF asks the runner to clean up its owned devices on failure too.
-            proc.stdin.close()
-            proc.wait()
+        trial.run_bounded(args)
         if proc.returncode:
             raise RuntimeError("Runner exited unsuccessfully")
         trial.log("finished", ok=True)

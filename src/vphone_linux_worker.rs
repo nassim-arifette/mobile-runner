@@ -219,7 +219,14 @@ impl Worker {
 
     pub fn configure(&self, cmd: &mut Command, port: u16) -> Result<()> {
         ensure!(port > 2, "invalid vphone guest CID");
-        cmd.env("MOBILE_VPHONE_DISPOSABLE", "1")
+        // The upstream launcher otherwise creates runs/census in its working
+        // directory. Keep diagnostics local even on a read-only installation.
+        cmd.env("REIMS_VGPU_CENSUS_DIR", self.path().join("census"))
+            .env_remove("LOG")
+            .env_remove("DFLAGS")
+            .env_remove("TRACE")
+            .env_remove("GDB")
+            .env("MOBILE_VPHONE_DISPOSABLE", "1")
             .env("VSOCK", "uds")
             .env("VSOCK_DIR", self.path())
             .env("CID", port.to_string());
@@ -425,12 +432,19 @@ mod tests {
             worker.configure(&mut cmd, 4501)?;
             let settings: std::collections::BTreeMap<_, _> = cmd
                 .get_envs()
-                .map(|(k, v)| (k.to_string_lossy(), v.unwrap().to_string_lossy()))
+                .filter_map(|(k, v)| Some((k.to_string_lossy(), v?.to_string_lossy())))
                 .collect();
             assert_eq!(settings["MOBILE_VPHONE_DISPOSABLE"], "1");
             assert_eq!(settings["VSOCK"], "uds");
             assert_eq!(settings["CID"], "4501");
             assert_eq!(settings["VSOCK_DIR"], worker.path().to_string_lossy());
+            assert_eq!(
+                settings["REIMS_VGPU_CENSUS_DIR"],
+                worker.path().join("census").to_string_lossy()
+            );
+            for name in ["GDB", "LOG", "DFLAGS", "TRACE"] {
+                assert!(cmd.get_envs().any(|(k, v)| k == name && v.is_none()));
+            }
             worker.spawn(cmd)?;
             Ok(worker)
         })

@@ -191,11 +191,31 @@ fn launcher_checks(launcher: Option<&Path>, custom: bool) -> Vec<Value> {
             "Custom launcher found. Its runtime dependencies cannot be inferred.",
             "Check the custom launcher and its QEMU setup separately.",
         ));
-        return checks;
     } else {
         checks.push(row("Launcher", "ok", "vphone launcher found.", ""));
     }
-    checks.push(runtime(launcher));
+    if !custom || !installed {
+        checks.push(runtime(launcher));
+    }
+    #[cfg(windows)]
+    if let Some(script) = launcher {
+        let capable = small_file(script, 1024 * 1024).is_some_and(|s| {
+            std::str::from_utf8(&s).is_ok_and(|text| {
+                text.lines()
+                    .any(|line| line.trim() == crate::vphone_worker::SIGNATURE)
+            })
+        });
+        checks.push(if capable {
+            row("Temporary copies", "ok", "Snapshot launcher found.", "")
+        } else {
+            row(
+                "Temporary copies",
+                "warn",
+                "Launcher lacks snapshot support.",
+                SETUP,
+            )
+        });
+    }
     #[cfg(target_os = "linux")]
     if let Some(script) = launcher {
         use std::os::unix::fs::PermissionsExt;
@@ -412,6 +432,8 @@ fn check_bundle(path: &Path) -> Value {
     };
     phone["path"] = json!(path.to_string_lossy());
     phone["ready"] = json!(phone["level"] == "ok");
+    phone["raw_template"] =
+        json!(phone["ready"] == true && matches!(path.join("Disk.qcow2").try_exists(), Ok(false)));
     phone
 }
 
@@ -495,6 +517,35 @@ mod tests {
             rom_names("<plist><dict/></plist>").unwrap()[0],
             "AVPBooter.vresearch1.bin"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn existing_overlay_is_not_a_raw_template() -> Result<()> {
+        let temp = fixture()?;
+        let p = temp.path();
+        assert_eq!(check_bundle(p)["raw_template"], true);
+        fs::write(p.join("Disk.qcow2"), b"overlay")?;
+        assert_eq!(check_bundle(p)["raw_template"], false);
+        assert_eq!(check_bundle(p)["ready"], true);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checks_launcher_snapshot_marker_without_executing_it() -> Result<()> {
+        let temp = fixture()?;
+        let script = temp.path().join("test.ps1");
+        for (text, level) in [
+            ("# legacy", "warn"),
+            (crate::vphone_worker::SIGNATURE, "ok"),
+        ] {
+            fs::write(&script, text)?;
+            let checks = launcher_checks(Some(&script), true);
+            assert!(checks
+                .iter()
+                .any(|r| r["name"] == "Temporary copies" && r["level"] == level));
+        }
         Ok(())
     }
 

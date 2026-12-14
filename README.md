@@ -112,8 +112,12 @@ while Android starts and loads its counter. Both sessions must be running when
 the test checks both zeros, sends one matrix tap per device and checks both
 ones. The pixel reader recognizes only this demo's full-screen button and
 digit shapes. A successful response to an input command alone cannot pass.
-The directory keeps four original PNGs and a JSONL timeline. Windows idle
-sleep is inhibited during the run. Closing a laptop lid can interrupt the test.
+The directory keeps four original PNGs and a JSONL timeline. The test rejects
+identical frames across devices and resolution changes within one session.
+Windows idle sleep is inhibited during the run. Closing a laptop lid can
+interrupt the test. After 75 minutes the driver requests shutdown and gives
+the runner one minute to clean up. Forced termination can leave temporary
+files behind. Check the timeline for a timeout before starting another run.
 
 To check the two real local emulators together on a Mac with a configured Android SDK, an accelerated `MobileRunner` AVD, Appium XCUITest and a stopped disposable iPhone Simulator, run these commands from the repository root. Adjust the Android SDK versions for your installation.
 

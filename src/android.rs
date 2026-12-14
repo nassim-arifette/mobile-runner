@@ -911,7 +911,9 @@ impl AdbSocket {
         Ok(String::from_utf8(bytes)?)
     }
 
-    fn request(&mut self, service: &str) -> Result<()> {
+    // Keep an explicit rejection separate from an ambiguous transport failure.
+    // ADB diagnostics can include the service name, including a private socket.
+    fn request_status(&mut self, service: &str) -> Result<Option<String>> {
         let len = u16::try_from(service.len()).context("ADB request too long")?;
         ensure!(!service.contains('\0'), "invalid ADB request");
         self.socket.set_write_timeout(Some(self.remaining()?))?;
@@ -920,10 +922,17 @@ impl AdbSocket {
         let mut status = [0; 4];
         self.receive(&mut status)?;
         match &status {
-            b"OKAY" => Ok(()),
-            b"FAIL" => bail!("ADB rejected request: {}", self.message()?),
+            b"OKAY" => Ok(None),
+            b"FAIL" => Ok(Some(self.message()?)),
             _ => bail!("invalid ADB status"),
         }
+    }
+
+    fn request(&mut self, service: &str) -> Result<()> {
+        if let Some(reason) = self.request_status(service)? {
+            bail!("ADB rejected request: {reason}");
+        }
+        Ok(())
     }
 
     fn get_state(port: u16, serial: &str) -> Result<String> {
@@ -993,28 +1002,109 @@ struct UiReader {
     _instrument: AdbSocket,
 }
 
+// `am instrument -w` stays alive for the lifetime of the reader. Detect an
+// early exit even if the shell itself reports success. Keep fragmented frames
+// between nonblocking polls and never surface command output or socket names.
+#[derive(Default)]
+struct ReaderStartup {
+    bytes: Vec<u8>,
+    consumed: usize,
+}
+
+impl ReaderStartup {
+    fn poll(&mut self, socket: &TcpStream) -> Result<()> {
+        const LIMIT: usize = 64 * 1024;
+        let closed = match socket
+            .take((LIMIT + 1 - self.bytes.len()) as u64)
+            .read_to_end(&mut self.bytes)
+        {
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+            Err(error) => return Err(error).context("read Android UI instrumentation status"),
+        };
+        ensure!(
+            self.bytes.len() <= LIMIT,
+            "excessive UI instrumentation output"
+        );
+        while self.bytes.len() - self.consumed >= 5 {
+            let frame = &self.bytes[self.consumed..];
+            let len = u32::from_le_bytes(frame[1..5].try_into().unwrap()) as usize;
+            ensure!(
+                matches!(frame[0], 1 | 2) && len <= LIMIT || frame[0] == 3 && len == 1,
+                "invalid UI instrumentation shell frame"
+            );
+            if frame.len() < 5 + len {
+                break;
+            }
+            if frame[0] == 3 {
+                bail!("Android UI instrumentation exited before the reader was ready (shell status {})", frame[5]);
+            }
+            self.consumed += 5 + len;
+        }
+        ensure!(
+            !closed,
+            "Android UI instrumentation closed before the reader was ready"
+        );
+        Ok(())
+    }
+}
+
 impl UiReader {
     fn connect(port: u16, serial: &str, timeout: Duration) -> Result<Self> {
         let mut random = [0; 16];
         getrandom::getrandom(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
         let name = format!("mr-ui-{:032x}", u128::from_be_bytes(random));
-        let mut instrument =
-            AdbSocket::transport(port, serial, timeout.max(Duration::from_secs(20)))?;
-        instrument.request(&format!(
-            "shell,v2,raw:am instrument -w -e socket {name} org.mobilerunner.ui/.Reader"
-        ))?;
+        let timeout = timeout.max(Duration::from_secs(20));
+        let mut instrument = AdbSocket::transport(port, serial, timeout)
+            .context("select Android device for UI instrumentation")?;
+        let rejected = instrument
+            .request_status(&format!(
+                "shell,v2,raw:am instrument -w -e socket {name} org.mobilerunner.ui/.Reader"
+            ))
+            .context("launch Android UI instrumentation")?;
+        ensure!(
+            rejected.is_none(),
+            "ADB rejected Android UI instrumentation"
+        );
+        instrument.socket.set_nonblocking(true)?;
+        let mut startup = ReaderStartup::default();
+        let mut delay = Duration::from_millis(25);
+        let mut attempts = 0;
+        let service = format!("localabstract:{name}");
         loop {
-            let mut data = AdbSocket::transport(port, serial, instrument.remaining()?)?;
-            if data.request(&format!("localabstract:{name}")).is_ok() {
+            startup.poll(&instrument.socket)?;
+            let remaining = instrument.remaining().with_context(|| {
+                format!(
+                    "Android UI reader socket unavailable after {}s ({attempts} probes)",
+                    timeout.as_secs()
+                )
+            })?;
+            let mut data = AdbSocket::transport(port, serial, remaining)
+                .context("select Android device for UI reader connection")?;
+            attempts += 1;
+            // Only a rejected connection is safe to retry. Once accepted,
+            // the single-use listener may already belong to this client.
+            if data
+                .request_status(&service)
+                .context("connect to Android UI reader socket")?
+                .is_none()
+            {
                 let mut hello = [0; 4];
-                data.receive(&mut hello)?;
+                data.receive(&mut hello)
+                    .context("read Android UI reader greeting")?;
                 ensure!(&hello == b"MUI1", "unexpected UI reader protocol");
                 return Ok(Self {
                     data: Some(data),
                     _instrument: instrument,
                 });
             }
-            thread::sleep(Duration::from_millis(100));
+            drop(data);
+            startup.poll(&instrument.socket)?;
+            let remaining = instrument
+                .deadline
+                .saturating_duration_since(Instant::now());
+            thread::sleep(delay.min(remaining));
+            delay = (delay * 2).min(Duration::from_millis(400));
         }
     }
 
@@ -2254,6 +2344,151 @@ mod tests {
         let oversized = vec![0; 131_073];
         std::fs::write(&path, &oversized)?;
         assert!(!same_reader(&path, &oversized));
+        Ok(())
+    }
+
+    #[test]
+    fn reader_startup_rejects_malformed_and_oversized_frames() -> Result<()> {
+        let (socket, _peer) = sockets()?;
+        socket.set_nonblocking(true)?;
+        for bytes in [
+            [3, 0, 0, 0, 0],
+            [3, 2, 0, 0, 0],
+            [2, 255, 255, 255, 255],
+            [9, 0, 0, 0, 0],
+        ] {
+            let mut status = ReaderStartup {
+                bytes: bytes.to_vec(),
+                consumed: 0,
+            };
+            assert!(status.poll(&socket).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reader_startup_understands_split_shell_frames_and_redacts_output() -> Result<()> {
+        let (socket, mut peer) = sockets()?;
+        socket.set_nonblocking(true)?;
+        let mut status = ReaderStartup::default();
+        status.poll(&socket)?;
+        peer.write_all(b"\x01\x03\0\0\0abc\x02\x06\0\0\0sec")?;
+        status.poll(&socket)?;
+        peer.write_all(b"ret\x03\x01\0\0\0")?;
+        status.poll(&socket)?;
+        peer.write_all(&[0])?;
+        peer.shutdown(std::net::Shutdown::Write)?;
+        let until = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            if let Err(error) = status.poll(&socket) {
+                break format!("{error:#}");
+            }
+            ensure!(Instant::now() < until, "missed instrumentation exit");
+            thread::yield_now();
+        };
+        assert!(error.contains("shell status 0"), "{error}");
+        assert!(!error.contains("abc") && !error.contains("secret"));
+        Ok(())
+    }
+
+    fn reader_service(listener: &TcpListener) -> Result<(TcpStream, String)> {
+        let until = Instant::now() + Duration::from_secs(4);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        socket.set_nonblocking(false)?;
+        let mut adb = AdbSocket {
+            socket,
+            deadline: until,
+        };
+        assert_eq!(adb.message()?, "host:transport:emulator-5554");
+        adb.socket.write_all(b"OKAY")?;
+        let service = adb.message()?;
+        Ok((adb.socket, service))
+    }
+
+    #[test]
+    fn reader_startup_only_retries_rejected_socket_connections() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || -> Result<()> {
+            let (mut shell, service) = reader_service(&listener)?;
+            let name = service
+                .strip_prefix("shell,v2,raw:am instrument -w -e socket ")
+                .and_then(|s| s.strip_suffix(" org.mobilerunner.ui/.Reader"))
+                .context("missing instrumentation command")?;
+            assert!(name.starts_with("mr-ui-"));
+            shell.write_all(b"OKAY\x01\x02\0\0\0ok")?;
+            let (mut first, service) = reader_service(&listener)?;
+            assert_eq!(service, format!("localabstract:{name}"));
+            first.write_all(b"FAIL0006closed")?;
+            let (mut second, service) = reader_service(&listener)?;
+            assert_eq!(service, format!("localabstract:{name}"));
+            second.write_all(b"OKAYMUI1")?;
+            second.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut query = [0];
+            second.read_exact(&mut query)?;
+            assert_eq!(query, [1]);
+            second.write_all(b"\0\0\0\x04<r/>")?;
+            Ok(())
+        });
+        let mut reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2))?;
+        assert_eq!(
+            reader.read(Duration::from_secs(2))?.as_deref(),
+            Some("<r/>")
+        );
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn reader_startup_reports_invalid_socket_status_without_replay() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || -> Result<()> {
+            let (mut shell, _) = reader_service(&listener)?;
+            shell.write_all(b"OKAY")?;
+            let (mut probe, _) = reader_service(&listener)?;
+            probe.write_all(b"????")?;
+            Ok(())
+        });
+        let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2)) else {
+            bail!("accepted malformed socket status");
+        };
+        server.join().unwrap()?;
+        let error = format!("{error:#}");
+        assert!(error.contains("invalid ADB status"), "{error}");
+        assert!(!error.contains("mr-ui-"));
+        Ok(())
+    }
+
+    #[test]
+    fn reader_startup_never_echoes_a_rejected_service() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || -> Result<()> {
+            let (mut shell, service) = reader_service(&listener)?;
+            shell.write_all(format!("FAIL{:04x}{service}", service.len()).as_bytes())?;
+            Ok(())
+        });
+        let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2)) else {
+            bail!("accepted rejected instrumentation");
+        };
+        server.join().unwrap()?;
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("ADB rejected Android UI instrumentation"),
+            "{error}"
+        );
+        assert!(!error.contains("mr-ui-") && !error.contains("am instrument"));
         Ok(())
     }
 

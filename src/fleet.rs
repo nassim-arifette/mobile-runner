@@ -22,6 +22,7 @@ pub struct Fleet(
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Matrix {
+    /// Every selected target must have at least one applicable step.
     targets: Vec<String>,
     steps: Vec<MatrixStep>,
     /// Include a compact UI snapshot at the last successful step. A final
@@ -37,6 +38,13 @@ struct MatrixStep {
     arguments: Value,
     /// Run only on these members of the matrix, e.g. for platform-specific installs.
     only: Option<Vec<String>>,
+}
+impl MatrixStep {
+    fn applies_to(&self, name: &str) -> bool {
+        self.only
+            .as_ref()
+            .is_none_or(|targets| targets.iter().any(|t| t == name))
+    }
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +102,7 @@ pub fn catalog() -> Value {
     }
     tools.push(json!({"name":"sessions","description":"List live and busy sessions by target name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     tools.push(json!({"name":"start_pair","description":"Boot Android and iOS on this computer. By default they start in parallel. Set stagger_boot to true to start Android first. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
-    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Steps: wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use only on a step for platform-specific arguments. Stops each target at its first failure. Add snapshot: {} for a compact view of each successful target. Set evidence.when to failure or always to save local PNGs and a step report. Set evidence.logs to true only for trusted test devices.","inputSchema":schemars::schema_for!(Matrix)}));
+    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Supported steps include wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use the only field to restrict a step to specific targets. Each target must have at least one applicable step. Stops each target at its first failure. Add an empty snapshot object for a compact view of each successful target. Set evidence.when to failure or always to save local PNGs and a step report. Set evidence.logs to true only for trusted test devices.","inputSchema":schemars::schema_for!(Matrix)}));
     json!(tools)
 }
 impl Matrix {
@@ -105,11 +113,7 @@ impl Matrix {
         let mut steps = Vec::new();
         let mut row = json!({"target": name, "ok": true});
         for (i, step) in self.steps.iter().enumerate() {
-            if step
-                .only
-                .as_ref()
-                .is_some_and(|targets| !targets.iter().any(|t| t == name))
-            {
+            if !step.applies_to(name) {
                 continue;
             }
             let start = started.map(|_| Instant::now());
@@ -219,6 +223,12 @@ impl Fleet {
                 ),
                 "unsupported matrix step: {}",
                 step.name
+            );
+        }
+        for target in &m.targets {
+            ensure!(
+                m.steps.iter().any(|step| step.applies_to(target)),
+                "no steps apply to target {target:?}"
             );
         }
         let targets = {

@@ -93,6 +93,7 @@ exit $LASTEXITCODE
 
 LINUX_LAUNCHER = r"""#!/usr/bin/env bash
 # mobile-runner: disposable-linux-v1
+# mobile-runner: vsock-auto-linux-v1
 set -eu
 exec "$FIXTURE_PYTHON" -B "$FIXTURE_SCRIPT" --linux-worker "$@"
 """
@@ -142,7 +143,9 @@ def linux_worker(vm, flag, endpoint):
     assert folder.parent == Path("/tmp") and folder.name.startswith("mobile-vphone-")
     assert folder.stat().st_mode & 0o777 == 0o700 and folder.stat().st_uid == os.getuid()
     assert os.environ["MOBILE_VPHONE_DISPOSABLE"] == os.environ["MOBILE_VPHONE_MANAGED"] == "1"
-    assert os.environ["VSOCK"] == "uds" and folder.samefile(os.environ["VSOCK_DIR"])
+    devices = Path("devices").read_text()
+    mode = "uds" if '"virtio-vsock-uds-pci"' in devices else "vhost"
+    assert os.environ["VSOCK"] == mode and folder.samefile(os.environ["VSOCK_DIR"])
     assert Path(os.environ["REIMS_VGPU_CENSUS_DIR"]) == folder / "census"
     assert not {"LOG", "DFLAGS", "TRACE", "GDB"}.intersection(os.environ)
     (folder / "census").mkdir(exist_ok=True)
@@ -172,6 +175,12 @@ def linux_worker(vm, flag, endpoint):
     # TCP_NODELAY is invalid for AF_UNIX. These overrides are local to the child.
     Qmp.disable_nagle_algorithm = Guest.disable_nagle_algorithm = False
     Qmp.timeout = 90
+    if mode == "vhost":
+        # Verify the QMP and lifecycle path without reaching any real guest
+        # on the kernel-wide vsock namespace. No AF_VSOCK service is simulated.
+        with socketserver.UnixStreamServer(str(qmp), Qmp) as server:
+            worker_qmp(server, folder, cid)
+        return
     with socketserver.UnixStreamServer(str(folder / f"{cid}.sock"), Guest) as guest, \
             socketserver.UnixStreamServer(str(qmp), Qmp) as server:
         guest.apps = [{"bundle_id": f"fixture.{cid}"}]
@@ -277,11 +286,16 @@ def verify_disposable(binary):
         inherited = os.environ
         if linux:
             launcher.chmod(0o700)
+            probe = root / "probe devices"
+            probe.write_text('#!/bin/sh\ntest "$*" = "-device help" || exit 1\ncat devices\n')
+            probe.chmod(0o700)
+            devices = root / "devices"
+            devices.write_text('name "vhost-user-vsock-pci", bus PCI\n')
             inherited = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL")
                          if key in os.environ}
             long_tmp = root / ("long-temporary-directory" * 5)
             long_tmp.mkdir()
-            inherited.update(HOME=tmp, TMPDIR=str(long_tmp), REIMS_VGPU_CENSUS_DIR=tmp,
+            inherited.update(HOME=tmp, TMPDIR=str(long_tmp), QEMU=str(probe), REIMS_VGPU_CENSUS_DIR=tmp,
                              LOG="shared.log", DFLAGS="guest_errors", TRACE="shared", GDB="1234")
         env = dict(inherited, TMP=tmp, TEMP=tmp, MOBILE_RUNNER_HOME=tmp, MOBILE_IDLE_PAUSE_SECS="0",
                    MOBILE_VPHONE_LAUNCHER=str(launcher), MOBILE_VPHONE_SMP="3", MOBILE_VPHONE_MEM="2G",
@@ -308,11 +322,11 @@ def verify_disposable(binary):
                     assert not reply["result"].get("isError"), reply
                     return json.loads(reply["result"]["content"][0]["text"])
 
-                def boot(tool, target):
+                def boot(tool, target, kernel=False):
                     reply = call(tool, path=str(base), disposable=True, target=target)
                     assert reply["disposable"] is True and reply["engine"] == "vphone", reply
                     if linux:
-                        port = Path(reply["control"]).stem
+                        port = reply["control"].removeprefix("vsock:") if kernel else Path(reply["control"]).stem
                         assert port.isdecimal(), reply
                     else:
                         port = reply["endpoint"].rsplit(":", 1)[1]
@@ -324,8 +338,12 @@ def verify_disposable(binary):
                         assert (Path(folder) / name).read_text() == port
                     if linux:
                         assert reply["endpoint"] == f"unix:{folder}/qmp.sock", reply
-                        assert reply["control"] == f"unix:{folder}/{port}.sock", reply
-                        assert call("vphone_apps", target=target)["apps"] == [{"bundle_id": f"fixture.{port}"}]
+                        if kernel:
+                            assert reply["control"] == f"vsock:{port}", reply
+                            assert not (Path(folder) / f"{port}.sock").exists()
+                        else:
+                            assert reply["control"] == f"unix:{folder}/{port}.sock", reply
+                            assert call("vphone_apps", target=target)["apps"] == [{"bundle_id": f"fixture.{port}"}]
                     else:
                         assert (Path(folder) / "vl.fixture").is_file()
                     return Path(folder), trace
@@ -337,6 +355,10 @@ def verify_disposable(binary):
                         fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         call("boot_vphone", path=str(base), disposable=True, target="first",
                              expected_error="stop the writable vphone")
+                    call("boot_vphone", path=str(base), disposable=True, target="first",
+                         expected_error="neither virtio-vsock-uds-pci nor vhost-vsock-pci")
+                    assert not list(root.glob("*.log")) and contents() == original
+                    devices.write_text('name "vhost-vsock-pci", bus PCI\nname "virtio-vsock-uds-pci", bus PCI\n')
                 first, log1 = boot("boot_vphone", "first")
                 second, log2 = boot("start_ios", "second")
                 assert first != second and log1 != log2
@@ -366,6 +388,13 @@ def verify_disposable(binary):
                 if linux:
                     check_lock(trace, held=False)
                     assert call("vphone_apps", target="second")["apps"] == [{"bundle_id": f"fixture.{log2.stem}"}]
+                    devices.write_text('name "vhost-vsock-pci", bus PCI\n')
+                    other, kernel_log = boot("boot_vphone", "kernel", kernel=True)
+                    assert other != second
+                    assert call("stop", target="kernel")["ok"]
+                    assert not other.exists() and kernel_log.read_text().splitlines()[-1] == "quit"
+                    check_lock(kernel_log, held=False)
+                    assert call("vphone_apps", target="second")["apps"] == [{"bundle_id": f"fixture.{log2.stem}"}]
                 agent.batch("screenshot", lambda _: {}, 10)
                 assert log2.read_text(encoding="utf-8").splitlines()[-2:] == ["screendump"] * 2
                 # EOF must also send quit and reclaim the last worker.
@@ -376,7 +405,8 @@ def verify_disposable(binary):
                 check_lock(disk, held=False)
                 if linux:
                     check_lock(log2, held=False)
-                return {"copies": 3, "qmp_quit": 2, "lost_quit": 1, "base_unchanged": True}
+                return {"copies": 4 if linux else 3, "qmp_quit": 3 if linux else 2,
+                        "lost_quit": 1, "base_unchanged": True}
             finally:
                 if proc.poll() is None:
                     proc.stdin.close()

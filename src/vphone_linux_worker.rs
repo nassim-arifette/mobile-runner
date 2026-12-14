@@ -15,9 +15,57 @@ use tempfile::TempDir;
 use wait_timeout::ChildExt;
 
 pub const SIGNATURE: &str = "# mobile-runner: disposable-linux-v1";
+pub const AUTO_SIGNATURE: &str = "# mobile-runner: vsock-auto-linux-v1";
 const MIB: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transport {
+    Unix,
+    Vhost,
+}
+
+impl Transport {
+    fn select(devices: &str) -> Result<Self> {
+        // Match whole QEMU device names. Other transports such as vhost-user
+        // are not compatible with either vphoned connection method.
+        let names = |name| {
+            devices
+                .lines()
+                .any(|line| line.split('"').nth(1) == Some(name))
+        };
+        if names("virtio-vsock-uds-pci") {
+            Ok(Self::Unix)
+        } else if names("vhost-vsock-pci") {
+            Ok(Self::Vhost)
+        } else {
+            bail!("vphone QEMU has neither virtio-vsock-uds-pci nor vhost-vsock-pci. Check QEMU and rerun mobile-runner setup ios")
+        }
+    }
+
+    fn probe(script: &str, launcher: &Path) -> Result<Self> {
+        // Older managed launchers only promise UDS. Never run a QEMU probe
+        // during discovery, check-vphone, or for a custom UDS-only script.
+        if !script.lines().any(|line| line == AUTO_SIGNATURE) {
+            return Ok(Self::Unix);
+        }
+        let base = launcher.parent().context("missing launcher directory")?;
+        let qemu = std::env::var_os("QEMU")
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| base.join("qemu/build/qemu-system-aarch64"));
+        let devices = output(
+            Command::new(qemu)
+                .current_dir(base)
+                .args(["-device", "help"]),
+            Duration::from_secs(10),
+        )
+        .context("list vphone QEMU devices before starting the copy")?;
+        Self::select(&String::from_utf8_lossy(&devices))
+    }
+}
+
 pub struct Worker {
+    transport: Transport,
     child: Option<OwnedChild>,
     creator: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
     data: TempDir,
@@ -146,8 +194,9 @@ impl Worker {
             "Linux vphone paths cannot contain commas"
         );
         let script = read_limited(regular(launcher)?, MIB)?;
+        let script = std::str::from_utf8(&script)?;
         ensure!(
-            std::str::from_utf8(&script)?.lines().any(|s| s == SIGNATURE),
+            script.lines().any(|s| s == SIGNATURE),
             "this launcher does not support disposable vphone instances; run mobile-runner setup ios"
         );
         let raw = base.join("Disk.img");
@@ -165,6 +214,7 @@ impl Worker {
             meta.len().is_multiple_of(512) && &magic != b"QFI\xfb",
             "expected a sector-aligned raw Disk.img"
         );
+        let transport = Transport::probe(script, launcher)?;
         // Keep the Unix socket path below Linux's sockaddr_un limit regardless
         // of the size or contents of TMPDIR and the template's name.
         let data = tempfile::Builder::new()
@@ -206,6 +256,7 @@ impl Worker {
             "qemu-img did not create a QCOW2 overlay"
         );
         Ok(Self {
+            transport,
             child: None,
             creator: None,
             data,
@@ -215,6 +266,24 @@ impl Worker {
 
     pub fn path(&self) -> &Path {
         self.data.path()
+    }
+
+    pub fn endpoints(&self, port: u16) -> (String, String) {
+        let folder = self.path().display();
+        let control = match self.transport {
+            Transport::Unix => format!("unix:{folder}/{port}.sock"),
+            Transport::Vhost => format!("vsock:{port}"),
+        };
+        (format!("unix:{folder}/qmp.sock"), control)
+    }
+
+    pub fn bind_guest(&self, guest: &mut crate::vphoned::Client) -> Result<()> {
+        // A kernel CID can be reused by an unrelated VM after QEMU exits.
+        // The Unix endpoint is already scoped to this worker's private folder.
+        if self.transport == Transport::Vhost {
+            guest.bind_worker(&self.child.as_ref().context("missing QEMU process")?.0)?;
+        }
+        Ok(())
     }
 
     pub fn configure(&self, cmd: &mut Command, port: u16) -> Result<()> {
@@ -227,7 +296,13 @@ impl Worker {
             .env_remove("TRACE")
             .env_remove("GDB")
             .env("MOBILE_VPHONE_DISPOSABLE", "1")
-            .env("VSOCK", "uds")
+            .env(
+                "VSOCK",
+                match self.transport {
+                    Transport::Unix => "uds",
+                    Transport::Vhost => "vhost",
+                },
+            )
             .env("VSOCK_DIR", self.path())
             .env("CID", port.to_string());
         let parent = std::process::id() as libc::pid_t;
@@ -271,6 +346,9 @@ impl Worker {
     pub fn ensure_alive(&mut self) -> Result<()> {
         let child = self.child.as_mut().context("missing vphone launcher")?;
         if let Some(status) = child.0.try_wait()? {
+            if self.transport == Transport::Vhost {
+                bail!("vphone launcher exited with {status} using kernel vsock. Check read/write access to /dev/vhost-vsock and that CID is available");
+            }
             bail!("vphone launcher exited with {status}");
         }
         Ok(())
@@ -416,11 +494,37 @@ mod tests {
     fn process_fixture() -> Result<Worker> {
         let (data, _) = template()?;
         Ok(Worker {
+            transport: Transport::Unix,
             child: None,
             creator: None,
             _base: File::open(data.path().join("Disk.img"))?,
             data,
         })
+    }
+
+    #[test]
+    fn picks_supported_vsock_without_switching_endpoints() -> Result<()> {
+        let kernel = r#"name "vhost-vsock-pci", bus PCI"#;
+        let unix = r#"name "virtio-vsock-uds-pci", bus PCI"#;
+        assert_eq!(Transport::select(kernel)?, Transport::Vhost);
+        assert_eq!(Transport::select(unix)?, Transport::Unix);
+        assert_eq!(
+            Transport::select(&format!("{kernel}\n{unix}"))?,
+            Transport::Unix
+        );
+        assert!(Transport::select(r#"name "vhost-vsock-pci-transitional", bus PCI"#).is_err());
+        assert!(Transport::select(r#"name "vhost-user-vsock-pci", bus PCI"#).is_err());
+        let mut worker = process_fixture()?;
+        let (qmp, uds) = worker.endpoints(4501);
+        assert_eq!(uds, format!("unix:{}/4501.sock", worker.path().display()));
+        worker.transport = Transport::Vhost;
+        assert_eq!(worker.endpoints(4501), (qmp, "vsock:4501".to_string()));
+        let mut cmd = Command::new("true");
+        worker.configure(&mut cmd, 4501)?;
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == "VSOCK" && v == Some("vhost".as_ref())));
+        Ok(())
     }
 
     #[test]

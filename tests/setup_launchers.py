@@ -234,6 +234,8 @@ echo "${disk_pflash[@]}" "${disk_root[@]}" "uds-path=$VSOCK_DIR/$CID.sock"''')
         unsupported.unlink()
         launcher = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh", source)
         self.assertIn(marker, launcher.read_text())
+        auto = "# mobile-runner: vsock-auto-linux-v1"
+        self.assertNotIn(auto, launcher.read_text())
         vm = self.root / "one"
         env = dict(self.env, MOBILE_VPHONE_DISPOSABLE="1", VSOCK_DIR=str(vm), CID="4455")
         missing = subprocess.run(["bash", launcher, vm], env=env, capture_output=True, timeout=5)
@@ -243,6 +245,25 @@ echo "${disk_pflash[@]}" "${disk_root[@]}" "uds-path=$VSOCK_DIR/$CID.sock"''')
         args = subprocess.check_output(["bash", launcher, vm], env=env, timeout=5)
         self.assertIn(b"if=pflash,format=raw,readonly=on", args)
         self.assertIn(b"Disk.qcow2,if=none,id=root-pci,format=qcow2", args)
+        launcher.unlink()
+        dual = source + '''
+if [ "$VSOCK" = uds ]; then
+  args+=(-device "virtio-vsock-uds-pci,guest-cid=$CID,uds-path=$VSOCK_DIR/$CID.sock")
+else
+  args+=(-device "vhost-vsock-pci,guest-cid=$CID")
+fi
+'''
+        launcher = self.patch(["bash", SETUP / "linux.sh"], "run-vphone.sh", dual)
+        self.assertIn(auto, launcher.read_text())
+        for device, expected in [("virtio-vsock-uds-pci", b"private Unix socket"),
+                                 ("vhost-vsock-pci", b"kernel vsock"),
+                                 ("vhost-user-vsock-pci", b"No supported temporary copy transport")]:
+            qemu.write_text("#!/bin/sh\n"
+                            "if [ \"$*\" = '-machine help' ]; then echo 'vresearch101 Test machine'; "
+                            f"else echo 'name \"{device}\", bus PCI'; fi\n")
+            check = subprocess.run(["bash", SETUP / "linux.sh", "ios"], env=self.env,
+                                   capture_output=True, timeout=15, check=True)
+            self.assertIn(expected, check.stdout + check.stderr)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
     def test_linux_raw_and_overlay(self):

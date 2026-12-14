@@ -1851,7 +1851,7 @@
         }
       }
       const disposableHint = "Use a powered-off VM as the source. Each temporary copy reads the original disk without changing it. Stopping the copy or exiting Mobile Runner discards its changes.";
-      const linuxVphoneHint = "Temporary copies on Linux need qemu-img and QEMU with VSOCK=uds. Run mobile-runner setup ios to configure the managed launcher.";
+      const linuxVphoneHint = "Temporary copies on Linux need qemu-img and a vphone QEMU build. The runner prefers a private Unix socket (VSOCK=uds). Kernel vsock requires access to /dev/vhost-vsock. Run mobile-runner setup ios to update the managed launcher.";
       function showDisposable(prefix, vphone) {
         const field = $(prefix + "Disposable");
         field.disabled = $(prefix + "DisposableField").hidden = !discovered.disposableVphone || !vphone;

@@ -328,6 +328,20 @@ pub fn discover_vms() -> Vec<Value> {
         roots.push(uh.join("vphone/vms"));
         roots.push(uh.join("vphone-btrfs/vms"));
     }
+    // Match setup/lib/common.sh in vphone-linux. VSETUP_DEVICES is one
+    // directory, whereas MOBILE_VPHONE_VMS can list multiple search roots.
+    #[cfg(target_os = "linux")]
+    if let Some(library) = env::var_os("VSETUP_DEVICES")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join("vphone-setup-work/devices"))
+        })
+    {
+        roots.push(library);
+    }
     if let Some(extra) = env::var_os("MOBILE_VPHONE_VMS") {
         for p in env::split_paths(&extra) {
             roots.push(p);
@@ -489,14 +503,6 @@ fn configure_translation_cache(cmd: &mut Command, size: Option<String>) {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn linux_copy_endpoints(folder: &Path, port: u16) -> (String, String) {
-    (
-        format!("unix:{}/qmp.sock", folder.display()),
-        format!("unix:{}/{port}.sock", folder.display()),
-    )
-}
-
 impl Vphone {
     pub fn is_disposable(&self) -> bool {
         #[cfg(any(windows, target_os = "linux"))]
@@ -512,7 +518,7 @@ impl Vphone {
     pub fn endpoints(&self, port: u16) -> (String, String) {
         #[cfg(target_os = "linux")]
         if let Some(worker) = &self.worker {
-            return linux_copy_endpoints(worker.path(), port);
+            return worker.endpoints(port);
         }
         (
             format!("tcp:127.0.0.1:{port}"),
@@ -601,7 +607,7 @@ impl Vphone {
             #[cfg(target_os = "linux")]
             let (folder, qmp) = if let Some(worker) = &replica {
                 worker.configure(&mut c, port)?;
-                (worker.path(), linux_copy_endpoints(worker.path(), port).0)
+                (worker.path(), worker.endpoints(port).0)
             } else {
                 c.env_remove("MOBILE_VPHONE_DISPOSABLE");
                 (folder, qmp)
@@ -649,9 +655,9 @@ impl Vphone {
             .stderr(Stdio::inherit());
         #[cfg(target_os = "linux")]
         if let Some(mut replica) = replica {
-            // Both sockets live in this replica's private directory. Never
-            // fall back to a public CID if its guest socket is not ready yet.
-            let (endpoint, control) = linux_copy_endpoints(replica.path(), port);
+            // Pin the selected transport. A stale public socket with the same
+            // CID must not override a private socket or a kernel connection.
+            let (endpoint, control) = replica.endpoints(port);
             replica.spawn(cmd)?;
             let until = Instant::now() + Duration::from_secs(60);
             loop {
@@ -659,6 +665,9 @@ impl Vphone {
                 match Self::attach(&endpoint, Some(control.clone())) {
                     Ok(mut phone) => {
                         replica.ensure_alive()?;
+                        replica.bind_guest(
+                            phone.vphoned.as_mut().context("missing vphoned endpoint")?,
+                        )?;
                         phone.vm = Some(read_vm_meta(&vm));
                         phone.startup = Startup::Started;
                         phone._port_leases = locks;
@@ -882,7 +891,7 @@ impl Vphone {
                 Ok(_) => return Ok(()),
                 Err(e) => e,
             };
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             guest.ensure_alive()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

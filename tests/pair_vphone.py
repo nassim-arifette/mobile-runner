@@ -91,15 +91,32 @@ class Trial:
             raise RuntimeError("Unexpected MCP response during " + name)
         reply = packet["result"]
         part = reply["content"][0]
-        self.log(name, target=target, duration=round(time.monotonic()-start, 3),
-                 ok=not reply.get("isError"))
+        duration = round(time.monotonic() - start, 3)
         if reply.get("isError"):
+            self.log(name, target=target, duration=duration, ok=False)
             raise RuntimeError(f"{target or 'pair'} {name} failed: {part['text']}")
         if name == "screenshot":
             if part.get("mimeType") != "image/png":
                 raise RuntimeError("Expected native PNG")
-            return base64.b64decode(part["data"], validate=True)
-        return json.loads(part["text"])
+            result = base64.b64decode(part["data"], validate=True)
+        else:
+            result = json.loads(part["text"])
+
+        # A successful MCP exchange can still report a failed matrix.
+        payload = result if isinstance(result, dict) else {}
+        ok = payload.get("ok", name != "run_matrix") is True
+        details = {}
+        if name == "run_matrix" and not ok:
+            # Never include raw errors, artifacts or arbitrary target names.
+            for row in payload.get("results", []):
+                if row.get("ok") is False and row.get("target") in TARGETS:
+                    failure = {"target": row["target"]}
+                    step = row.get("failed_step")
+                    if type(step) is int and 1 <= step <= len(args.get("steps", [])):
+                        failure["failed_step"] = step
+                    details.setdefault("failures", []).append(failure)
+        self.log(name, target=target, duration=duration, ok=ok, **details)
+        return result
 
     def observe(self, target, expected, timeout):
         deadline = time.monotonic() + timeout

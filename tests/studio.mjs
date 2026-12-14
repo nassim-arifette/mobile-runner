@@ -587,7 +587,7 @@ test("Start both keeps vphone selectable and passes only the selected iOS engine
 });
 
 function checkVphoneHint(field, os) {
-  if (os === "linux") assert.match(field.textContent, /qemu-img.*QEMU.*VSOCK=uds.*mobile-runner setup ios.*managed launcher/);
+  if (os === "linux") assert.match(field.textContent, /qemu-img.*QEMU.*VSOCK=uds.*\/dev\/vhost-vsock.*mobile-runner setup ios.*managed launcher/);
   else assert.doesNotMatch(field.textContent, /qemu-img|VSOCK=uds/);
 }
 

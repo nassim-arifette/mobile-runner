@@ -51,6 +51,23 @@ class SharedFleet(unittest.TestCase):
                 result = peer.tool("run_matrix", **{"targets": pair, "steps": steps, **bad})
                 self.assertTrue(result["isError"])
             self.assertFalse(guest.calls)
+            scoped = [
+                {"name": "wait_for", "only": ["android"], "arguments": {"label": "Confirm"}},
+                {"name": "tap_element", "only": ["ios"], "arguments": {"label": "submit"}},
+            ]
+            before = list(adb.calls)
+            for step, missed in [(scoped[0], "ios"), (scoped[1], "android")]:
+                result = peer.tool("run_matrix", targets=pair, steps=[step], snapshot={})
+                self.assertTrue(result["isError"])
+                self.assertIn(f'no steps apply to target "{missed}"', result["content"][0]["text"])
+                self.assertEqual(adb.calls, before)
+                self.assertFalse(guest.calls)
+                self.assertFalse(qmp.calls)
+            covered = self.call(peer, "run_matrix", targets=pair, steps=scoped)
+            self.assertTrue(covered["ok"], covered)
+            self.assertEqual([r["completed"] for r in covered["results"]], [1, 1])
+            self.assertEqual([c[0] for c in guest.calls], ["ui.tap_element"])
+            guest.calls.clear()
             result = self.call(peer, "run_matrix", targets=pair, steps=steps, snapshot={})
             self.assertTrue(result["ok"], result)
             android, ios = result["results"]

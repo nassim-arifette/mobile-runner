@@ -76,6 +76,10 @@ impl Endpoint {
     }
 
     pub fn parse(spec: &str) -> Result<Self> {
+        Self::parse_with(spec, Self::from_control_id)
+    }
+
+    fn parse_with(spec: &str, lookup: impl FnOnce(u32) -> Self) -> Result<Self> {
         if let Some(addr) = spec.strip_prefix("tcp:") {
             let addr: SocketAddr = addr.parse().context("invalid vphoned TCP address")?;
             ensure!(
@@ -89,12 +93,30 @@ impl Endpoint {
             ensure!(!path.is_empty(), "empty Unix socket path");
             return Ok(Self::Unix(PathBuf::from(path)));
         }
-        let id: u32 = spec
-            .parse()
-            .context("expected tcp:127.0.0.1:PORT, unix:/path.sock, or numeric CID/port")?;
+        #[cfg(target_os = "linux")]
+        let explicit = spec.strip_prefix("vsock:");
+        #[cfg(target_os = "linux")]
+        let spec = explicit.unwrap_or(spec);
+        #[cfg(target_os = "linux")]
+        let expected = "expected tcp:127.0.0.1:PORT, unix:/path.sock, vsock:CID, or numeric CID";
+        #[cfg(not(target_os = "linux"))]
+        let expected = "expected tcp:127.0.0.1:PORT, unix:/path.sock, or numeric CID/port";
+        let id: u32 = spec.parse().context(expected)?;
+        #[cfg(target_os = "linux")]
+        {
+            // Exclude the hypervisor, local, host and wildcard addresses.
+            ensure!(
+                (3..u32::MAX).contains(&id) && spec.bytes().all(|c| c.is_ascii_digit()),
+                "invalid guest vsock CID"
+            );
+            // Explicit vhost sessions must ignore any stale global Unix socket.
+            if explicit.is_some() {
+                return Ok(Self::Vsock(id));
+            }
+        }
         #[cfg(windows)]
         ensure!((1..=65535).contains(&id), "invalid vphoned bridge port");
-        Ok(Self::from_control_id(id))
+        Ok(lookup(id))
     }
 
     fn connect(&self, timeout: Duration) -> Result<Box<dyn Transport>> {
@@ -171,26 +193,34 @@ fn connect_af_vsock(cid: u32, port: u32, timeout: Duration) -> Result<std::fs::F
         // 4 MiB vsock credit window prevents stalls on IPA uploads > 256 KiB.
         let buf_size: u64 = 4 * 1024 * 1024;
         for opt in [SO_VM_SOCKETS_BUFFER_MAX_SIZE, SO_VM_SOCKETS_BUFFER_SIZE] {
-            let _ = libc::setsockopt(
+            if libc::setsockopt(
                 fd,
                 AF_VSOCK,
                 opt,
                 (&buf_size as *const u64).cast(),
                 std::mem::size_of::<u64>() as libc::socklen_t,
-            );
+            ) < 0
+            {
+                return Err(std::io::Error::last_os_error())
+                    .with_context(|| format!("setting AF_VSOCK credit window (option {opt})"));
+            }
         }
         let tv = libc::timeval {
             tv_sec: timeout.as_secs() as libc::time_t,
             tv_usec: timeout.subsec_micros() as libc::suseconds_t,
         };
         for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-            let _ = libc::setsockopt(
+            if libc::setsockopt(
                 fd,
                 libc::SOL_SOCKET,
                 opt,
                 (&tv as *const libc::timeval).cast(),
                 std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            );
+            ) < 0
+            {
+                return Err(std::io::Error::last_os_error())
+                    .with_context(|| format!("setting AF_VSOCK I/O timeout (option {opt})"));
+            }
         }
         let addr = SockAddrVm {
             svm_family: AF_VSOCK as libc::sa_family_t,
@@ -301,14 +331,60 @@ pub struct Client {
     endpoint: Endpoint,
     #[cfg(windows)]
     worker: Option<std::sync::Arc<std::os::windows::io::OwnedHandle>>,
+    #[cfg(target_os = "linux")]
+    worker: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
 }
 
 impl Client {
     pub fn new(endpoint: Endpoint) -> Self {
         Self {
             endpoint,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             worker: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn bind_worker(&mut self, child: &std::process::Child) -> Result<()> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // The worker still owns the unreaped child. Its pidfd stays tied to
+        // this process even after the host reuses its PID or guest CID.
+        // SAFETY: pidfd_open takes a PID and flags, with no pointer arguments.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("disposable vhost sessions require pidfd_open (Linux 5.3 or later)");
+        }
+        // SAFETY: a successful pidfd_open returned a new descriptor owned here.
+        let process = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+        self.worker = Some(process.into());
+        self.ensure_alive()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn ensure_alive(&self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let Some(process) = &self.worker else {
+            return Ok(());
+        };
+        let mut descriptor = libc::pollfd {
+            fd: process.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: poll borrows one valid pollfd and the Arc keeps it open.
+            match unsafe { libc::poll(&mut descriptor, 1, 0) } {
+                0 => return Ok(()),
+                -1 => {
+                    let error = std::io::Error::last_os_error();
+                    if error.kind() != std::io::ErrorKind::Interrupted {
+                        return Err(error).context("checking disposable vphone launcher");
+                    }
+                }
+                // POLLIN on exit, POLLHUP after reaping. Also fail on errors.
+                _ => bail!("disposable vphone launcher exited or unavailable"),
+            }
         }
     }
 
@@ -338,10 +414,10 @@ impl Client {
     }
 
     fn connect(&self, timeout: Duration) -> Result<Box<dyn Transport>> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.ensure_alive()?;
         let stream = self.endpoint.connect(timeout)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.ensure_alive()?;
         Ok(stream)
     }
@@ -833,12 +909,35 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn explicit_vsock_ignores_legacy_socket_lookup() -> Result<()> {
+        fn parse(spec: &str) -> Result<Endpoint> {
+            Endpoint::parse_with(spec, |_| Endpoint::Unix("/stale.sock".into()))
+        }
+        assert!(matches!(parse("4455")?, Endpoint::Unix(_)));
+        assert!(matches!(parse("vsock:4455")?, Endpoint::Vsock(4455)));
+        assert!(matches!(Endpoint::parse("vsock:3")?, Endpoint::Vsock(3)));
+        for id in ["0", "1", "2", "4294967295", "4294967296", "+3", "-1", ""] {
+            assert!(parse(id).is_err());
+            assert!(parse(&format!("vsock:{id}")).is_err());
+        }
+        for spec in ["vsock:3:1339", "vsock: 3", "vsock:unix:/stale.sock"] {
+            assert!(parse(spec).is_err());
+        }
+        // Attached clients and private Unix transports have no process to monitor.
+        Client::new(parse("vsock:4455")?).ensure_alive()?;
+        Client::new(parse("unix:/private.sock")?).ensure_alive()?;
+        Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn closed_worker_never_contacts_a_reused_bridge() -> Result<()> {
         use std::process::Command;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let mut client = Client::new(Endpoint::Tcp(listener.local_addr()?));
+        #[cfg(windows)]
         let mut child = Command::new("powershell.exe")
             .args([
                 "-NonInteractive",
@@ -848,9 +947,16 @@ mod tests {
             ])
             .stdin(std::process::Stdio::piped())
             .spawn()?;
+        #[cfg(target_os = "linux")]
+        let mut child = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
         client.bind_worker(&child)?;
+        let clone = client.clone();
+        clone.ensure_alive()?;
         drop(child.stdin.take());
         child.wait()?;
+        assert!(clone.ensure_alive().is_err());
         let error = client
             .rpc("apps.list", json!({}), Duration::from_secs(1))
             .unwrap_err();

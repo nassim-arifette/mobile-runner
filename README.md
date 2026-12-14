@@ -248,16 +248,31 @@ For an initial build on one drive, [vphone-windows 0.5.34](https://github.com/at
 
 The experimental **Start a temporary vphone copy** option is available when adding a Windows or Linux vphone or pairing it with Android. Run `mobile-runner setup ios` after updating the runner to regenerate its managed launcher. Start with a trusted, fully prepared, powered-off raw vphone folder. Close the standalone app first. Do not update, restore, move or export the template during tests.
 
+Linux discovery includes [vphone's device library](https://github.com/YahiaAngelo/vphone-linux/blob/main/setup/lib/common.sh)
+at `~/vphone-setup-work/devices`. Set `VSETUP_DEVICES` to replace this location,
+or `MOBILE_VPHONE_VMS` to add search directories. Use `mobile-runner check-vphone`
+to check the files and shared memory available to the current user.
+
 Linux copies require `qemu-img` (Debian package `qemu-utils`), a vphone QEMU
-with `virtio-vsock-uds-pci`, and the protected overlay layout in the
-[upstream launcher](https://github.com/YahiaAngelo/vphone-linux/blob/main/run-vphone.sh).
-Check free space in `/tmp` for each VM's changes. On a tmpfs those writes
-consume memory. Each session has a private QCOW2 overlay, independent boot
-state and its own QMP and guest control sockets. The shared disk lock protects
-against concurrent writers using the managed launcher. The Linux tests use
-real overlays, synthetic disk data and mock QMP and guest services. They
-verify isolation and cleanup without starting iOS. The Windows counter test
-has also run against a real prepared guest.
+build and the protected overlay layout in the [upstream launcher](https://github.com/YahiaAngelo/vphone-linux/blob/main/run-vphone.sh).
+Run `mobile-runner setup ios` to refresh the managed launcher. When starting a
+temporary copy, the runner checks the installed QEMU devices and prefers
+`virtio-vsock-uds-pci` with a private Unix socket. A build with only
+`vhost-vsock-pci` needs read/write access to `/dev/vhost-vsock` and Linux 5.3+
+with `pidfd_open`. In this mode, the runner binds its guest connection to the
+launched process and rejects further calls after that process exits. It
+reports the endpoint as `vsock:CID`. The two transports never switch mid-session.
+
+On hosts with 4 KiB pages, reserve space in `/dev/shm` for each iPhone's RAM
+(4 GiB by default). Check free space in `/tmp` for each VM's changes. On a
+tmpfs those writes consume memory. Each session has a private QCOW2 overlay,
+independent boot state and a private QMP socket. The shared disk lock protects
+against concurrent writers using the managed launcher. Tests on Linux use
+real overlays, synthetic disks and simulated QMP. The Unix connection test
+uses a simulated guest service. The kernel transport test verifies selection
+and process ownership without sending data to a live guest. These checks do
+not demonstrate an iOS boot. The Windows counter test has also run against
+a prepared iOS guest.
 
 Each of these MCP calls uses `boot_vphone` with its own target. They can share one base. Use the same `path` and `disposable` fields inside `ios` with `start_pair`.
 
@@ -304,7 +319,7 @@ For two copies of a prepared Android AVD, call `start_android` with these argume
 {"target":"phone-b","avd":"MobileRunner","read_only":true}
 ```
 
-Send each action with its target. A single MCP connection runs independent devices concurrently and preserves order on a target. Match responses by JSON-RPC ID. Use `run_matrix` for the same ordered scenario on up to eight active targets. Use `stop` to release each Android emulator started by the runner.
+Send each action with its target. A single MCP connection runs independent devices concurrently and preserves order on a target. Match responses by JSON-RPC ID. Use `run_matrix` for the same ordered scenario on up to eight active targets. When restricting steps with `only`, give every target at least one step. The runner rejects uncovered targets before acting on any device. Check the returned `ok` and individual results even when the MCP request succeeds. Use `stop` to release each Android emulator started by the runner.
 
 Start with two devices and measure before adding more. On a Windows PC with 16 GB of RAM, the counter test passed on **one iPhone and one Android 15** together. A separate run passed on **three Android 15 emulators**. Four Android guests booted, but the test could not verify all four apps. See [Windows memory measurements](PERFORMANCE.md#windows-memory-usage-with-multiple-devices) before sizing a fleet.
 

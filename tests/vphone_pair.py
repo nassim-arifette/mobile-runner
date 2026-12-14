@@ -1,4 +1,6 @@
 """Check paired-test control flow without a phone, Pillow or an Android SDK."""
+import io
+import json
 import struct
 import sys
 import tempfile
@@ -12,6 +14,47 @@ reader = types.ModuleType("counter_frame")
 reader.read_count = lambda frame, target: frame[-1]
 with patch.dict(sys.modules, counter_frame=reader):
     from pair_vphone import APP, Trial
+
+
+class TimelineTests(unittest.TestCase):
+    def matrix_event(self, result):
+        response = {"jsonrpc": "2.0", "id": 1, "result": {
+            "isError": False, "content": [{"type": "text", "text": json.dumps(result)}]}}
+        process = types.SimpleNamespace(stdin=io.BytesIO(),
+                                        stdout=io.BytesIO(json.dumps(response).encode() + b"\n"))
+        steps = [{"name": "tap", "only": [target], "arguments": {"x": 11, "y": 42}}
+                 for target in ("android", "ios")]
+        with tempfile.TemporaryDirectory() as folder, patch("sys.stdout", new_callable=io.StringIO) as log:
+            trial = Trial(process, Path(folder))
+            actual = trial.call("run_matrix", targets=["android", "ios"], steps=steps)
+            self.assertEqual(actual, result)
+            timeline = (Path(folder) / "timeline.jsonl").read_text(encoding="utf-8")
+            self.assertEqual(log.getvalue(), timeline)
+        event = json.loads(timeline)
+        self.assertGreaterEqual(event.pop("seconds"), 0)
+        self.assertGreaterEqual(event.pop("duration"), 0)
+        return event
+
+    def test_failed_matrix_over_successful_mcp_has_only_safe_diagnostics(self):
+        event = self.matrix_event({"ok": False, "report": "private path", "results": [
+            {"target": "android", "ok": True, "completed": 1},
+            {"target": "ios", "ok": False, "failed_step": 2, "error": "private error",
+             "evidence": {"tree": "private screen text"}}]})
+        self.assertEqual(event, {"event": "run_matrix", "target": None, "ok": False,
+                                 "failures": [{"target": "ios", "failed_step": 2}]})
+
+    def test_successful_matrix_omits_raw_results(self):
+        event = self.matrix_event({"ok": True, "results": [
+            {"target": target, "ok": True, "completed": 1, "snapshot": "private frame"}
+            for target in ("android", "ios")]})
+        self.assertEqual(event, {"event": "run_matrix", "target": None, "ok": True})
+
+    def test_untrusted_labels_and_steps_are_redacted(self):
+        event = self.matrix_event({"ok": False, "results": [
+            {"target": "private device", "ok": False, "failed_step": 1},
+            {"target": "ios", "ok": False, "failed_step": "private value"}]})
+        self.assertEqual(event, {"event": "run_matrix", "target": None, "ok": False,
+                                 "failures": [{"target": "ios"}]})
 
 
 class Fixture(Trial):

@@ -150,12 +150,13 @@ import sys
 file = Path(sys.argv[1])
 source = file.read_text()
 signature = "# mobile-runner: disposable-linux-v1"
+auto = "# mobile-runner: vsock-auto-linux-v1"
 branch = '''if [ -f "$VM/Disk.qcow2" ]; then
   disk_pflash=(-drive "file=$VM/Disk.img,if=pflash,format=raw,readonly=on,file.locking=off")
   disk_root=(-drive "file=$VM/Disk.qcow2,if=none,id=root-pci,format=qcow2")
 else
 '''
-if signature in source:
+if signature in source or auto in source:
     raise SystemExit("Expected the original upstream run-vphone.sh")
 if (source.count(branch) == 1 and '"${disk_pflash[@]}"' in source
         and '"${disk_root[@]}"' in source and 'uds-path=$VSOCK_DIR/$CID.sock' in source):
@@ -164,7 +165,14 @@ if (source.count(branch) == 1 and '"${disk_pflash[@]}"' in source
     exit 1
   fi
 '''
-    file.write_text(source.replace(branch, signature + "\n" + branch + guard))
+    # Only advertise the kernel fallback if this exact launcher supports
+    # choosing either device. Older UDS-only launchers keep their old path.
+    markers = signature
+    if ('if [ "$VSOCK" = uds ]; then' in source
+            and '"vhost-vsock-pci,guest-cid=$CID"' in source
+            and '"virtio-vsock-uds-pci,guest-cid=$CID,uds-path=$VSOCK_DIR/$CID.sock"' in source):
+        markers += "\n" + auto
+    file.write_text(source.replace(branch, markers + "\n" + branch + guard))
 else:
     print("Unrecognized overlay or vsock layout. Temporary copies disabled.", file=sys.stderr)
 PY
@@ -188,10 +196,24 @@ PY
   fi
   echo "Configured $dst/mobile-runner.sh with $qemu"
   if ! command -v qemu-img >/dev/null; then
-    echo "For temporary Linux copies, install qemu-img (qemu-utils on Debian) and use a vphone QEMU with virtio-vsock-uds-pci." >&2
+    echo "For temporary Linux copies, install qemu-img (qemu-utils on Debian)." >&2
+  fi
+  if grep -Fqx '# mobile-runner: disposable-linux-v1' "$dst/mobile-runner.sh"; then
+    devices=$("$qemu" -device help 2>/dev/null || true)
+    if [[ $devices == *'"virtio-vsock-uds-pci"'* ]]; then
+      echo "Temporary copy control uses a private Unix socket."
+    elif [[ $devices == *'"vhost-vsock-pci"'* ]] &&
+        grep -Fqx '# mobile-runner: vsock-auto-linux-v1' "$dst/mobile-runner.sh"; then
+      echo "Temporary copy control uses kernel vsock and a process-bound guest CID."
+      if [[ ! -r /dev/vhost-vsock || ! -w /dev/vhost-vsock ]]; then
+        echo "This user needs read/write access to /dev/vhost-vsock or a QEMU build with virtio-vsock-uds-pci." >&2
+      fi
+    else
+      echo "No supported temporary copy transport detected. Check the vphone QEMU build and launcher." >&2
+    fi
   fi
   echo "iOS is not bundled. Follow docs/SETUP.md and use ./setup/create-vm.sh from $dst to prepare your VM with Disk.img, nvram.bin, ecid, config.plist and the boot ROMs."
-  echo "Stop the VM before launching it in Studio. Put the VM directory under $dst/vms or set MOBILE_VPHONE_VMS to its path."
+  echo "Stop the VM before launching it in Studio. Studio discovers ${VSETUP_DEVICES:-$HOME/vphone-setup-work/devices} and $dst/vms. Set MOBILE_VPHONE_VMS to include another directory."
   ;;
 *) exit 2 ;;
 esac

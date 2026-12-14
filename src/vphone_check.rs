@@ -165,6 +165,144 @@ fn runtime(launcher: Option<&Path>) -> Value {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn shm_available() -> Option<u64> {
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the path is NUL-terminated, and statvfs initializes the output on success.
+    let stats = unsafe {
+        if libc::statvfs(c"/dev/shm".as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    // Match stat -f '%a * %S': available to this user, in fragment-size units.
+    if stats.f_frsize == 0 {
+        return None;
+    }
+    u64::try_from(u128::from(stats.f_bavail) * u128::from(stats.f_frsize)).ok()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn guest_ram_bytes(memory: Option<&str>) -> Option<u64> {
+    // The managed launcher's numfmt --from=iec and QEMU agree on these
+    // suffixes. A bare integer is ambiguous (-m uses MiB, the backend bytes).
+    let memory = memory.filter(|s| !s.is_empty()).unwrap_or("4G");
+    let scale: u128 = match memory.as_bytes().last()? {
+        b'K' => 1 << 10,
+        b'M' => 1 << 20,
+        b'G' => 1 << 30,
+        b'T' => 1 << 40,
+        _ => return None,
+    };
+    let number = &memory[..memory.len() - 1];
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let denominator = 10_u128.checked_pow(fraction.len().try_into().ok()?)?;
+    let partial = u128::from(fraction.parse::<u64>().ok()?) * scale;
+    if !partial.is_multiple_of(denominator) {
+        return None; // Don't guess how the two tools round fractional bytes.
+    }
+    let bytes = u128::from(whole.parse::<u64>().ok()?) * scale + partial / denominator;
+    u64::try_from(bytes).ok().filter(|n| *n > 0)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn shared_memory_check(
+    page_size: usize,
+    memory: Option<&str>,
+    available: impl FnOnce() -> Option<u64>,
+) -> Option<Value> {
+    const NAME: &str = "Shared memory";
+    const MIB: u64 = 1 << 20;
+    // run-vphone.sh uses a sealed memfd on hosts with 16 KiB or larger pages.
+    if page_size >= 16 * 1024 {
+        return None;
+    }
+    if page_size == 0 {
+        return Some(row(
+            NAME,
+            "warn",
+            "Could not determine the host page size.",
+            "Check whether the Linux launcher uses /dev/shm or memfd.",
+        ));
+    }
+    let required = guest_ram_bytes(memory);
+    let free = available();
+    let mut check = match (required, free) {
+        (None, _) => row(
+            NAME,
+            "warn",
+            "Cannot estimate /dev/shm usage for MOBILE_VPHONE_MEM.",
+            "Use an explicit guest size such as 4G or 4096M.",
+        ),
+        (_, None) => row(
+            NAME,
+            "warn",
+            "Could not read available space in /dev/shm.",
+            "Check the /dev/shm mount and its available capacity.",
+        ),
+        (Some(need), Some(have)) if have < need => row(
+            NAME,
+            "warn",
+            &format!(
+                "{} MiB available in /dev/shm, {} MiB required per iPhone.",
+                have / MIB,
+                need.div_ceil(MIB)
+            ),
+            &format!(
+                "Free at least {} MiB in /dev/shm or increase its capacity.",
+                (need - have).div_ceil(MIB)
+            ),
+        ),
+        (Some(_), Some(have)) => row(
+            NAME,
+            "ok",
+            &format!(
+                "/dev/shm has enough space for one iPhone ({} MiB free).",
+                have / MIB
+            ),
+            "",
+        ),
+    };
+    check["available_bytes"] = json!(free);
+    check["required_bytes"] = json!(required);
+    Some(check)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_copies(script: &str, image_tool: bool) -> Value {
+    use crate::vphone_linux_worker::{AUTO_SIGNATURE, SIGNATURE};
+    let name = "Temporary copies";
+    if !script.lines().any(|line| line == SIGNATURE) {
+        return row(
+            name,
+            "warn",
+            "Launcher lacks protected QCOW2 support.",
+            "Update vphone-linux and rerun mobile-runner setup ios.",
+        );
+    }
+    if !image_tool {
+        return row(
+            name,
+            "warn",
+            "Missing qemu-img.",
+            "Install qemu-utils on Debian or add qemu-img to PATH.",
+        );
+    }
+    let transport = if script.lines().any(|line| line == AUTO_SIGNATURE) {
+        "UDS or kernel vhost-vsock-pci"
+    } else {
+        "UDS only"
+    };
+    row(name, "ok", &format!("Launcher and qemu-img found. Launcher supports {transport}. Runtime support not probed."), "")
+}
+
 fn launcher_checks(launcher: Option<&Path>, custom: bool) -> Vec<Value> {
     let mut checks = vec![];
     if !cfg!(any(windows, target_os = "linux")) && !custom {
@@ -217,14 +355,24 @@ fn launcher_checks(launcher: Option<&Path>, custom: bool) -> Vec<Value> {
         });
     }
     #[cfg(target_os = "linux")]
+    if !custom {
+        // SAFETY: sysconf takes this constant selector and no pointers.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let memory = env::var("MOBILE_VPHONE_MEM").ok();
+        if let Some(check) = shared_memory_check(
+            usize::try_from(page_size).unwrap_or_default(),
+            memory.as_deref(),
+            shm_available,
+        ) {
+            checks.push(check);
+        }
+    }
+    #[cfg(target_os = "linux")]
     if let Some(script) = launcher {
         use std::os::unix::fs::PermissionsExt;
-        let capable = small_file(script, 1024 * 1024).is_some_and(|s| {
-            std::str::from_utf8(&s).is_ok_and(|text| {
-                text.lines()
-                    .any(|line| line == crate::vphone_linux_worker::SIGNATURE)
-            })
-        });
+        let script = small_file(script, 1024 * 1024)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default();
         let image_tool = env::var_os("PATH").is_some_and(|paths| {
             env::split_paths(&paths).any(|p| {
                 p.join("qemu-img").metadata().is_ok_and(|m| {
@@ -232,26 +380,7 @@ fn launcher_checks(launcher: Option<&Path>, custom: bool) -> Vec<Value> {
                 })
             })
         });
-        checks.push(match (capable, image_tool) {
-            (false, _) => row(
-                "Temporary copies",
-                "warn",
-                "Launcher lacks protected QCOW2 support.",
-                "Update vphone-linux and rerun mobile-runner setup ios.",
-            ),
-            (true, false) => row(
-                "Temporary copies",
-                "warn",
-                "Missing qemu-img.",
-                "Install qemu-utils on Debian or add qemu-img to PATH.",
-            ),
-            (true, true) => row(
-                "Temporary copies",
-                "ok",
-                "Launcher and qemu-img found. QEMU UDS support not probed.",
-                "",
-            ),
-        });
+        checks.push(linux_copies(&script, image_tool));
     }
     checks
 }
@@ -502,6 +631,85 @@ mod tests {
     }
 
     #[test]
+    fn linux_guest_memory_matches_explicit_iec_sizes() {
+        let four_gib = Some(4_u64 << 30);
+        for size in [None, Some(""), Some("4G"), Some("4096M"), Some("4194304K")] {
+            assert_eq!(guest_ram_bytes(size), four_gib, "{size:?}");
+        }
+        assert_eq!(guest_ram_bytes(Some("3.5G")), Some(3584_u64 << 20));
+        for invalid in [
+            "0G",
+            "4096",
+            "4GB",
+            "4GiB",
+            "-1G",
+            "G",
+            "1.2.3G",
+            "4λ",
+            "18446744073709551615G",
+            "1.0000000000000000000000000000000000000000000001G",
+        ] {
+            assert_eq!(guest_ram_bytes(Some(invalid)), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn linux_shm_reports_capacity_without_blocking_readiness() -> Result<()> {
+        let need = 4_u64 << 30;
+        let free = 4_069_576_704; // 3.79 GiB tmpfs on an 8 GiB WSL host.
+        let low = shared_memory_check(4096, None, || Some(free)).unwrap();
+        assert_eq!(low["level"], "warn");
+        assert_eq!(low["required_bytes"], need);
+        assert_eq!(low["available_bytes"], free);
+        assert!(low["fix"].as_str().unwrap().contains("215 MiB"));
+        let valid = fixture()?;
+        assert_eq!(report(vec![low], &[valid.path().to_owned()])["ready"], true);
+        for (bytes, level) in [
+            (0, "warn"),
+            (need - 1, "warn"),
+            (need, "ok"),
+            (need + 1, "ok"),
+        ] {
+            let check = shared_memory_check(4096, Some("4096M"), || Some(bytes)).unwrap();
+            assert_eq!(check["level"], level);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn linux_shm_handles_unknown_inputs_and_skips_memfd_hosts() {
+        for check in [
+            shared_memory_check(0, None, || panic!("unknown backend")),
+            shared_memory_check(4096, Some("bad"), || Some(u64::MAX)),
+            shared_memory_check(4096, None, || None),
+        ] {
+            let item = check.unwrap();
+            assert_eq!(item["level"], "warn");
+            assert!(item["fix"].is_string());
+        }
+        for size in [16384, 65536] {
+            assert!(shared_memory_check(size, None, || panic!("memfd host")).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_copy_checks_describe_only_advertised_transports() {
+        use crate::vphone_linux_worker::{AUTO_SIGNATURE, SIGNATURE};
+        let both = format!("{SIGNATURE}\n{AUTO_SIGNATURE}\n");
+        assert_eq!(linux_copies(AUTO_SIGNATURE, true)["level"], "warn");
+        assert_eq!(linux_copies(&both, false)["level"], "warn");
+        let older = linux_copies(SIGNATURE, true);
+        assert_eq!(older["level"], "ok");
+        assert!(older["detail"].as_str().unwrap().contains("UDS only"));
+        let current = linux_copies(&both, true);
+        assert_eq!(current["level"], "ok");
+        for kind in ["UDS", "vhost-vsock-pci"] {
+            assert!(current["detail"].as_str().unwrap().contains(kind));
+        }
+    }
+
+    #[test]
     fn vm_reads_only_declared_roms_and_never_takes_a_lease() -> Result<()> {
         let temp = fixture()?;
         let p = temp.path();
@@ -599,6 +807,11 @@ mod tests {
         fs::write(&launcher, "never execute this")?;
         let result = report(launcher_checks(Some(&launcher), true), &paths);
         assert_eq!(result["ready"], true);
+        assert!(result["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|check| check["name"] != "Shared memory"));
         assert_eq!(result["phones"][0]["ready"], false);
         assert_eq!(result["phones"][1]["ready"], true);
         assert_eq!(result["phones"][1]["path"], json!(vm));

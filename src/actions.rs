@@ -111,7 +111,9 @@ params!(Ready { timeout_ms: Option<u32> });
 params!(Wait {
     label: String,
     timeout_ms: Option<u32>,
-    poll_ms: Option<u32>
+    poll_ms: Option<u32>,
+    stable_ms: Option<u32>,
+    actionable: Option<bool>
 });
 
 enum Device {
@@ -255,7 +257,7 @@ catalog! {
     device_logs(DeviceLogs)=>"Read the latest device or application logs for this session. Defaults to 80 lines, capped at 1000 and 64 KiB. Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. vphone requires process and samples for two seconds.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
     tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
-    wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android, Appium and x86Sim poll at 100–500 ms or fixed poll_ms (50–5000). vphoned uses guest polling and a maximum 60s timeout.",
+    wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android, Appium and x86Sim poll at 100–500 ms or fixed poll_ms (50–5000). On Android, stable_ms requires the same target and bounds across reads. Set actionable to require an enabled click target. vphoned uses guest polling and a maximum 60s timeout.",
     stop(Empty)=>"Close a session. Shut down disposable vphones and discard their changes. Attached devices and persistent vphones stay running. Shut down Android and x86Sim phones started by this session."
 }
 
@@ -1028,6 +1030,19 @@ impl Runner {
     fn await_label(&mut self, a: &Wait) -> Result<Option<String>> {
         ensure!(!a.label.is_empty(), "label cannot be empty");
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
+        let stable = Duration::from_millis(a.stable_ms.unwrap_or_default().into());
+        let actionable = a.actionable.unwrap_or_default();
+        let check_target = actionable || !stable.is_zero();
+        if check_target {
+            ensure!(
+                matches!(self.current()?, Device::Android(_)),
+                "stable_ms and actionable require an Android target"
+            );
+            ensure!(
+                stable.is_zero() || stable < timeout,
+                "stable_ms must be less than the wait timeout"
+            );
+        }
         if let Device::Isim(d) = self.current()? {
             d.wait_for(&a.label, timeout, a.poll_ms)?;
             return Ok(None);
@@ -1046,7 +1061,20 @@ impl Runner {
         }
         let until = Instant::now() + timeout;
         let mut interval = a.poll_ms.unwrap_or(100).clamp(50, 5000);
+        let mut stability = android::Stability::default();
+        let timed_out = || {
+            let mut reason = format!("timed out waiting for {:?}", a.label);
+            if actionable {
+                reason.push_str(" to be clickable");
+            }
+            if !stable.is_zero() {
+                reason.push_str(if actionable { " and" } else { " to be" });
+                reason.push_str(&format!(" stable for {} ms", stable.as_millis()));
+            }
+            anyhow::anyhow!(reason)
+        };
         loop {
+            let mut delay = Duration::from_millis(interval.into());
             let found = match self.current()? {
                 Device::Remote(d) => d.visible_label(&a.label)?,
                 _ => None,
@@ -1055,12 +1083,24 @@ impl Runner {
                 return Ok(None);
             }
             if found.is_none() {
-                let xml = match self.current()? {
+                let (xml, interrupted) = match self.current()? {
                     Device::Android(d) => d.source_until(Some(until))?,
-                    _ => self.xml()?,
+                    _ => (self.xml()?, false),
                 };
                 let doc = roxmltree::Document::parse(&xml)?;
-                if doc.descendants().any(|n| {
+                if check_target {
+                    let now = Instant::now();
+                    if let Some(elapsed) =
+                        stability.observe(&doc, &a.label, actionable, interrupted, now)
+                    {
+                        if elapsed >= stable && (timeout.is_zero() || now <= until) {
+                            return Ok(Some(xml));
+                        }
+                        if a.poll_ms.is_none() {
+                            delay = delay.min(stable.saturating_sub(elapsed));
+                        }
+                    }
+                } else if doc.descendants().any(|n| {
                     n.attribute("visible") != Some("false")
                         && n.attribute("displayed") != Some("false")
                         && [
@@ -1077,14 +1117,13 @@ impl Runner {
                     return Ok(Some(xml));
                 }
             }
-            let remaining = until.saturating_duration_since(Instant::now());
-            ensure!(!remaining.is_zero(), "timed out waiting for {:?}", a.label);
-            thread::sleep(remaining.min(Duration::from_millis(interval.into())));
-            ensure!(
-                Instant::now() < until,
-                "timed out waiting for {:?}",
-                a.label
-            );
+            let remaining = until
+                .checked_duration_since(Instant::now())
+                .ok_or_else(timed_out)?;
+            thread::sleep(remaining.min(delay));
+            if Instant::now() >= until {
+                return Err(timed_out());
+            }
             if a.poll_ms.is_none() {
                 interval = (interval * 2).min(500);
             }

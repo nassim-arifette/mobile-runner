@@ -94,6 +94,33 @@ python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunn
 
 Keep the standard reader for these recent images. On the [three application test](examples/real-android-apps.json), the experimental reader missed the first letters of a note on QPR2 and timed out waiting for the calculator history on the beta. With standard reads, both images passed all 49 steps and four screenshot checks.
 
+### Waiting for Android controls during transitions
+
+The [public app scenario](examples/real-android-apps.json) requests a clickable target and 300–500 ms of stable bounds at nine transition points. Other waits still check visibility alone. Each following tap uses the confirmed hierarchy once. A failed check ends that target's test before the tap. See [the wait options](README.md#wait-for-an-android-button-to-settle).
+
+On the Windows Intel Core 7 350 PC, a cold Android 15 Pixel run with ordinary visibility checks passed Calculator and Notes, then timed out waiting for the AnkiDroid menu button. The failure screenshot still showed the onboarding page. The following runs kept the 1080 × 1920 display, WHPX, host graphics, two vCPUs, 2,048 MiB guest RAM, ADB input and a read-only AVD. Each time includes startup, installation of all three apps, the 49-step scenario, four screenshots and shutdown.
+
+| UI reader with readiness checks | Elapsed time | Result |
+| --- | ---: | --- |
+| Instrumentation | 101.58 s | All checks passed |
+| Instrumentation, cold repeat | 97.64 s | All checks passed |
+| Standard UIAutomator | 198.15 s | All checks passed |
+
+These are individual measurements. Reader overhead, app startup and host load all contribute. The runs do not establish the cause of the earlier timeout or a success rate. To reproduce, follow the [reader setup](README.md#speed-up-ui-reads-on-disposable-android-emulators) for the instrumentation runs. In PowerShell, use an English Android 15 AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
+
+```powershell
+python -B tests/fetch_public_apks.py
+if ($LASTEXITCODE) { throw 'APK verification failed' }
+$env:MOBILE_ANDROID_ACCEL = 'on'
+$env:MOBILE_ANDROID_RAM_MB = '2048'
+$env:MOBILE_ANDROID_GPU = 'host'
+$env:MOBILE_ANDROID_QUICKBOOT = '0'
+$env:MOBILE_ANDROID_CONSOLE = '0'
+# Set MOBILE_ANDROID_UI_APK to 0 for the standard reader.
+$out = 'artifacts/public-apps-' + (Get-Date -Format yyyyMMdd-HHmmss)
+target/release/mobile-runner.exe run examples/real-android-apps.json $out
+```
+
 ### Keeping Android UI automation active
 
 Inspired by [Appium's UIAutomator2 server](https://github.com/appium/appium-uiautomator2-server), the optional [reader](android-ui/Reader.java) keeps Android's [UiAutomation](https://developer.android.com/reference/android/app/UiAutomation) open between reads. Rust drives a single ADB socket per disposable guest. The reader has no input commands. It checks the peer UID, omits password text and requests the active window for every observation. An incomplete frame invalidates the connection. Stop the guest and restart if the reader disconnects.

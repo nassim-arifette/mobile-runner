@@ -1538,6 +1538,10 @@
               </label>
             </div>
             <p class="matrix-help">All three steps are optional. Use labels shared by the selected apps.</p>
+            <label class="check-inline" id="matrixStableTapField" hidden>
+              <input type="checkbox" id="matrixStableTap" />
+              Wait for the Android tap target to be clickable and stable for 400 ms
+            </label>
           </div>
           <label class="field" id="matrixJson" hidden>Steps JSON<textarea id="matrixSteps" spellcheck="false">
 [
@@ -2491,6 +2495,7 @@
       function updateMatrixFields() {
         const engines = new Set(matrixChoices().map((i) => i.dataset.engine));
         $("matrixAndroid").hidden = !engines.has("Android");
+        $("matrixStableTapField").hidden = matrixAdvanced || !engines.has("Android");
         engines.delete("Android");
         $("matrixIos").hidden = !engines.size;
         const hints = {
@@ -2560,17 +2565,20 @@
           l.append(i, document.createTextNode(key + " · " + card.engine));
           box.append(l);
         }
+        $("matrixStableTap").checked = false;
         matrixMode(false);
         $("matrixDialog").showModal();
       };
       $("cancelMatrix").onclick = () => $("matrixDialog").close();
       function guidedSteps(choices) {
         const steps = [{ name: "wait_ready", arguments: {} }];
+        const targets = { Android: [], Ios: [] };
         for (const platform of ["Android", "Ios"]) {
           const android = platform === "Android";
           const group = choices.filter((i) => (i.dataset.engine === "Android") === android);
           if (!group.length) continue;
           const only = group.map((i) => i.value);
+          targets[platform] = only;
           const path = $("matrix" + platform + "Path").value.trim();
           const id = $("matrix" + platform + "Id").value.trim();
           if (!id) throw new Error(android ? "Enter the Android package." : "Enter the iOS bundle ID.");
@@ -2590,12 +2598,19 @@
           }
           steps.push({ name: "launch", arguments: { id }, only });
         }
-        for (const [field, name] of [
-          ["matrixBefore", "wait_for"], ["matrixTap", "tap_element"], ["matrixExpected", "wait_for"],
-        ]) {
-          const label = $(field).value.trim();
-          if (label) steps.push({ name, arguments: name === "wait_for" ? { label, timeout_ms: 30000 } : { label } });
-        }
+        const wait = (label, only, options) => {
+          if (!label || only?.length === 0) return;
+          const step = { name: "wait_for", arguments: { label, timeout_ms: 30000, ...options } };
+          if (only) step.only = only;
+          steps.push(step);
+        };
+        const before = $("matrixBefore").value.trim();
+        const tap = $("matrixTap").value.trim();
+        const stableTap = $("matrixStableTap").checked && targets.Android.length > 0;
+        wait(before, stableTap && before === tap ? targets.Ios : undefined);
+        if (stableTap) wait(tap, targets.Android, { actionable: true, stable_ms: 400 });
+        if (tap) steps.push({ name: "tap_element", arguments: { label: tap } });
+        wait($("matrixExpected").value.trim());
         return steps;
       }
       function matrixArgs() {

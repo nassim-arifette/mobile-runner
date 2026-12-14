@@ -1562,7 +1562,7 @@ impl Android {
         Ok(())
     }
     pub fn source(&mut self) -> Result<String> {
-        self.source_until(None)
+        self.source_until(None).map(|(xml, _)| xml)
     }
 
     fn dump_ui(&self, timeout: Duration) -> Result<Option<String>> {
@@ -1590,7 +1590,9 @@ impl Android {
         }
     }
 
-    pub fn source_until(&mut self, until: Option<Instant>) -> Result<String> {
+    // A missing root interrupts a sequence of stable observations, even if a
+    // subsequent read succeeds in this call.
+    pub fn source_until(&mut self, until: Option<Instant>) -> Result<(String, bool)> {
         if self.ui_reader.is_some() {
             self.settle_input();
         }
@@ -1616,7 +1618,7 @@ impl Android {
                 self.dump_ui(timeout)?
             };
             if let Some(xml) = xml {
-                return Ok(xml);
+                return Ok((xml, retried));
             }
             if (retried && until.is_none())
                 || deadline.saturating_duration_since(Instant::now()) <= pause
@@ -1807,37 +1809,156 @@ impl Android {
     }
 }
 
+// Waits and taps must agree about which duplicate is first. Never pass a
+// readiness check on one node and dispatch the gesture to a different one.
+fn first_hit<'a>(doc: &'a roxmltree::Document<'_>, label: &str) -> Option<roxmltree::Node<'a, 'a>> {
+    doc.descendants().find(|node| {
+        node.is_element()
+            && node.attribute("visible") != Some("false")
+            && node.attribute("displayed") != Some("false")
+            && ["text", "resource-id", "content-desc"]
+                .iter()
+                .any(|k| node.attribute(*k) == Some(label))
+    })
+}
+
 pub fn center(xml: &str, label: &str) -> Result<(i32, i32)> {
     let doc = roxmltree::Document::parse(xml)?;
-    for node in doc.descendants().filter(|n| n.is_element()) {
-        if node.attribute("visible") == Some("false")
-            || node.attribute("displayed") == Some("false")
-        {
-            continue;
-        }
-        if ["text", "resource-id", "content-desc"]
-            .iter()
-            .any(|k| node.attribute(*k) == Some(label))
-        {
-            let bounds = node.attribute("bounds").context("element has no bounds")?;
-            let values: Vec<i32> = bounds
-                .split(['[', ']', ','])
-                .filter(|v| !v.is_empty())
-                .map(str::parse)
-                .collect::<Result<_, _>>()?;
-            if let [l, t, r, b] = values[..] {
-                ensure!(r > l && b > t, "empty element bounds");
-                return Ok((l + (r - l) / 2, t + (b - t) / 2));
+    let node = first_hit(&doc, label).with_context(|| format!("element not found: {label}"))?;
+    let bounds = node.attribute("bounds").context("element has no bounds")?;
+    let (x, y) = crate::snapshot::android_center(bounds).context("invalid element bounds")?;
+    Ok((x.into(), y.into()))
+}
+
+#[derive(PartialEq)]
+struct Target {
+    identity: [String; 3],
+    bounds: [u16; 4],
+}
+
+impl Target {
+    fn find(doc: &roxmltree::Document<'_>, label: &str, actionable: bool) -> Option<Self> {
+        let node = first_hit(doc, label)?;
+        let bounds = crate::snapshot::android_bounds(node.attribute("bounds")?)?;
+        if actionable {
+            let [x, y, r, b] = bounds;
+            let (cx, cy) = (x + (r - x) / 2, y + (b - y) / 2);
+            // Text inside a button may delegate the click to its parent.
+            let button = node
+                .ancestors()
+                .find(|ancestor| ancestor.attribute("clickable") == Some("true"))?;
+            let [l, t, right, bottom] =
+                crate::snapshot::android_bounds(button.attribute("bounds")?)?;
+            if !(l..right).contains(&cx) || !(t..bottom).contains(&cy) {
+                return None;
             }
-            bail!("invalid element bounds");
+            for ancestor in node.ancestors() {
+                if ancestor.attribute("enabled") != Some("true")
+                    || ancestor.attribute("visible") == Some("false")
+                    || ancestor.attribute("displayed") == Some("false")
+                {
+                    return None;
+                }
+                if ancestor == button {
+                    break;
+                }
+            }
         }
+        let identity = ["package", "resource-id", "class"]
+            .map(|key| node.attribute(key).unwrap_or_default().to_owned());
+        Some(Self { identity, bounds })
     }
-    bail!("element not found: {label}")
+}
+
+/// Keep only the target's identity for the duration of a single wait.
+#[derive(Default)]
+pub(crate) struct Stability(Option<(Target, Instant)>);
+
+impl Stability {
+    pub fn observe(
+        &mut self,
+        doc: &roxmltree::Document<'_>,
+        label: &str,
+        actionable: bool,
+        interrupted: bool,
+        now: Instant,
+    ) -> Option<Duration> {
+        let Some(target) = Target::find(doc, label, actionable) else {
+            self.0 = None;
+            return None;
+        };
+        if let Some((last, since)) = &self.0 {
+            if !interrupted && last == &target {
+                return Some(now.duration_since(*since));
+            }
+        }
+        self.0 = Some((target, now));
+        Some(Duration::ZERO)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_target_and_tap_agree_on_visibility_and_bounds() {
+        let xml = r#"<hierarchy>
+            <node text="Save" visible="false" bounds="[1,1][3,3]"/>
+            <node text="Save" displayed="false" bounds="[2,2][4,4]"/>
+            <node enabled="true" clickable="true" bounds="[20,30][90,80]">
+                <node content-desc="Save" enabled="true" bounds="[30,35][71,76]"/>
+            </node>
+        </hierarchy>"#;
+        let ready = |xml: &str| {
+            Target::find(&roxmltree::Document::parse(xml).unwrap(), "Save", true).is_some()
+        };
+        assert!(ready(xml));
+        assert_eq!(center(xml, "Save").unwrap(), (50, 55));
+        assert!(!ready(&xml.replace("[20,30][90,80]", "[20,30][50,80]")));
+        assert!(!ready(
+            &xml.replace("clickable=\"true\"", "clickable=\"false\"")
+        ));
+        assert!(!ready(&xml.replacen(
+            "enabled=\"true\"",
+            "enabled=\"false\"",
+            1
+        )));
+        for bad in ["[2,2][2,3]", "[-2,2][10,5]", "0,0,9,9", "[0,0][65536,1]"] {
+            let bad_xml = xml.replace("[30,35][71,76]", bad);
+            assert!(!ready(&bad_xml));
+            assert!(center(&bad_xml, "Save").is_err());
+        }
+    }
+
+    #[test]
+    fn stability_tracks_target_geometry_instead_of_the_entire_page() {
+        let mut state = Stability::default();
+        let start = Instant::now();
+        let mut sample = |millis, id: &str, bounds: &str| {
+            let xml = format!(
+                r#"<hierarchy><node text="{millis}"/><node resource-id="{id}" text="Done" bounds="{bounds}"/></hierarchy>"#
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            state.observe(
+                &doc,
+                "Done",
+                false,
+                false,
+                start + Duration::from_millis(millis),
+            )
+        };
+        assert_eq!(sample(0, "a", "[0,0][10,10]"), Some(Duration::ZERO));
+        assert_eq!(
+            sample(50, "a", "[0,0][10,10]"),
+            Some(Duration::from_millis(50))
+        );
+        // Same center, different bounds.
+        assert_eq!(sample(100, "a", "[1,1][9,9]"), Some(Duration::ZERO));
+        assert_eq!(sample(150, "b", "[1,1][9,9]"), Some(Duration::ZERO));
+        assert_eq!(sample(200, "b", ""), None);
+        assert_eq!(sample(250, "b", "[1,1][9,9]"), Some(Duration::ZERO));
+    }
 
     #[test]
     fn foreground_window_excludes_transitions_and_other_apps() {

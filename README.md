@@ -134,6 +134,22 @@ The test uses the same MCP process for both devices. It staggers the cold boots,
 
 Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](PERFORMANCE.md#android-on-windows-with-whpx).
 
+### Wait for an Android button to settle
+
+For controls that move or appear disabled during startup, enable the Android tap target checkbox in Studio's guided test. It waits for a clickable target with stable bounds for 400 ms. In a mixed test this applies only to Android. The same check works in CLI scenarios, Studio's Advanced JSON and MCP. For example, use these steps inside an Android matrix.
+
+```json
+[
+  {"name":"wait_for","arguments":{"label":"Save","actionable":true,"stable_ms":400,"timeout_ms":10000}},
+  {"name":"tap_element","arguments":{"label":"Save"}},
+  {"name":"wait_for","arguments":{"label":"Saved","timeout_ms":10000}}
+]
+```
+
+`actionable` checks the first visible match. It must be enabled and clickable or lie inside an enabled clickable ancestor at the tap point. `stable_ms` checks the same package, resource ID, class and nonempty bounds across observations. It can also be used alone for a non-interactive label. A missing target or a missing accessibility root restarts the interval. Use a value below the wait timeout. Omit both options for a normal visibility check. When writing mixed-platform JSON, restrict these Android steps with `only`.
+
+The runner sends one tap. A background operation could still be running, or an overlay could intercept the tap. Always check the expected outcome after the action.
+
 ## Test from source without an Apple image
 
 The [isim project](https://github.com/kolabs-dev/isim/tree/v0.36.0) implements part of UIKit and SwiftUI on Linux x86-64. Mobile Runner supports isim **0.36.0** on Linux and Windows via WSL2. It runs trusted apps compiled against the independent isim SDK. It cannot validate an Apple device IPA, signing, a real iOS installation or exact rendering. It runs code with your Linux user permissions. Use your own trusted builds.

@@ -96,23 +96,22 @@ pub(crate) fn element(
     Some(row)
 }
 
-fn android_center(bounds: &str) -> Option<(u16, u16)> {
+pub(crate) fn android_bounds(bounds: &str) -> Option<[u16; 4]> {
     let (a, b) = bounds
         .strip_prefix('[')?
         .strip_suffix(']')?
         .split_once("][")?;
-    let pair = |s: &str| -> Option<(u32, u32)> {
+    let pair = |s: &str| -> Option<(u16, u16)> {
         let (x, y) = s.split_once(',')?;
         Some((x.parse().ok()?, y.parse().ok()?))
     };
     let ((x, y), (r, b)) = (pair(a)?, pair(b)?);
-    if x >= r || y >= b {
-        return None;
-    }
-    Some((
-        (x + (r - x) / 2).try_into().ok()?,
-        (y + (b - y) / 2).try_into().ok()?,
-    ))
+    (x < r && y < b).then_some([x, y, r, b])
+}
+
+pub(crate) fn android_center(bounds: &str) -> Option<(u16, u16)> {
+    let [x, y, r, b] = android_bounds(bounds)?;
+    Some((x + (r - x) / 2, y + (b - y) / 2))
 }
 
 pub fn xml(xml: &str, scale: Option<f64>, options: &Snapshot) -> Result<Value> {

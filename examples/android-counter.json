@@ -6,7 +6,7 @@
     "steps":[
       {"name":"install","arguments":{"path":"artifacts/counter.apk"}},
       {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
-      {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":30000}}
+      {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":30000,"stable_ms":200,"actionable":true}}
     ]
   }},
   {"name":"tap_and_observe","arguments":{"target":"a","label":"Count 0","timeout_ms":10000}},

@@ -67,10 +67,13 @@ class Adb(socketserver.StreamRequestHandler):
         if command.startswith("echo M="):
             out = f"M={serial}\nS=35\nPhysical size: 720x1280".encode()
         elif "uiautomator dump " in command:
-            if getattr(self.server, "dump_failures", None):
-                self.wfile.write(packet(2, self.server.dump_failures.pop(0)) + packet(3, b"\x01"))
+            # Queue XML strings and binary stderr responses in observation order.
+            dumps = getattr(self.server, "dumps", None)
+            reply = dumps.pop(0) if dumps else f'<node text="{serial}" bounds="[10,20][30,40]"/>'
+            if isinstance(reply, bytes):
+                self.wfile.write(packet(2, reply) + packet(3, b"\x01"))
                 return
-            out = f'<node text="{serial}" bounds="[10,20][30,40]"/>'.encode()
+            out = reply.encode()
         elif command == "screencap -p":
             out = b"invalid" if serial == "bad-frame" else frame(serial)
             if serial == "transition" and self.server.calls.count((serial, command)) == 1:
@@ -103,7 +106,7 @@ class AndroidSocketTest(unittest.TestCase):
         self.home = Path(home.name)
         server = socketserver.TCPServer(("127.0.0.1", 0), Adb)
         self.calls = server.calls = []
-        self.failures = server.dump_failures = []
+        self.dumps = server.dumps = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -205,19 +208,68 @@ class AndroidSocketTest(unittest.TestCase):
         self.tool("attach_android", serial="notes")
         self.tool("tap", x=1, y=2)
         transient = b"ERROR: null root node returned by UiTestAutomationBridge."
-        self.failures.extend([transient, transient, transient])
+        self.dumps.extend([transient, transient, transient])
         self.tool("wait_for", label="notes", timeout_ms=3000)
         self.assertEqual(sum(cmd.startswith("input tap ") for _, cmd in self.calls), 1)
         self.assertEqual(sum("uiautomator dump " in cmd for _, cmd in self.calls), 4)
-        self.failures.append(transient)
+        self.dumps.append(transient)
         before = len(self.calls)
         self.assertTrue(self.agent.tool("wait_for", label="notes", timeout_ms=0)["isError"])
         self.assertEqual(len(self.calls) - before, 1)
         for failures, count in [([b"permission denied"], 1), ([transient, transient], 2)]:
-            self.failures.extend(failures)
+            self.dumps.extend(failures)
             before = len(self.calls)
             self.assertTrue(self.agent.tool("source")["isError"])
             self.assertEqual(len(self.calls) - before, count)
+
+    def test_matrix_taps_once_from_the_confirmed_android_bounds(self):
+        self.tool("attach_android", serial="notes")
+        ready = ('<hierarchy><node clickable="true" enabled="true" bounds="[10,10][300,160]">'
+                 '<node package="org.demo" class="android.widget.TextView" resource-id="org.demo:id/save" '
+                 'text="Save" clickable="false" enabled="true" bounds="[60,40][160,100]"/>'
+                 '</node></hierarchy>')
+        disabled = ready.replace('enabled="true"', 'enabled="false"')
+        moving = ready.replace("[60,40][160,100]", "[40,40][140,100]")
+        transient = b"ERROR: null root node returned by UiTestAutomationBridge."
+        # A missing target or a transient root must restart the stability check.
+        screens = [disabled, disabled, moving, ready, "<hierarchy/>", ready, transient, ready, ready]
+        self.dumps.extend(screens)
+        self.calls.clear()
+        steps = [
+            {"name": "wait_for", "arguments": {"label": "Save", "actionable": True,
+                                                "stable_ms": 50, "poll_ms": 80, "timeout_ms": 4000}},
+            {"name": "tap_element", "arguments": {"label": "Save"}},
+        ]
+        result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
+        self.assertTrue(result["ok"], result)
+        commands = ["dump" if "uiautomator dump " in cmd else cmd for _, cmd in self.calls]
+        self.assertEqual(commands, ["dump"] * len(screens) + ["input tap 110 70"])
+
+    def test_actionable_wait_cannot_skip_a_disabled_first_match(self):
+        self.tool("attach_android", serial="notes")
+        disabled = '<node text="Save" enabled="false" clickable="true" bounds="[10,20][30,40]"/>'
+        other = '<node text="Save" enabled="true" clickable="true" bounds="[60,20][90,40]"/>'
+        self.dumps.append(f"<hierarchy>{disabled}{other}</hierarchy>")
+        steps = [
+            {"name": "wait_for", "arguments": {"label": "Save", "actionable": True, "timeout_ms": 0}},
+            {"name": "tap_element", "arguments": {"label": "Save"}},
+        ]
+        result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
+        self.assertEqual(result["results"][0]["failed_step"], 1)
+        self.assertFalse(self.dumps)
+        self.assertFalse(any(cmd.startswith("input ") for _, cmd in self.calls))
+
+    def test_stability_can_check_a_non_clickable_label(self):
+        self.tool("attach_android", serial="notes")
+        self.calls.clear()
+        invalid = self.agent.tool("wait_for", label="Saved", stable_ms=100, timeout_ms=100)
+        self.assertTrue(invalid["isError"])
+        self.assertFalse(self.calls)
+        label = ('<node package="org.demo" class="android.widget.TextView" resource-id="org.demo:id/status" '
+                 'text="Saved" clickable="false" enabled="true" bounds="[30,100][130,180]"/>')
+        self.dumps.extend([label.replace('package="org.demo"', 'package="org.old"'), label, label])
+        self.tool("wait_for", label="Saved", stable_ms=50, poll_ms=80, timeout_ms=3000)
+        self.assertEqual(len(self.calls), 3)
 
     def test_isolated_devices_and_binary_output(self):
         for target in ("alpha", "beta"):

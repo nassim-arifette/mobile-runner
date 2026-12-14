@@ -224,6 +224,55 @@ test("Guided tests copy and run the same platform-scoped scenario, then show loc
   assert.equal(ui.clipboard.text, report);
 });
 
+test("Guided tests can wait for a stable tap target on Android only", async () => {
+  const sessions = [...matrixSessions, { engine: "Android", target: "second" }];
+  const ui = await studio(0, () => Response.json({
+    ok: true, results: sessions.map(({ target }) => ({ target, ok: true, completed: 5 })),
+  }), {}, sessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const [android, ios, standby, second] = $("matrixTargets").querySelectorAll("input");
+  const field = $("matrixStableTapField");
+  assert.equal(field.hidden, false);
+  assert.equal($("matrixStableTap").checked, false);
+  $("matrixAdvanced").onclick();
+  assert.equal(field.hidden, true);
+  $("matrixGuided").onclick();
+  assert.equal(field.hidden, false);
+  $("matrixAndroidId").value = $("matrixIosId").value = "org.demo.app";
+  $("matrixStableTap").checked = true;
+  $("matrixBefore").value = "Save";
+  $("matrixTap").value = " Save ";
+  $("matrixExpected").value = "Saved";
+  const copy = async () => {
+    await $("copyScenario").onclick();
+    return JSON.parse(ui.clipboard.text)[0].arguments;
+  };
+  const wait = (label) => ({ name: "wait_for", arguments: { label, timeout_ms: 30000 } });
+  const stable = { name: "wait_for", only: [android.value, second.value],
+    arguments: { label: "Save", timeout_ms: 30000, actionable: true, stable_ms: 400 } };
+  const tap = { name: "tap_element", arguments: { label: "Save" } };
+  const args = await copy();
+  assert.deepEqual(args.steps.slice(3), [
+    { ...wait("Save"), only: [ios.value, standby.value] }, stable, tap, wait("Saved"),
+  ]);
+  await $("matrixForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[0].arguments, args);
+
+  android.checked = second.checked = false;
+  android.onchange();
+  assert.equal(field.hidden, true);
+  assert.deepEqual((await copy()).steps.slice(2), [wait("Save"), tap, wait("Saved")]);
+  android.checked = second.checked = true;
+  ios.checked = standby.checked = false;
+  ios.onchange();
+  assert.deepEqual((await copy()).steps.slice(2), [stable, tap, wait("Saved")]);
+  $("matrixBefore").value = "Draft";
+  assert.deepEqual((await copy()).steps.slice(2), [wait("Draft"), stable, tap, wait("Saved")]);
+  $("matrixTap").value = "";
+  assert.deepEqual((await copy()).steps.slice(2), [wait("Draft"), wait("Saved")]);
+});
+
 test("Guided tests validate selected engines, launch installed apps, and scope log consent", async () => {
   const ui = await studio(0, () => Response.json({
     ok: true, report_error: "disk full", results: [{ target: "standby", ok: true, completed: 2 }],

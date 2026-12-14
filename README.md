@@ -150,6 +150,8 @@ For controls that move or appear disabled during startup, enable the Android tap
 
 The runner sends one tap. A background operation could still be running, or an overlay could intercept the tap. Always check the expected outcome after the action.
 
+For Android text entry, use `wait_for` with `focused: true` and the input field's resource ID **after** tapping the field. This checks input focus on the enabled field itself. Combine it with `stable_ms` while the keyboard opens. Check the exact text before submitting a form. For example, the [Notes scenario](examples/real-android-apps.json) checks the title before saving and again after reopening the note.
+
 ## Test from source without an Apple image
 
 The [isim project](https://github.com/kolabs-dev/isim/tree/v0.36.0) implements part of UIKit and SwiftUI on Linux x86-64. Mobile Runner supports isim **0.36.0** on Linux and Windows via WSL2. It runs trusted apps compiled against the independent isim SDK. It cannot validate an Apple device IPA, signing, a real iOS installation or exact rendering. It runs code with your Linux user permissions. Use your own trusted builds.
@@ -230,6 +232,15 @@ target/release/mobile-runner run examples/real-android-apps.json artifacts/publi
 ```
 
 The test checks the result of 12 × 7 in [Fossify Calculator 1.4.0](https://github.com/FossifyOrg/Calculator/releases/tag/1.4.0), creates a note in [Fossify Notes 1.7.0](https://github.com/FossifyOrg/Notes/releases/tag/1.7.0), creates a deck in [AnkiDroid 2.25.3](https://github.com/ankidroid/Anki-Android/releases/tag/v2.25.3) and checks the note again after switching apps. It uses the Play variant of AnkiDroid to avoid requesting all-files access. No account or general storage permission is needed. The runner records four screenshots and returns a compact UI snapshot at every checkpoint.
+
+For automated checks of the snapshots and PNGs, use Python 3.10+ with Pillow and the downloaded fixtures. Choose a fresh results directory and a clean, English, light-theme portrait Pixel AVD. The helper verifies the APK hashes again and never downloads files. It writes the exact scenario, a JSONL timeline and four PNGs. Its toolbar color checks are specific to these app versions and screen settings.
+
+```bash
+python3 tests/public_apps.py --runner target/release/mobile-runner --avd MobileRunner --out artifacts/checked-apps
+python3 tests/public_apps.py --check --out artifacts/checked-apps
+```
+
+In the Windows ZIP, use `python` and `--runner .\mobile-runner.exe`. The second command rechecks the saved run without launching a device.
 
 ## Using x86Sim
 

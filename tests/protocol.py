@@ -188,12 +188,12 @@ class ProtocolTest(unittest.TestCase):
             tools = owner.request("tools/list", {})["tools"]
             self.assertIn("run_matrix", [tool["name"] for tool in tools])
             wait = next(t for t in tools if t["name"] == "wait_for")["inputSchema"]
-            self.assertTrue({"stable_ms", "actionable"} <= wait["properties"].keys())
+            self.assertTrue({"stable_ms", "actionable", "focused"} <= wait["properties"].keys())
             peer = Agent("--join", {"MOBILE_STUDIO_URL": url})
             stack.callback(peer.close)
             for key in ["phone-a", "phone-b"]:
                 self.assertNotIn("isError", owner.tool("connect_ios", target=key, device=key))
-            for option in ({"stable_ms": 100}, {"actionable": True}):
+            for option in ({"stable_ms": 100}, {"actionable": True}, {"focused": True}):
                 result = peer.tool("wait_for", target="phone-a", label="Go", **option)
                 self.assertTrue(result["isError"])
                 self.assertIn("Android target", result["content"][0]["text"])

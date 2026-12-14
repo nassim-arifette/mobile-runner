@@ -113,7 +113,8 @@ params!(Wait {
     timeout_ms: Option<u32>,
     poll_ms: Option<u32>,
     stable_ms: Option<u32>,
-    actionable: Option<bool>
+    actionable: Option<bool>,
+    focused: Option<bool>
 });
 
 enum Device {
@@ -257,7 +258,7 @@ catalog! {
     device_logs(DeviceLogs)=>"Read the latest device or application logs for this session. Defaults to 80 lines, capped at 1000 and 64 KiB. Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. vphone requires process and samples for two seconds.",
     tap_element(Element)=>"Tap first exact Android text, resource-id or content-desc, iOS Appium accessibility id, or vphoned label or identifier.",
     tap_and_observe(TapAndObserve)=>"Tap once by label or by x,y, then compare the visible UI page until it changes or timeout_ms (default 3000, max 15000). Pass snapshot.previous from a matching page to save the initial read. Returns tapped, changed and snapshot. An observation_error after a tap must not trigger a replay.",
-    wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android, Appium and x86Sim poll at 100–500 ms or fixed poll_ms (50–5000). On Android, stable_ms requires the same target and bounds across reads. Set actionable to require an enabled click target. vphoned uses guest polling and a maximum 60s timeout.",
+    wait_for(Wait)=>"Wait for a visible label or identifier. Default timeout 10s. Android, Appium and x86Sim poll at 100–500 ms or fixed poll_ms (50–5000). On Android, stable_ms requires the same target and bounds across reads. Set actionable for an enabled click target or focused for input focus. vphoned uses guest polling and a maximum 60s timeout.",
     stop(Empty)=>"Close a session. Shut down disposable vphones and discard their changes. Attached devices and persistent vphones stay running. Shut down Android and x86Sim phones started by this session."
 }
 
@@ -1032,11 +1033,12 @@ impl Runner {
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
         let stable = Duration::from_millis(a.stable_ms.unwrap_or_default().into());
         let actionable = a.actionable.unwrap_or_default();
-        let check_target = actionable || !stable.is_zero();
+        let focused = a.focused.unwrap_or_default();
+        let check_target = actionable || focused || !stable.is_zero();
         if check_target {
             ensure!(
                 matches!(self.current()?, Device::Android(_)),
-                "stable_ms and actionable require an Android target"
+                "stable_ms, actionable and focused require an Android target"
             );
             ensure!(
                 stable.is_zero() || stable < timeout,
@@ -1063,13 +1065,20 @@ impl Runner {
         let mut interval = a.poll_ms.unwrap_or(100).clamp(50, 5000);
         let mut stability = android::Stability::default();
         let timed_out = || {
-            let mut reason = format!("timed out waiting for {:?}", a.label);
+            let mut conditions = Vec::new();
             if actionable {
-                reason.push_str(" to be clickable");
+                conditions.push("clickable".to_owned());
+            }
+            if focused {
+                conditions.push("focused".to_owned());
             }
             if !stable.is_zero() {
-                reason.push_str(if actionable { " and" } else { " to be" });
-                reason.push_str(&format!(" stable for {} ms", stable.as_millis()));
+                conditions.push(format!("stable for {} ms", stable.as_millis()));
+            }
+            let mut reason = format!("timed out waiting for {:?}", a.label);
+            if !conditions.is_empty() {
+                reason.push_str(" to be ");
+                reason.push_str(&conditions.join(" and "));
             }
             anyhow::anyhow!(reason)
         };
@@ -1091,7 +1100,7 @@ impl Runner {
                 if check_target {
                     let now = Instant::now();
                     if let Some(elapsed) =
-                        stability.observe(&doc, &a.label, actionable, interrupted, now)
+                        stability.observe(&doc, &a.label, actionable, focused, interrupted, now)
                     {
                         if elapsed >= stable && (timeout.is_zero() || now <= until) {
                             return Ok(Some(xml));

@@ -245,6 +245,26 @@ class AndroidSocketTest(unittest.TestCase):
         commands = ["dump" if "uiautomator dump " in cmd else cmd for _, cmd in self.calls]
         self.assertEqual(commands, ["dump"] * len(screens) + ["input tap 110 70"])
 
+    def test_matrix_types_once_after_the_field_regains_stable_focus(self):
+        self.tool("attach_android", serial="notes")
+        field = ('<node package="org.demo" class="android.widget.EditText" resource-id="org.demo:id/title" '
+                 'enabled="true" focusable="true" focused="true" bounds="[30,100][300,180]"/>')
+        disabled = field.replace('enabled="true"', 'enabled="false"')
+        unfocused = field.replace('focused="true"', 'focused="false"')
+        parent = f'<node enabled="true" focused="true" bounds="[0,0][720,1280]">{unfocused}</node>'
+        screens = [disabled, disabled, field, parent, field, field]
+        self.dumps.extend(screens)
+        self.calls.clear()
+        steps = [
+            {"name": "wait_for", "arguments": {"label": "org.demo:id/title", "focused": True,
+                                                "stable_ms": 50, "poll_ms": 80, "timeout_ms": 4000}},
+            {"name": "type_text", "arguments": {"text": "Release 42"}},
+        ]
+        result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
+        self.assertTrue(result["ok"], result)
+        commands = ["dump" if "uiautomator dump " in cmd else cmd for _, cmd in self.calls]
+        self.assertEqual(commands, ["dump"] * len(screens) + ["input text 'Release%s42'"])
+
     def test_actionable_wait_cannot_skip_a_disabled_first_match(self):
         self.tool("attach_android", serial="notes")
         disabled = '<node text="Save" enabled="false" clickable="true" bounds="[10,20][30,40]"/>'

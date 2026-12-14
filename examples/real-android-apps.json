@@ -17,7 +17,7 @@
     {"name":"wait_for","arguments":{"label":"org.fossify.math:id/history","timeout_ms":30000,"stable_ms":500,"actionable":true}},
     {"name":"tap_element","arguments":{"label":"org.fossify.math:id/history"}},
     {"name":"wait_for","arguments":{"label":"org.fossify.math:id/item_formula","timeout_ms":30000}},
-    {"name":"wait_for","arguments":{"label":"84","timeout_ms":30000}}
+    {"name":"wait_for","arguments":{"label":"84","timeout_ms":30000,"stable_ms":400}}
   ]}},
   {"name":"screenshot"},
   {"name":"run_matrix","arguments":{"targets":["main"],"snapshot":{},"steps":[
@@ -27,14 +27,17 @@
     {"name":"tap_element","arguments":{"label":"org.fossify.notes:id/new_note"}},
     {"name":"wait_for","arguments":{"label":"org.fossify.notes:id/locked_note_title","timeout_ms":30000,"stable_ms":300,"actionable":true}},
     {"name":"tap_element","arguments":{"label":"org.fossify.notes:id/locked_note_title"}},
+    {"name":"wait_for","arguments":{"label":"org.fossify.notes:id/locked_note_title","timeout_ms":30000,"focused":true,"stable_ms":500}},
     {"name":"type_text","arguments":{"text":"SprintDemo"}},
+    {"name":"wait_for","arguments":{"label":"SprintDemo","timeout_ms":10000}},
     {"name":"wait_for","arguments":{"label":"android:id/button1","timeout_ms":30000}},
     {"name":"tap_element","arguments":{"label":"android:id/button1"}},
     {"name":"wait_for","arguments":{"label":"SprintDemo","timeout_ms":30000}},
     {"name":"wait_for","arguments":{"label":"org.fossify.notes:id/text_note_view","timeout_ms":30000,"stable_ms":300,"actionable":true}},
     {"name":"tap_element","arguments":{"label":"org.fossify.notes:id/text_note_view"}},
+    {"name":"wait_for","arguments":{"label":"org.fossify.notes:id/text_note_view","timeout_ms":30000,"focused":true,"stable_ms":500}},
     {"name":"type_text","arguments":{"text":"Release 42 Mobile Runner"}},
-    {"name":"wait_for","arguments":{"label":"Release 42 Mobile Runner","timeout_ms":30000}}
+    {"name":"wait_for","arguments":{"label":"Release 42 Mobile Runner","timeout_ms":30000,"stable_ms":400}}
   ]}},
   {"name":"screenshot"},
   {"name":"run_matrix","arguments":{"targets":["main"],"snapshot":{},"steps":[
@@ -48,17 +51,19 @@
     {"name":"tap_element","arguments":{"label":"com.ichi2.anki:id/add_deck_button"}},
     {"name":"wait_for","arguments":{"label":"com.ichi2.anki:id/dialog_text_input","timeout_ms":30000,"stable_ms":300,"actionable":true}},
     {"name":"tap_element","arguments":{"label":"com.ichi2.anki:id/dialog_text_input"}},
+    {"name":"wait_for","arguments":{"label":"com.ichi2.anki:id/dialog_text_input","timeout_ms":30000,"focused":true,"stable_ms":500}},
     {"name":"type_text","arguments":{"text":"MobileRunnerQA"}},
+    {"name":"wait_for","arguments":{"label":"MobileRunnerQA","timeout_ms":10000}},
     {"name":"wait_for","arguments":{"label":"Create","timeout_ms":30000}},
     {"name":"tap_element","arguments":{"label":"Create"}},
     {"name":"wait_for","arguments":{"label":"com.ichi2.anki:id/deck_name","timeout_ms":30000}},
-    {"name":"wait_for","arguments":{"label":"MobileRunnerQA","timeout_ms":30000}}
+    {"name":"wait_for","arguments":{"label":"MobileRunnerQA","timeout_ms":30000,"stable_ms":400}}
   ]}},
   {"name":"screenshot"},
   {"name":"run_matrix","arguments":{"targets":["main"],"snapshot":{},"steps":[
     {"name":"launch","arguments":{"id":"org.fossify.notes"}},
     {"name":"wait_for","arguments":{"label":"SprintDemo","timeout_ms":30000}},
-    {"name":"wait_for","arguments":{"label":"Release 42 Mobile Runner","timeout_ms":30000}}
+    {"name":"wait_for","arguments":{"label":"Release 42 Mobile Runner","timeout_ms":30000,"stable_ms":500}}
   ]}},
   {"name":"screenshot"},
   {"name":"stop"}

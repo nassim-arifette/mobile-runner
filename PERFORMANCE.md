@@ -96,7 +96,7 @@ Keep the standard reader for these recent images. On the [three application test
 
 ### Waiting for Android controls during transitions
 
-The [public app scenario](examples/real-android-apps.json) requests a clickable target and 300–500 ms of stable bounds at nine transition points. Other waits still check visibility alone. Each following tap uses the confirmed hierarchy once. A failed check ends that target's test before the tap. See [the wait options](README.md#wait-for-an-android-button-to-settle).
+The [public app scenario](examples/real-android-apps.json) requests a clickable target and 300–500 ms of stable bounds at nine transition points. Each following tap uses the confirmed hierarchy once. A failed check ends that target's test before the tap. See [the wait options](README.md#wait-for-an-android-button-to-settle).
 
 On the Windows Intel Core 7 350 PC, a cold Android 15 Pixel run with ordinary visibility checks passed Calculator and Notes, then timed out waiting for the AnkiDroid menu button. The failure screenshot still showed the onboarding page. The following runs kept the 1080 × 1920 display, WHPX, host graphics, two vCPUs, 2,048 MiB guest RAM, ADB input and a read-only AVD. Each time includes startup, installation of all three apps, the 49-step scenario, four screenshots and shutdown.
 
@@ -106,7 +106,11 @@ On the Windows Intel Core 7 350 PC, a cold Android 15 Pixel run with ordinary vi
 | Instrumentation, cold repeat | 97.64 s | All checks passed |
 | Standard UIAutomator | 198.15 s | All checks passed |
 
-These are individual measurements. Reader overhead, app startup and host load all contribute. The runs do not establish the cause of the earlier timeout or a success rate. To reproduce, follow the [reader setup](README.md#speed-up-ui-reads-on-disposable-android-emulators) for the instrumentation runs. In PowerShell, use an English Android 15 AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
+These are individual measurements of the [49-step revision](https://github.com/nassim-arifette/mobile-runner/blob/1914949d04cb8cebcb1484fd224a574540172ecf/examples/real-android-apps.json). Reader overhead, app startup and host load all contribute. The runs do not establish the cause of the earlier timeout or a success rate.
+
+A subsequent screenshot captured the last note while the window was still moving. Another run saved a title without its first character. The 54-step scenario now checks input focus before each text entry, confirms titles before submitting and waits for stable label bounds before each screenshot. The [optional checker](tests/public_apps.py) validates UI labels and checks the image dimensions, opacity and toolbar colors after the run.
+
+To run the current scenario, follow the [reader setup](README.md#speed-up-ui-reads-on-disposable-android-emulators) for the instrumentation runs. In PowerShell, use an English Android 15 AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
 
 ```powershell
 python -B tests/fetch_public_apks.py

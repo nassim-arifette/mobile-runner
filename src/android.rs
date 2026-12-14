@@ -1837,8 +1837,19 @@ struct Target {
 }
 
 impl Target {
-    fn find(doc: &roxmltree::Document<'_>, label: &str, actionable: bool) -> Option<Self> {
+    fn find(
+        doc: &roxmltree::Document<'_>,
+        label: &str,
+        actionable: bool,
+        focused: bool,
+    ) -> Option<Self> {
         let node = first_hit(doc, label)?;
+        if focused
+            && (node.attribute("focused") != Some("true")
+                || node.attribute("enabled") != Some("true"))
+        {
+            return None;
+        }
         let bounds = crate::snapshot::android_bounds(node.attribute("bounds")?)?;
         if actionable {
             let [x, y, r, b] = bounds;
@@ -1880,10 +1891,11 @@ impl Stability {
         doc: &roxmltree::Document<'_>,
         label: &str,
         actionable: bool,
+        focused: bool,
         interrupted: bool,
         now: Instant,
     ) -> Option<Duration> {
-        let Some(target) = Target::find(doc, label, actionable) else {
+        let Some(target) = Target::find(doc, label, actionable, focused) else {
             self.0 = None;
             return None;
         };
@@ -1911,7 +1923,13 @@ mod tests {
             </node>
         </hierarchy>"#;
         let ready = |xml: &str| {
-            Target::find(&roxmltree::Document::parse(xml).unwrap(), "Save", true).is_some()
+            Target::find(
+                &roxmltree::Document::parse(xml).unwrap(),
+                "Save",
+                true,
+                false,
+            )
+            .is_some()
         };
         assert!(ready(xml));
         assert_eq!(center(xml, "Save").unwrap(), (50, 55));
@@ -1943,6 +1961,7 @@ mod tests {
             state.observe(
                 &doc,
                 "Done",
+                false,
                 false,
                 false,
                 start + Duration::from_millis(millis),

@@ -10,6 +10,7 @@ and iPhone together. The two PNGs go to artifacts/pair by default.
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -78,30 +79,19 @@ def counter_steps(app, apk, udid, ios_first=False, prepared=False):
             ("wait_for", {"label": "Count 1"})]
 
 
-def run_mcp(binary, env, steps):
-    frames = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
-               "params": {"name": name, "arguments": args}}
-              for i, (name, args) in enumerate(steps)]
-    data = b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
-    with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          start_new_session=True) as proc:
-        try:
-            paired = any(name in ("start_pair", "start_android") for name, _ in steps)
-            output, _ = proc.communicate(data, timeout=1800 if paired else 1170)
-        except BaseException:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-            raise
-        if proc.returncode:
-            raise RuntimeError(f"MCP exited with {proc.returncode}")
-
-    replies = {r["id"]: r for r in map(json.loads, output.splitlines())}
-    for i, (name, _) in enumerate(steps):
-        reply = replies[i]
+def exchange(proc, steps):
+    replies = {}
+    for i, (name, args) in enumerate(steps):
+        frame = {"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                 "params": {"name": name, "arguments": args}}
+        proc.stdin.write(json.dumps(frame).encode() + b"\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"MCP closed stdout during {name}")
+        reply = json.loads(line)
+        if reply.get("id") != i:
+            raise RuntimeError(f"Unexpected MCP reply during {name}: {reply.get('id')}")
         if "error" in reply or reply["result"].get("isError"):
             raise RuntimeError(f"{name} failed: {str(reply)[:2000]}")
         item = reply["result"]["content"][0]
@@ -109,7 +99,42 @@ def run_mcp(binary, env, steps):
         if name in ("start_pair", "run_matrix", "stop") and not result["ok"]:
             raise RuntimeError(f"{name} failed: {str(result)[:2000]}")
         replies[i] = result
+    proc.stdin.close()
+    if proc.wait():
+        raise RuntimeError(f"MCP exited with {proc.returncode}")
     return replies
+
+
+def run_mcp(binary, env, steps):
+    # Keep one deadline across all blocking reads (including large screenshots)
+    # and writes. Only send the next call after validating the preceding reply.
+    paired = any(name in ("start_pair", "start_android") for name, _ in steps)
+    with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          start_new_session=True) as proc, ThreadPoolExecutor(1) as pool:
+        task = pool.submit(exchange, proc, steps)
+        try:
+            return task.result(timeout=1800 if paired else 1170)
+        except BaseException:
+            if task.done():
+                # On a rejected call, let the runner release its owned sessions.
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.poll() is None:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+            raise
 
 
 def verify_screen(page, image, engine, title, role):

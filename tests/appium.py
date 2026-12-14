@@ -163,6 +163,37 @@ sys.exit(1 if sys.argv[-1] == "test.fail" else 0)
 
 
 class AppiumTests(unittest.TestCase):
+    def test_simulator_waits_for_startup_before_sending_more_calls(self):
+        from ios_simulator import run_mcp
+
+        with tempfile.TemporaryDirectory() as folder:
+            previous = os.getcwd()
+            try:
+                os.chdir(folder)
+                Path("mcp").write_text("""
+import json, sys
+for line in sys.stdin:
+    call = json.loads(line)
+    name = call["params"]["name"]
+    with open("sent", "a") as log:
+        print(name, file=log)
+    if name == "screenshot":
+        result = {"content": [{"data": "A" * 1000000}]}
+    else:
+        result = {"isError": True, "content": [{"text": "startup failed"}]}
+    print(json.dumps({"id": call["id"], "result": result}), flush=True)
+""")
+                for first, second in (("start_ios", "start_android"), ("start_android", "start_ios")):
+                    with self.subTest(first=first):
+                        Path("sent").write_text("")
+                        with self.assertRaisesRegex(RuntimeError, first + " failed: .*startup failed"):
+                            run_mcp(sys.executable, os.environ, [(first, {}), (second, {})])
+                        self.assertEqual(Path("sent").read_text().splitlines(), [first])
+                replies = run_mcp(sys.executable, os.environ, [("screenshot", {})] * 2)
+                self.assertEqual([len(replies[i]["data"]) for i in range(2)], [1000000] * 2)
+            finally:
+                os.chdir(previous)
+
     @unittest.skipIf(os.name == "nt", "uses executable xcrun fixture")
     def test_simctl_launch_targets_one_simulator_without_retry(self):
         udid = "12345678-2222-3333-4444-ABCDEF012345"

@@ -79,6 +79,18 @@ impl Endpoint {
         Self::parse_with(spec, Self::from_control_id)
     }
 
+    /// The endpoint as one text, equal for every spec that reaches the same
+    /// guest channel: `tcp:<socket address>`, `unix:<path>` or `vsock:<cid>`.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Tcp(addr) => format!("tcp:{addr}"),
+            #[cfg(unix)]
+            Self::Unix(path) => format!("unix:{}", path.display()),
+            #[cfg(target_os = "linux")]
+            Self::Vsock(cid) => format!("vsock:{cid}"),
+        }
+    }
+
     fn parse_with(spec: &str, lookup: impl FnOnce(u32) -> Self) -> Result<Self> {
         if let Some(addr) = spec.strip_prefix("tcp:") {
             let addr: SocketAddr = addr.parse().context("invalid vphoned TCP address")?;

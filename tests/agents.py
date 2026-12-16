@@ -13,14 +13,14 @@ import unittest
 from unittest.mock import patch
 
 from android_adb import Adb
-from protocol import Agent
+from protocol import Agent, redact
 from vphone import Guest, Qmp, serve
 
 
 class SharedFleet(unittest.TestCase):
     def call(self, client, name, **args):
         response = client.tool(name, **args)
-        self.assertNotIn("isError", response)
+        self.assertNotIn("isError", response, redact(response))
         return json.loads(response["content"][0]["text"])
 
     def test_one_host_two_platforms(self):
@@ -34,7 +34,7 @@ class SharedFleet(unittest.TestCase):
                 "MOBILE_IDLE_PAUSE_SECS": "0", "MOBILE_APPIUM_URL": "http://127.0.0.1:1",
             })
             stack.callback(owner.close)
-            url = owner.proc.stderr.readline().strip().split()[-1]
+            url = owner.studio_url()
             peer = Agent("--join", {"MOBILE_STUDIO_URL": url})
             stack.callback(peer.close)
             self.call(owner, "attach_android", serial="Confirm", target="android")
@@ -64,12 +64,12 @@ class SharedFleet(unittest.TestCase):
                 self.assertFalse(guest.calls)
                 self.assertFalse(qmp.calls)
             covered = self.call(peer, "run_matrix", targets=pair, steps=scoped)
-            self.assertTrue(covered["ok"], covered)
+            self.assertTrue(covered["ok"], redact(covered))
             self.assertEqual([r["completed"] for r in covered["results"]], [1, 1])
             self.assertEqual([c[0] for c in guest.calls], ["ui.tap_element"])
             guest.calls.clear()
             result = self.call(peer, "run_matrix", targets=pair, steps=steps, snapshot={})
-            self.assertTrue(result["ok"], result)
+            self.assertTrue(result["ok"], redact(result))
             android, ios = result["results"]
             self.assertEqual([android["completed"], ios["completed"]], [3, 4])
             self.assertEqual(android["snapshot"]["elements"][0]["x"], 20)
@@ -133,7 +133,7 @@ class SharedFleet(unittest.TestCase):
             try:
                 self.assertTrue(owner.tool("start_pair", android_target="a", ios_target="a")["isError"])
                 response = self.call(owner, "start_pair", avd="Template", ios={"path":folder})
-                self.assertTrue(response["ok"], response)
+                self.assertTrue(response["ok"], redact(response))
                 self.assertEqual([s["engine"] for s in self.call(owner, "sessions")], ["Android", "vphone"])
                 for target in ["android","ios"]:
                     self.call(owner, "stop", target=target)
@@ -142,9 +142,9 @@ class SharedFleet(unittest.TestCase):
                     marker.unlink()
                 response = self.call(owner, "start_pair", avd="Template", stagger_boot=True,
                                      ios={"path":str(root / "absent")})
-                self.assertFalse(response["ok"], response)
-                self.assertTrue(response["results"][0]["ok"], response)
-                self.assertFalse(response["results"][1]["ok"], response)
+                self.assertFalse(response["ok"], redact(response))
+                self.assertTrue(response["results"][0]["ok"], redact(response))
+                self.assertFalse(response["results"][1]["ok"], redact(response))
                 self.call(owner, "stop", target="android")
             finally:
                 owner.close()

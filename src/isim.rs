@@ -87,6 +87,10 @@ impl<'a> Row<'a> {
             row["x"] = json!((x * scale).round() as u32);
             row["y"] = json!((y * scale).round() as u32);
         }
+        let [x, y, w, h] = self.rect;
+        if let Some(bounds) = snapshot::pixel_bounds(x, y, w, h, scale) {
+            row["bounds"] = json!(bounds);
+        }
         Some(row)
     }
 }
@@ -305,6 +309,10 @@ mod tests {
         assert_eq!(row["action"], true);
         assert_eq!(row["x"], 10);
         assert_eq!(row["y"], 50);
+        assert_eq!(row["bounds"], json!([2, 20, 16, 60]));
+        // A row that starts above the screen keeps only its visible part.
+        let top = Row::parse("1\tbutton\t4\t-5\t10\t20\tup\tUp\t\t\teh").unwrap();
+        assert_eq!(top.element(3.).unwrap()["bounds"], json!([12, 0, 30, 45]));
     }
     #[test]
     fn rejects_command_separators_and_redacts_secrets() {

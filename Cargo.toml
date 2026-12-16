@@ -20,10 +20,15 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "json"] 
 wait-timeout = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# tiny_http 0.12.0, the latest release, patched to bound request heads and the
+# discarding of unread request bodies. See third_party/tiny_http/PATCHED.md.
+[patch.crates-io]
+tiny_http = { path = "third_party/tiny_http" }
 
 [profile.release]
 lto = "thin"

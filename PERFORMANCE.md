@@ -2,7 +2,7 @@
 
 ## One Android and one iPhone on the same host
 
-Use `start_pair` with a prepared AVD and a prepared vphone VM on Windows/Linux or an Xcode Simulator on macOS. See [the setup and examples](README.md). Local Android units use ADB shell v2 after a successful read-only probe when a loopback server is available. The [ADB service protocol](https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/dev/services.md) allows direct requests from Rust. Set `MOBILE_ANDROID_ADB_DIRECT=0` for the SDK client. Set `MOBILE_ANDROID_LOG` to an appendable file to capture emulator diagnostics without mixing them into MCP.
+Use `start_pair` with a prepared AVD and a prepared vphone VM on Windows/Linux or an Xcode Simulator on macOS. See [the setup and examples](docs/GUIDE.md#one-computer-two-local-devices). Local Android units use ADB shell v2 after a successful read-only probe when a loopback server is available. The [ADB service protocol](https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/dev/services.md) allows direct requests from Rust. Set `MOBILE_ANDROID_ADB_DIRECT=0` for the SDK client. Set `MOBILE_ANDROID_LOG` to an appendable file to capture emulator diagnostics without mixing them into MCP.
 
 The [structured observations in Playwright MCP](https://github.com/microsoft/playwright-mcp) and [batch commands in Mobile MCP](https://github.com/mobile-next/mobile-mcp) informed the compact page returned by `snapshot` and the optional final observation in `run_matrix`. Snapshot tags describe a projected page. Changes outside it need a different offset or a full screenshot. This saves agent traffic while still reading live device state. The [guest UI API](https://github.com/Lakr233/vphone-cli/blob/main/VPhoneDaemon/Daemon/GuestAPIInputMethods.swift) runs label waits on compatible guests. Preserve the requested iOS display size for layout tests. Use `MOBILE_VPHONE_ALIGN32=1` only if a wider aligned framebuffer is acceptable on a small profile.
 
@@ -39,7 +39,7 @@ display. Windows memory samples include other applications on the host.
 | Four Android 15 copies | 1,536 MiB | 625 MiB | All four booted. The fourth app timed out before confirming its initial value. |
 | Four Android 15 copies | 1,024 MiB | 1,909 MiB | All four booted. An unresponsive Digital Wellbeing dialog interrupted the test. |
 
-For the [paired test](README.md#run-the-same-test-on-android-and-iphone),
+For the [paired test](docs/GUIDE.md#run-the-same-test-on-android-and-iphone),
 vphone-windows 0.5.34 ran iOS 27.0.1 with two vCPUs and a 20 Hz display.
 The test paused the iPhone during Android startup and verified the guest
 service after resume. A separate run with `MOBILE_VPHONE_TB_SIZE=1536`
@@ -73,7 +73,7 @@ python -B tests/benchmark_counter.py target/release/mobile-runner.exe MobileRunn
 
 ### Measuring Android 17 and 18 startup on Windows
 
-On the same PC, two Google APIs x86-64 Pixel templates used 16 KiB memory pages, two vCPUs, 4096 MiB RAM and the Intel GPU at 1080 × 1920. Each was saved once at its empty home screen with [Quick Boot](README.md#reuse-a-clean-android-startup). The benchmark started a new runner and a read-only copy for every trial. The first interval ends when `start_android` returns. The second includes that time, APK installation, launch, the initial Count 0 check, one tap and the verified Count 1 snapshot. Neither interval includes shutdown or template preparation.
+On the same PC, two Google APIs x86-64 Pixel templates used 16 KiB memory pages, two vCPUs, 4096 MiB RAM and the Intel GPU at 1080 × 1920. Each was saved once at its empty home screen with [Quick Boot](docs/GUIDE.md#reuse-a-clean-android-startup). The benchmark started a new runner and a read-only copy for every trial. The first interval ends when `start_android` returns. The second includes that time, APK installation, launch, the initial Count 0 check, one tap and the verified Count 1 snapshot. Neither interval includes shutdown or template preparation.
 
 | SDK image | Three startup times | Median startup | Median through Count 1 |
 |---|---|---:|---:|
@@ -98,7 +98,7 @@ Keep the standard reader for these recent images. On the [three application test
 
 ### Waiting for Android controls during transitions
 
-The [public app scenario](examples/real-android-apps.json) requests a clickable target and 300–500 ms of stable bounds at nine transition points. Each following tap uses the confirmed hierarchy once. A failed check ends that target's test before the tap. See [the wait options](README.md#wait-for-an-android-button-to-settle).
+The [public app scenario](examples/real-android-apps.json) requests a clickable target and 300–500 ms of stable bounds at nine transition points. Each following tap uses the confirmed hierarchy once. A failed check ends that target's test before the tap. See [the wait options](docs/GUIDE.md#wait-for-an-android-button-to-settle).
 
 On the Windows Intel Core 7 350 PC, a cold Android 15 Pixel run with ordinary visibility checks passed Calculator and Notes, then timed out waiting for the AnkiDroid menu button. The failure screenshot still showed the onboarding page. The following runs kept the 1080 × 1920 display, WHPX, host graphics, two vCPUs, 2,048 MiB guest RAM, ADB input and a read-only AVD. Each time includes startup, installation of all three apps, the 49-step scenario, four screenshots and shutdown.
 
@@ -116,7 +116,7 @@ On one failed Calculator launch, the final screen showed 2 × 7 instead of 12 ×
 
 A further launch with that window check missed both digits. The Windows instrumentation profile on API 35 and 36 now also holds ADB taps for 55 ms. This adds a short dwell to each press and sends no extra taps. One run completed the 55 steps but returned an identical screen for three different apps. The graphics translator logged OpenGL errors and the screenshot checker rejected the run. With Intel host graphics and the emulator's Vulkan feature disabled, two cold runs completed all 55 steps and passed the four screenshot checks in 107.55 s and 113.31 s. This sample is too small to isolate the effect of Vulkan. Apps requiring Vulkan need a separate graphics profile.
 
-To reproduce the last two runs, follow the [reader setup](README.md#speed-up-ui-reads-on-disposable-android-emulators) and use Python 3.10+ with Pillow. In PowerShell, use a clean, light-theme English Android 15 Pixel AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
+To reproduce the last two runs, follow the [reader setup](docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators) and use Python 3.10+ with Pillow. In PowerShell, use a clean, light-theme English Android 15 Pixel AVD named `MobileRunner`. Review the releases in `tests/fetch_public_apks.py` before downloading the apps.
 
 ```powershell
 python -B tests/fetch_public_apks.py
@@ -143,7 +143,7 @@ On the Windows Intel PC, the same Rust executable and Pixel API 35 template gave
 | Stock UIAutomator dump | 10,531.3 ms | 5,272.0 ms |
 | Resident test instrumentation | 286.0 ms | 178.3 ms |
 
-Run the benchmark above twice, first with `MOBILE_ANDROID_UI_APK=0`, then with [the reader enabled](README.md#speed-up-ui-reads-on-disposable-android-emulators). Both runs used a small foreground counter. The timed interval excludes boot, installation of the helper and APK, and app launch. Long, animated or frequently changing hierarchies can take longer. The reader waits briefly for accessibility events to settle. Use explicit assertions for the outcome of an interaction.
+Run the benchmark above twice, first with `MOBILE_ANDROID_UI_APK=0`, then with [the reader enabled](docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators). Both runs used a small foreground counter. The timed interval excludes boot, installation of the helper and APK, and app launch. Long, animated or frequently changing hierarchies can take longer. The reader waits briefly for accessibility events to settle. Use explicit assertions for the outcome of an interaction.
 
 ### Android and isim together on Windows
 
@@ -175,7 +175,7 @@ cargo test --locked uploads_stream_in_large_bounded_writes -- --nocapture
 
 ## Choose a starting configuration
 
-Use one Studio owner and a distinct target per device. A headless agent can also start the owner with `mobile-runner mcp --studio`. Each additional agent uses the configuration from Studio. Set emulator options on the owner before starting it. Use one controller per target when action order matters across agents.
+Use one Studio owner and a distinct target per device. A headless agent can also start the owner with `mobile-runner mcp --studio`. Its stderr then shows the Studio address and the path of `studio-url-<port>.txt` in the runner home, which holds the private URL. If that file cannot be kept private there, the line says why and no file is saved: set `MOBILE_RUNNER_HOME` to a private folder on a local disk. Each additional agent uses the configuration from Studio. Set emulator options on the owner before starting it. Use one controller per target when action order matters across agents.
 
 For Android, prepare an AVD once, close it cleanly and request `read_only: true` on every worker. Changes to a worker's guest data are disposable. Start with two workers and the default GPU mode. Keep hardware acceleration enabled when available. Run `emulator -accel-check` from the SDK to inspect the host. A smaller test display can help if graphics are the bottleneck. Use native dimensions for pixel comparisons.
 

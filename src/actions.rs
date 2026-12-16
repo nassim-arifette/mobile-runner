@@ -251,7 +251,7 @@ catalog! {
     tap(Tap)=>"Tap at screenshot pixel coordinates.",
     swipe(Swipe)=>"Drag from x,y to to_x,to_y. Coordinates use the same units as tap.",
     source(Empty)=>"Return the Android or Appium native UI hierarchy as XML.",
-    snapshot(Snapshot)=>"Inspect the visible Android, iOS Simulator, x86Sim, isim or vphoned UI as compact JSON. Use tap_element with id or label. Pass previous from the last tag to omit unchanged results. Default limit 80, max 250. Coordinates when available are screenshot pixels.",
+    snapshot(Snapshot)=>"Inspect the visible Android, iOS Simulator, x86Sim, isim or vphoned UI as compact JSON. Use tap_element with id or label. Pass previous from the last tag to omit unchanged results. Default limit 80, max 250. Coordinates when available are screenshot pixels. bounds, when known, is [x, y, width, height] in the same pixels.",
     type_text(Text)=>"Type into the focused field. Android supports printable ASCII with spaces. Appium accepts Unicode. vphone requires a guest supporting input.paste.",
     press_key(Key)=>"Press a device hardware/navigation key: home, back, recents, power, lock, volume_up, volume_down, enter, backspace.",
     logcat(Logs)=>"Read the latest Android logcat lines. Defaults to 80, capped at 1000.",
@@ -529,6 +529,11 @@ impl Runner {
                     Some(sim["udid"].as_str().unwrap().to_owned()),
                 )
             };
+        // Reserved before the simulator boots, so no other target attaches it
+        // meanwhile.
+        if let Some(udid) = &udid {
+            crate::fleet::reserve(&crate::fleet::udid_key(udid))?;
+        }
         let d = Appium::start_local(
             &device,
             udid.as_deref(),
@@ -589,6 +594,29 @@ impl Runner {
     pub fn is_disposable_vphone(&self) -> bool {
         matches!(&self.device, Some(Device::Vphone(v)) if v.is_disposable())
     }
+    /// An Android device this runner did not start: `stop` disconnects it and
+    /// leaves it running.
+    pub fn attached_android(&self) -> bool {
+        matches!(&self.device, Some(Device::Android(a)) if !a.is_owned())
+    }
+    /// Whether the device is gone for good: an Android emulator this runner
+    /// started whose process has exited. The session can do nothing more.
+    pub fn device_gone(&mut self) -> bool {
+        match &mut self.device {
+            Some(Device::Android(a)) => a.emulator_exited(),
+            _ => false,
+        }
+    }
+    /// A runner with an Android device, as a start or attach leaves it. No adb
+    /// command runs while it exists or when it is dropped, if the device was
+    /// attached or its emulator process has exited.
+    #[cfg(test)]
+    pub(crate) fn test_android(device: Android) -> Self {
+        Self {
+            device: Some(Device::Android(Box::new(device))),
+            last_active: Instant::now(),
+        }
+    }
     pub fn profile_id(&self) -> Option<&str> {
         match self.device.as_ref()? {
             Device::Android(a) => a.info.avd.as_deref(),
@@ -611,6 +639,16 @@ impl Runner {
             Some(Device::Vphone(v)) if v.paused => v.resume(),
             _ => Ok(()),
         }
+    }
+    /// Runs a read-only tool for an observer, such as an agent watching a
+    /// device under manual control. It never resumes a paused device, and it
+    /// does not count as activity, so the idle monitor still pauses on time.
+    pub fn observe(&mut self, name: &str, args: Value) -> Result<Reply> {
+        ensure!(!self.is_paused(), "the device is paused");
+        let idle_since = self.last_active;
+        let result = self.call(name, args);
+        self.last_active = idle_since;
+        result
     }
     pub fn pause_if_idle(&mut self, max_idle: Duration) -> bool {
         if self.is_paused() || self.last_active.elapsed() < max_idle {
@@ -1178,4 +1216,23 @@ impl Drop for Runner {
 }
 fn done() -> Reply {
     json!({"ok":true}).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observing_never_counts_as_activity() {
+        let mut runner = Runner::default();
+        let idle = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        runner.last_active = idle;
+        // No device, so both fail, after the runner records the call or not.
+        assert!(runner.observe("screenshot", json!({})).is_err());
+        assert_eq!(runner.last_active, idle);
+        assert!(runner.call("screenshot", json!({})).is_err());
+        assert!(runner.last_active > idle);
+    }
 }

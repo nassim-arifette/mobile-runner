@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from android import frame
-from protocol import Agent, BINARY
+from protocol import Agent, BINARY, redact
 
 PACKAGE_CHECK = "getprop sys.boot_completed && pm path android"
 FOREGROUND_CHECK = PACKAGE_CHECK + " && dumpsys window displays"
@@ -137,7 +137,7 @@ class AndroidSocketTest(unittest.TestCase):
 
     def tool(self, name, **args):
         result = self.agent.tool(name, **args)
-        self.assertNotIn("isError", result)
+        self.assertNotIn("isError", result, redact(result))
         return result["content"][0]
 
     def test_android_readiness_is_opt_in_and_checks_boot_and_package(self):
@@ -166,7 +166,7 @@ class AndroidSocketTest(unittest.TestCase):
             {"name": "tap", "arguments": {"x": 1, "y": 2}},
         ]
         result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
-        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["ok"], redact(result))
         self.assertEqual(self.calls, [("alpha", FOREGROUND_CHECK)] * len(screens)
                          + [("alpha", "input tap 1 2")])
 
@@ -209,7 +209,7 @@ class AndroidSocketTest(unittest.TestCase):
         self.assertIn("org.demo/.Main", self.calls[1][1])
 
     def test_cli_joins_live_studio_and_collects_failed_target_once(self):
-        url = self.agent.proc.stderr.readline().strip().split()[-1]
+        url = self.agent.studio_url()
         self.tool("attach_android", serial="alpha", target="../untrusted")
         self.tool("attach_android", serial="beta", target="ok")
         targets = ["../untrusted", "ok"]
@@ -221,7 +221,7 @@ class AndroidSocketTest(unittest.TestCase):
         child = subprocess.run([BINARY, "run", "--join", str(scenario)], capture_output=True,
                                timeout=15, env=dict(os.environ, MOBILE_STUDIO_URL=url))
         self.assertNotEqual(child.returncode, 0)
-        self.assertIn(b"run_matrix failed", child.stderr)
+        self.assertIn(b"run_matrix failed", child.stderr, redact(child.stderr))
         result = json.loads(child.stdout)["result"]
         self.assertFalse(result["ok"])
         report = Path(result["report"])
@@ -323,7 +323,7 @@ class AndroidSocketTest(unittest.TestCase):
             {"name": "tap_element", "arguments": {"label": "Save"}},
         ]
         result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
-        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["ok"], redact(result))
         commands = ["dump" if "uiautomator dump " in cmd else cmd for _, cmd in self.calls]
         self.assertEqual(commands, ["dump"] * len(screens) + ["input tap 110 70"])
 
@@ -343,7 +343,7 @@ class AndroidSocketTest(unittest.TestCase):
             {"name": "type_text", "arguments": {"text": "Release 42"}},
         ]
         result = json.loads(self.tool("run_matrix", targets=["main"], steps=steps)["text"])
-        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["ok"], redact(result))
         commands = ["dump" if "uiautomator dump " in cmd else cmd for _, cmd in self.calls]
         self.assertEqual(commands, ["dump"] * len(screens) + ["input text 'Release%s42'"])
 
@@ -383,7 +383,8 @@ class AndroidSocketTest(unittest.TestCase):
             self.tool("type_text", target=target, text="a b")
             self.tool("wait_for", target=target, label=target, timeout_ms=1000)
             page = json.loads(self.tool("snapshot", target=target)["text"])
-            self.assertEqual(page["elements"], [{"label": target, "x": 20, "y": 30}])
+            self.assertEqual(page["elements"],
+                             [{"label": target, "x": 20, "y": 30, "bounds": [10, 20, 20, 20]}])
             again = self.tool("snapshot", target=target, previous=page["tag"])
             self.assertEqual(json.loads(again["text"]), {"unchanged": True, "tag": page["tag"]})
             self.tool("tap_element", target=target, label=target)
@@ -412,7 +413,8 @@ class AndroidSocketTest(unittest.TestCase):
         row, commands = run(wait, tap, wait)
         self.assertTrue(row["ok"])
         self.assertEqual(row["completed"], 3)
-        self.assertEqual(row["snapshot"]["elements"], [{"label":"alpha", "x":20, "y":30}])
+        self.assertEqual(row["snapshot"]["elements"],
+                         [{"label":"alpha", "x":20, "y":30, "bounds":[10, 20, 20, 20]}])
         self.assertEqual(commands, ["dump", "input tap 20 30", "dump"])
         # A tag or match never survives across agent calls or another gesture.
         _, commands = run(tap)
@@ -443,13 +445,14 @@ def benchmark():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             for mode in ("0", "1"):
+                # Mode 0 runs the SDK's adb, which may live in the runner home.
                 agent = Agent("--studio", {
                     "ADB_SERVER_SOCKET": f"tcp:127.0.0.1:{server.server_address[1]}",
                     "MOBILE_ANDROID_ADB_DIRECT": mode, "MOBILE_IDLE_PAUSE_SECS": "0",
-                })
+                }, real_home=True)
                 try:
                     reply = agent.tool("attach_android", serial="alpha")
-                    assert not reply.get("isError"), reply
+                    assert not reply.get("isError"), redact(reply)
                     for tool, args in [("tap", {"x": 1, "y": 2}), ("source", {})]:
                         times = []
                         before = len(server.calls)
@@ -457,7 +460,7 @@ def benchmark():
                             start = time.perf_counter_ns()
                             reply = agent.tool(tool, **args)
                             times.append((time.perf_counter_ns() - start) / 1e6)
-                            assert not reply.get("isError"), reply
+                            assert not reply.get("isError"), redact(reply)
                         assert len(server.calls) - before == 33, "unexpected ADB call count"
                         print(f"{mode=} {tool=} n=30 median_ms={statistics.median(times[3:]):.3f}")
                 finally:

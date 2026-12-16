@@ -5,11 +5,60 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashSet, VecDeque},
     io::{self, BufRead, BufWriter, Read, Write},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
 };
 
 type Dispatch<'a> = dyn Fn(&str, Value) -> Result<Reply> + Sync + 'a;
+
+/// How this MCP server identifies itself to Studio, set by the first
+/// `initialize`. One process serves one MCP client.
+static ACTOR: OnceLock<String> = OnceLock::new();
+
+/// Longest client name kept in the actor.
+const CLIENT_NAME_MAX: usize = 40;
+
+/// How much of a client name is read before it is redacted and clipped. Any
+/// run of hex digits that starts within the first 40 characters fits whole.
+const CLIENT_NAME_SCAN: usize = 1024;
+
+/// The `X-Mobile-Actor` value for calls from this MCP server, `mcp:<client
+/// name>` or `mcp`. `None` until a client has sent `initialize`, which is
+/// always the case for `run --join` scenarios.
+pub fn actor() -> Option<&'static str> {
+    ACTOR.get().map(String::as_str)
+}
+
+/// Builds the actor from `clientInfo.name`. Keeps ASCII letters, digits,
+/// spaces, `.`, `_` and `-`, turns other whitespace into spaces and joins
+/// runs of spaces. Redacts that as Studio's feed does, so a name that holds
+/// the session token shows `[redacted]`, and only then keeps at most 40
+/// characters, so no part of a token is left. An empty result gives `mcp`.
+fn actor_for(name: Option<&str>) -> String {
+    let mut label = String::new();
+    for c in name.unwrap_or_default().chars() {
+        if label.len() == CLIENT_NAME_SCAN {
+            break;
+        }
+        if c.is_ascii_whitespace() {
+            if !label.is_empty() && !label.ends_with(' ') {
+                label.push(' ');
+            }
+        } else if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            label.push(c);
+        }
+    }
+    let label: String = crate::studio::redact(&label)
+        .chars()
+        .take(CLIENT_NAME_MAX)
+        .collect();
+    let label = label.trim_end();
+    if label.is_empty() {
+        "mcp".into()
+    } else {
+        format!("mcp:{label}")
+    }
+}
 
 enum Response {
     Json(Value),
@@ -59,6 +108,7 @@ fn handle(call: Option<&Dispatch<'_>>, mut r: Value) -> Option<Response> {
     let p = &mut r["params"];
     let result = match method.as_str()? {
         "initialize" => {
+            let _ = ACTOR.set(actor_for(p["clientInfo"]["name"].as_str()));
             json!({"protocolVersion":match p["protocolVersion"].as_str(){Some("2025-11-25")=>"2025-11-25",Some("2024-11-05")=>"2024-11-05",_=>"2025-06-18"},"serverInfo":{"name":"mobile-runner","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}},"instructions":"Start or attach each device with its own target name. Calls to different targets can run concurrently. Reuse the same target for ordered actions. Screenshots are returned inline."})
         }
         "ping" => json!({}),
@@ -71,7 +121,10 @@ fn handle(call: Option<&Dispatch<'_>>, mut r: Value) -> Option<Response> {
             let Some(name) = p["name"].as_str() else {
                 return Some(err(&id, -32602, "Missing tool name"));
             };
-            match call?(name, args) {
+            let call = call?;
+            // With mcp --studio, Studio in this process records the call and
+            // applies its manual-control holds. Otherwise this calls through.
+            match crate::studio::observe(name, args, |name, args| call(name, args)) {
                 Ok(Reply::Text(text)) => {
                     let mut response = json!({"content":[{"type":"text"}]});
                     response["content"][0]["text"] = Value::String(text);
@@ -303,6 +356,66 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn client_names_become_short_ascii_actors() {
+        let cases = [
+            (Some("Claude Code"), "mcp:Claude Code"),
+            (Some("codex-mcp-client"), "mcp:codex-mcp-client"),
+            (Some("  Cursor (1.2)\t\n beta  "), "mcp:Cursor 1.2 beta"),
+            (Some("Zed ✓ Éditeur"), "mcp:Zed diteur"),
+            (Some("a\u{0}b\r\nc"), "mcp:ab c"),
+            (Some("x: http://h/#tok"), "mcp:x httphtok"),
+            (Some("!!! ???"), "mcp"),
+            (Some("   "), "mcp"),
+            (Some(""), "mcp"),
+            (None, "mcp"),
+        ];
+        for (name, actor) in cases {
+            assert_eq!(actor_for(name), actor, "{name:?}");
+        }
+        let long = actor_for(Some(&"VeryLongClientName ".repeat(8)));
+        assert_eq!(long, "mcp:VeryLongClientName VeryLongClientName Ve");
+        let exact = actor_for(Some(&"z".repeat(100)));
+        assert_eq!(exact.len(), 4 + CLIENT_NAME_MAX);
+        // A name that holds the session token (48 hex digits) is redacted
+        // before it is clipped, wherever the 40 characters end, so no part of
+        // the token reaches Studio's feed or an `X-Mobile-Actor` header.
+        let token = "0123456789abcdef".repeat(3);
+        assert_eq!(actor_for(Some(&token)), "mcp:[redacted]");
+        assert_eq!(
+            actor_for(Some(&format!("Agent {}", token.to_uppercase()))),
+            "mcp:Agent [redacted]"
+        );
+        for before in [8, 20, 30, 39] {
+            let actor = actor_for(Some(&format!("{}-{token} tail", "q".repeat(before))));
+            let shown: String = format!("{}-[redacted] tail", "q".repeat(before))
+                .chars()
+                .take(CLIENT_NAME_MAX)
+                .collect();
+            assert_eq!(actor, format!("mcp:{}", shown.trim_end()), "{before}");
+            assert!(!actor.contains("0123"), "{actor}");
+        }
+        // Text dropped by the filter cannot hide a token from the redaction.
+        let spaced = format!("x{}{token}", " <>".repeat(400));
+        assert_eq!(actor_for(Some(&spaced)), "mcp:x [redacted]");
+    }
+
+    #[test]
+    fn initialize_sets_the_actor_once() {
+        let init = |name: &str| {
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                   "params":{"protocolVersion":"2025-06-18","clientInfo":{"name":name,"version":"1"}}})
+        };
+        let Some(Response::Json(reply)) = handle(None, init("Test Client <1>")) else {
+            panic!("initialize must reply");
+        };
+        assert_eq!(reply["result"]["serverInfo"]["name"], "mobile-runner");
+        assert_eq!(actor(), Some("mcp:Test Client 1"));
+        // A second initialize in the same process keeps the first name.
+        handle(None, init("Other"));
+        assert_eq!(actor(), Some("mcp:Test Client 1"));
     }
 
     #[test]

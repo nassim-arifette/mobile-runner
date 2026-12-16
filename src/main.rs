@@ -74,6 +74,7 @@ fn run() -> Result<()> {
         }
         let sessions = f.clone();
         ctrlc::set_handler(move || {
+            studio::forget_link();
             sessions.close_all();
             std::process::exit(130);
         })?;
@@ -105,6 +106,9 @@ fn run() -> Result<()> {
         }
         Some("tools")=>println!("{}",serde_json::to_string_pretty(&fleet::catalog())?),
         Some("mcp")=>{
+            // Removes Studio's link file however this arm ends, also on an
+            // error or a panic (`studio::forget_link`).
+            let _link=studio::LinkGuard;
             match args.next().as_deref(){
                 Some("--join")=>{
                     let studio=studio::Client::from_env()?;
@@ -112,7 +116,7 @@ fn run() -> Result<()> {
                 }
                 Some("--studio")=>{
                     let s=studio::Studio::new()?;
-                    eprintln!("Mobile Runner Studio  {}",s.url);
+                    s.announce("Mobile Runner Studio");
                     let shared=f.clone();
                     thread::spawn(move||s.run(shared));
                 }
@@ -121,20 +125,27 @@ fn run() -> Result<()> {
             }
             f.monitor_idle();
             let result=mcp::serve(&|name,args|f.call(name,args));
+            studio::forget_link();
             f.close_all();
             result?;
         }
         Some("studio")|None=>{
+            let _link=studio::LinkGuard;
             let no_browser=args.any(|a|a=="--no-browser");
             let s=studio::Studio::new()?;
-            eprintln!("Open Mobile Runner Studio  {}",s.url);
+            s.announce("Open Mobile Runner Studio");
             if !no_browser {
                 #[cfg(target_os="linux")]
-                let _=std::process::Command::new("xdg-open").arg(&s.url).spawn();
+                let mut open=std::process::Command::new("xdg-open");
                 #[cfg(target_os="macos")]
-                let _=std::process::Command::new("open").arg(&s.url).spawn();
+                let mut open=std::process::Command::new("open");
                 #[cfg(windows)]
-                let _=std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler",&s.url]).spawn();
+                let mut open={let mut c=std::process::Command::new("rundll32.exe"); c.arg("url.dll,FileProtocolHandler"); c};
+                // The launcher and the browser it starts must not write to
+                // this stderr, which may be a log: xdg-open and open print the
+                // link, token included, when they cannot open it.
+                #[cfg(any(target_os="linux",target_os="macos",windows))]
+                let _=open.arg(&s.url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
             }
             s.run(f);
         }

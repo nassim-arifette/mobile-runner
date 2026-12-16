@@ -114,6 +114,19 @@ pub(crate) fn android_center(bounds: &str) -> Option<(u16, u16)> {
     Some((x + (r - x) / 2, y + (b - y) / 2))
 }
 
+/// Converts a rectangle in source units to `[x, y, width, height]` in native
+/// screenshot pixels, the space of the element's `x` and `y`. The rectangle is
+/// clipped to 0–65535 on both axes. Returns None for a non-finite, empty or
+/// fully clipped rectangle.
+pub(crate) fn pixel_bounds(x: f64, y: f64, w: f64, h: f64, scale: f64) -> Option<[u16; 4]> {
+    if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w <= 0. || h <= 0. || scale <= 0. {
+        return None;
+    }
+    let edge = |v: f64| (v * scale).round().clamp(0., 65535.) as u16;
+    let (left, top, right, bottom) = (edge(x), edge(y), edge(x + w), edge(y + h));
+    (left < right && top < bottom).then_some([left, top, right - left, bottom - top])
+}
+
 pub fn xml(xml: &str, scale: Option<f64>, options: &Snapshot) -> Result<Value> {
     let doc = roxmltree::Document::parse(xml).context("invalid UI hierarchy")?;
     let nodes = doc
@@ -124,7 +137,7 @@ pub fn xml(xml: &str, scale: Option<f64>, options: &Snapshot) -> Result<Value> {
             if get("visible") == "false" || get("displayed") == "false" {
                 return None;
             }
-            let (mut row, center) = if let Some(scale) = scale {
+            let (mut row, center, bounds) = if let Some(scale) = scale {
                 let role = get("type")
                     .strip_prefix("XCUIElementType")
                     .unwrap_or(get("type"));
@@ -149,7 +162,13 @@ pub fn xml(xml: &str, scale: Option<f64>, options: &Snapshot) -> Result<Value> {
                     let pixel = ((start + len / 2.) * scale).round();
                     (len > 0. && (0.0..=65535.).contains(&pixel)).then_some(pixel as u16)
                 };
-                (row, coordinate("x", "width").zip(coordinate("y", "height")))
+                let number = |key: &str| get(key).parse::<f64>().ok();
+                let bounds = number("x")
+                    .zip(number("y"))
+                    .zip(number("width").zip(number("height")))
+                    .and_then(|((x, y), (w, h))| pixel_bounds(x, y, w, h, scale));
+                let center = coordinate("x", "width").zip(coordinate("y", "height"));
+                (row, center, bounds)
             } else {
                 let role = get("class").rsplit('.').next().unwrap_or_default();
                 let action =
@@ -162,11 +181,15 @@ pub fn xml(xml: &str, scale: Option<f64>, options: &Snapshot) -> Result<Value> {
                     action,
                     get("password") == "true",
                 )?;
-                (row, android_center(get("bounds")))
+                let bounds = android_bounds(get("bounds")).map(|[x, y, r, b]| [x, y, r - x, b - y]);
+                (row, android_center(get("bounds")), bounds)
             };
             if let Some((x, y)) = center {
                 row["x"] = json!(x);
                 row["y"] = json!(y);
+            }
+            if let Some(bounds) = bounds {
+                row["bounds"] = json!(bounds);
             }
             if get("enabled") == "false" {
                 row["disabled"] = json!(true);
@@ -221,7 +244,7 @@ mod tests {
         let page = xml(input, None, &opts)?;
         assert_eq!(
             page["elements"][0],
-            json!({"role":"Button","id":"ok","label":"Go","action":true,"x":20,"y":50})
+            json!({"role":"Button","id":"ok","label":"Go","action":true,"x":20,"y":50,"bounds":[10,40,21,20]})
         );
         assert_eq!(page["next_offset"], 1);
         opts.previous = Some(page["tag"].as_str().unwrap().to_string());
@@ -247,14 +270,62 @@ mod tests {
         )?;
         assert_eq!(sim["elements"][0]["x"], 21);
         assert_eq!(sim["elements"][0]["y"], 48);
+        assert_eq!(sim["elements"][0]["bounds"], json!([3, 36, 36, 24]));
         let phone = guest(
             json!({"elements":[{"identifier":"go","label":"Go","x":7,"y":16,"role":"button","clickable":true}],"truncated":true}),
             &opts,
         )?;
         assert_eq!(phone["elements"][0]["id"], "go");
         assert!(phone["elements"][0].get("x").is_none());
+        assert!(phone["elements"][0].get("bounds").is_none());
         assert_eq!(phone["truncated"], true);
         assert!(android_center("[0,2][4294967295,3]").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_share_the_center_pixel_space_and_stay_bounded() -> Result<()> {
+        let opts = Snapshot::default();
+        let rows = |input: &str, scale| -> Result<Vec<Value>> {
+            Ok(xml(input, scale, &opts)?["elements"]
+                .as_array()
+                .unwrap()
+                .clone())
+        };
+        // Android: [left,top][right,bottom] becomes [x, y, width, height].
+        let android = rows(
+            r#"<hierarchy><node text="A" bounds="[0,0][1080,2400]"/><node text="B" bounds="[5,5][5,9]"/><node text="C" bounds="[-1,0][4,4]"/><node text="D" bounds="[0,0][65535,65535]"/><node text="E"/></hierarchy>"#,
+            None,
+        )?;
+        assert_eq!(android[0]["bounds"], json!([0, 0, 1080, 2400]));
+        assert_eq!(
+            (android[0]["x"].clone(), android[0]["y"].clone()),
+            (json!(540), json!(1200))
+        );
+        for empty in &android[1..3] {
+            assert!(
+                empty.get("bounds").is_none() && empty.get("x").is_none(),
+                "{empty}"
+            );
+        }
+        assert_eq!(android[3]["bounds"], json!([0, 0, 65535, 65535]));
+        assert!(android[4].get("bounds").is_none());
+        // Appium: points times scale, with partially visible rectangles clipped
+        // at zero and degenerate or non-numeric rectangles left out.
+        let appium = rows(
+            r#"<hierarchy><node type="XCUIElementTypeCell" name="half" x="-10" y="20.5" width="30" height="10"/><node type="XCUIElementTypeButton" name="off" x="-40" y="0" width="30" height="10"/><node type="XCUIElementTypeButton" name="flat" x="1" y="1" width="0" height="10"/><node type="XCUIElementTypeButton" name="nan" x="NaN" y="1" width="4" height="4"/><node type="XCUIElementTypeButton" name="huge" x="0" y="0" width="1e9" height="2"/></hierarchy>"#,
+            Some(3.),
+        )?;
+        assert_eq!(appium[0]["bounds"], json!([0, 62, 60, 30]));
+        assert_eq!(appium[0]["x"], 15);
+        for row in &appium[1..4] {
+            assert!(row.get("bounds").is_none(), "{row}");
+        }
+        assert_eq!(appium[4]["bounds"], json!([0, 0, 65535, 6]));
+        assert!(appium[4].get("x").is_none());
+        assert_eq!(pixel_bounds(1.2, 2.6, 3.4, 4.4, 1.), Some([1, 3, 4, 4]));
+        assert_eq!(pixel_bounds(1., 1., 1., 1., f64::INFINITY), None);
+        assert_eq!(pixel_bounds(1., 1., 1., 1., 0.), None);
         Ok(())
     }
 }

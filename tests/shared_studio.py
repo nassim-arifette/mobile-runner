@@ -12,13 +12,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from benchmark import resources
+from studio_link import redact
 
 
 def call(agent, name, **args):
     start = time.monotonic()
     result = agent.tool(name, **args)
     if result.get("isError"):
-        raise RuntimeError(f"{name}: {result}")
+        raise RuntimeError(f"{name}: {redact(result)}")
     item = result["content"][0]
     target = args.get("target", "studio")
     if name == "screenshot":
@@ -31,8 +32,8 @@ def call(agent, name, **args):
     else:
         value = json.loads(item["text"])
         if isinstance(value, dict) and value.get("ok") is False:
-            raise RuntimeError(f"{name}: {value}")
-    print(target, name, f"{time.monotonic() - start:.2f}s", value, flush=True)
+            raise RuntimeError(f"{name}: {redact(value)}")
+    print(target, name, f"{time.monotonic() - start:.2f}s", redact(value), flush=True)
     return value
 
 
@@ -44,9 +45,11 @@ def run(avd):
     targets = ["a", "b", "c"]
     matrix["targets"] = targets
     with contextlib.ExitStack() as stack:
-        owner = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS": "0"})
+        # Real emulators: the SDK may live in the runner home, so the owner keeps
+        # it. Its link file is named after its own port, and only removed with it.
+        owner = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS": "0"}, real_home=True)
         stack.callback(owner.close)
-        url = owner.proc.stderr.readline().strip().split()[-1]
+        url = owner.studio_url()
         agents = {}
         for target in targets:
             agents[target] = Agent("--join", {"MOBILE_STUDIO_URL": url})

@@ -15,10 +15,13 @@ import socket
 import statistics
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from studio_link import redact, studio_link
 
 
 @contextlib.contextmanager
@@ -63,7 +66,9 @@ class Studio:
     def __init__(self, process):
         self.proc = process
         self.seq = 0
-        url = process.stderr.readline().decode().strip().split()[-1]
+        # Studio keeps its session token out of a piped stderr. The line names
+        # the address, then the private file that holds the link, last.
+        url, _ = studio_link(process.stderr.readline().decode("utf-8"))
         host, self.token = url.split("/#")
         self.port = int(host.rsplit(":", 1)[1])
         self.send({"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
@@ -90,7 +95,7 @@ class Studio:
         for _ in targets:
             response = json.loads(self.proc.stdout.readline())
             if "error" in response or response["result"].get("isError"):
-                raise RuntimeError(f"{name} failed: {response}")
+                raise RuntimeError(f"{name} failed: {redact(response)}")
             results[pending.pop(response["id"])] = response["result"]["content"][0]
         return results
 
@@ -173,11 +178,15 @@ def main():
     args = parser.parse_args()
     with contextlib.ExitStack() as stack:
         targets = {f"vm-{i}": stack.enter_context(guest()) for i in range(3)}
+        # A runner home of its own: the guests are attached by endpoint, and the
+        # link file never touches a developer's runner home.
+        home = stack.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
         # Let the firmware switch from the initial VGA mode to the BIOS console.
         time.sleep(0.5)
         with subprocess.Popen([str(args.binary.resolve()), "mcp", "--studio"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=dict(os.environ, MOBILE_IDLE_PAUSE_SECS="0")) as process:
+                              env=dict(os.environ, MOBILE_IDLE_PAUSE_SECS="0",
+                                       MOBILE_RUNNER_HOME=home)) as process:
             watchdog = threading.Timer(60, process.kill)
             watchdog.start()
             try:

@@ -378,6 +378,7 @@ pub fn list_device_profiles() -> Vec<serde_json::Value> {
             let priority = if lower.starts_with("pixel_7")
                 || lower.starts_with("pixel_8")
                 || lower.starts_with("pixel_9")
+                || lower.starts_with("pixel_10")
             {
                 0
             } else if lower.starts_with("pixel_6") || lower.starts_with("pixel_5") {
@@ -1280,6 +1281,40 @@ impl Android {
         )
     }
 
+    /// Whether this session started the emulator, so that `stop` shuts it
+    /// down. An attached device stays running.
+    pub fn is_owned(&self) -> bool {
+        self.owned.is_some()
+    }
+
+    /// Whether this session started the emulator and its process has exited,
+    /// as after a crash, an out-of-memory kill or a closed emulator window.
+    pub fn emulator_exited(&mut self) -> bool {
+        self.owned
+            .as_mut()
+            .is_some_and(|child| matches!(child.0.try_wait(), Ok(Some(_))))
+    }
+
+    /// A device as `attach` or `start` leaves it, without adb. `owned` is the
+    /// emulator process of a started device.
+    #[cfg(test)]
+    pub(crate) fn test(serial: &str, paused: bool, owned: Option<OwnedChild>) -> Self {
+        Self {
+            serial: serial.into(),
+            ui_reader: None,
+            info: DeviceInfo::default(),
+            paused,
+            owned,
+            _sdk_tmp: None,
+            save_snapshot: false,
+            adb_direct: None,
+            console: None,
+            console_touch: false,
+            console_capture: false,
+            last_input: None,
+        }
+    }
+
     pub fn attach(serial: String) -> Result<Self> {
         ensure!(!serial.is_empty(), "select an adb serial from devices");
         let mut device = Self {
@@ -1502,8 +1537,10 @@ impl Android {
             thread::sleep(remaining.min(Duration::from_millis(100)));
         };
         drop(listener);
+        // A refusal drops `child`, which stops the emulator.
+        let serial = reserve_emulator(port)?;
         let mut device = Self {
-            serial: format!("emulator-{port}"),
+            serial,
             ui_reader: None,
             info: DeviceInfo::default(),
             paused: false,
@@ -2049,6 +2086,17 @@ impl Android {
         }
         Ok(())
     }
+}
+
+/// The adb serial of the emulator whose console listens on `port`, reserved
+/// for the target whose start runs on this thread (`fleet::reserve`). adb
+/// lists the emulator as a device long before it has booted, so the serial
+/// is reserved as soon as the emulator reports its port: another target can
+/// then not attach it during the boot.
+pub(crate) fn reserve_emulator(port: u16) -> Result<String> {
+    let serial = format!("emulator-{port}");
+    crate::fleet::reserve(&format!("adb:{serial}"))?;
+    Ok(serial)
 }
 
 // Waits and taps must agree about which duplicate is first. Never pass a

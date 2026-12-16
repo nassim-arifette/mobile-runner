@@ -161,7 +161,7 @@ class AndroidTest(unittest.TestCase):
                 "MOBILE_ANDROID_ADB_DIRECT": "0",  # Exercise the subprocess fallback only.
             })
             stack.callback(owner.close)
-            origin, token = owner.proc.stderr.readline().strip().split()[-1].split("/#")
+            origin, token = owner.studio_url().split("/#")
 
             def boot(target):
                 body = {"name": "start_android", "arguments": {
@@ -173,7 +173,7 @@ class AndroidTest(unittest.TestCase):
                     with urllib.request.urlopen(req, timeout=20) as response:
                         return json.load(response)["serial"]
                 except urllib.error.HTTPError as error:
-                    self.fail(f"Boot {target} failed ({error.code}): {error.read().decode()}")
+                    self.fail(f"Boot {target} failed ({error.code}): {redact(error.read())}")
 
             targets = ["a", "b", "c", "d"]
             with concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -182,7 +182,7 @@ class AndroidTest(unittest.TestCase):
 
             def tool(name, **kwargs):
                 reply = owner.tool(name, target=target, **kwargs)
-                self.assertNotIn("isError", reply)
+                self.assertNotIn("isError", reply, redact(reply))
                 return reply["content"][0]
 
             for i, (target, serial) in enumerate(zip(targets, serials)):
@@ -225,5 +225,5 @@ if __name__ == "__main__":
     elif Path(sys.argv[0]).name == "emulator":
         fake_emulator(sys.argv[1:])
     else:
-        from protocol import Agent
+        from protocol import Agent, redact
         unittest.main()

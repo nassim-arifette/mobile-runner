@@ -11,13 +11,13 @@ import statistics
 import sys
 import time
 
-from protocol import Agent  # consumes BINARY
+from protocol import Agent, redact  # consumes BINARY
 
 
 def call(client, name, **args):
     reply = client.tool(name, **args)
     if reply.get("isError"):
-        raise RuntimeError(f"{name}: {reply}")
+        raise RuntimeError(f"{name}: {redact(reply)}")
     return json.loads(reply["content"][0]["text"])
 
 
@@ -30,7 +30,8 @@ def measure_starts(avd, apk, rounds):
     samples = []
     for iteration in range(1, rounds + 1):
         begin = time.perf_counter()
-        client = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS": "0"})
+        # A real AVD: the SDK may live in the runner home, so the owner keeps it.
+        client = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS": "0"}, real_home=True)
         try:
             session = call(client, "start_android", avd=avd, read_only=True)
             ready = time.perf_counter() - begin
@@ -97,7 +98,7 @@ if __name__ == "__main__":
             parser.error("--starts must be between 1 and 100")
         measure_starts(args.avd, args.apk, args.starts)
         sys.exit(0)
-    agent = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS":"0"})
+    agent = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS":"0"}, real_home=True)
     try:
         measure(agent, args.avd, args.apk)
     finally:

@@ -2,15 +2,20 @@
 import contextlib
 import json
 import os
+import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+# Shared with qmp.py, and kept importable from here.
+from studio_link import redact, studio_link  # noqa: F401
 
 BINARY = str(Path(sys.argv.pop(1)).resolve())
 
@@ -59,11 +64,29 @@ class Remote(BaseHTTPRequestHandler):
 
 
 class Agent:
-    def __init__(self, mode, env):
+    def __init__(self, mode, env, real_home=False):
+        """Starts `mobile-runner mcp <mode>` with `env` added to this environment.
+
+        A Studio owner (`--studio`) gets a new temporary runner home, removed by
+        `close`, unless `env` names one or `real_home` is set: a test then never
+        reads, writes or prunes link files in a developer's runner home, even one
+        that `MOBILE_RUNNER_HOME` names in this environment. Set `real_home` only
+        for real devices, whose SDK or images may live in the runner home.
+        """
+        self.home = None
+        if mode == "--studio" and "MOBILE_RUNNER_HOME" not in env and not real_home:
+            self.home = tempfile.mkdtemp(prefix="mobile-runner-owner-")
+            env = {**env, "MOBILE_RUNNER_HOME": self.home}
         self.proc = subprocess.Popen([BINARY, "mcp", mode], env={**os.environ, **env},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True)
+                                     stderr=subprocess.PIPE, encoding="utf-8")
         self.seq = 0
+        self.link_file = None
+
+    def studio_url(self):
+        """Reads the link of an `mcp --studio` owner from the file that stderr names."""
+        url, self.link_file = studio_link(self.proc.stderr.readline())
+        return url
 
     def send(self, msg):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}) + "\n")
@@ -73,7 +96,7 @@ class Agent:
         self.seq += 1
         self.send({"id": self.seq, "method": method, "params": params})
         reply = json.loads(self.proc.stdout.readline())
-        assert reply["id"] == self.seq, reply
+        assert reply["id"] == self.seq, redact(reply)
         return reply["result"]
 
     def tool(self, name, **args):
@@ -89,6 +112,8 @@ class Agent:
                 self.proc.wait()
             self.proc.stdout.close()
             self.proc.stderr.close()
+            if self.home:
+                shutil.rmtree(self.home, ignore_errors=True)
 
 
 class ProtocolTest(unittest.TestCase):
@@ -102,9 +127,12 @@ class ProtocolTest(unittest.TestCase):
             threading.Thread(target=remote.serve_forever, daemon=True).start()
             stack.callback(remote.server_close)
             stack.callback(remote.shutdown)
-            owner = Agent("--studio", {"MOBILE_MCP_WORKERS": "2", "MOBILE_APPIUM_URL": f"http://127.0.0.1:{remote.server_port}"})
+            home = Path(stack.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+            owner = Agent("--studio", {"MOBILE_MCP_WORKERS": "2", "MOBILE_RUNNER_HOME": str(home),
+                                       "MOBILE_APPIUM_URL": f"http://127.0.0.1:{remote.server_port}"})
             stack.callback(owner.close)
-            url = owner.proc.stderr.readline().strip().split()[-1]
+            url = owner.studio_url()
+            self.assertTrue(owner.link_file.parent.samefile(home))
             yield owner, remote, url
         self.assertEqual(sorted(remote.closed), ["/session/phone-a", "/session/phone-b"])
 
@@ -167,11 +195,17 @@ class ProtocolTest(unittest.TestCase):
                     client.send({"method": "notifications/cancelled"})
                     # Closing stdin immediately must drain every accepted request.
                     stdout, stderr = client.proc.communicate(timeout=20)
-                    self.assertEqual(client.proc.returncode, 0, stderr)
+                    self.assertEqual(client.proc.returncode, 0, redact(stderr))
+                    if not join:
+                        # Nothing on stderr holds the token, and the owner
+                        # removes its link file when it exits.
+                        self.assertFalse(url.split("/#")[1] in stderr.lower(),
+                                         "stderr holds the session token")
+                        self.assertFalse(owner.link_file.exists())
                     replies = [json.loads(line) for line in stdout.splitlines()]
                     self.assertCountEqual([r["id"] for r in replies], [r["id"] for r in requests])
                     for r in replies:
-                        self.assertNotIn("isError", r["result"], r)
+                        self.assertNotIn("isError", r["result"], redact(r))
                     for key in ["phone-a", "phone-b"]:
                         self.assertEqual([p["x"] for route, p in remote.taps
                                           if route == f"/session/{key}/execute/sync"], list(range(10)))

@@ -685,6 +685,13 @@ fn element(row: &Value) -> Option<Value> {
             out["y"] = json!(y.round() as u16);
         }
     }
+    // The frame uses the same pixels as the center and the hit point.
+    let edge = |i: usize| frame[i].as_f64();
+    if let (Some(x), Some(y), Some(w), Some(h)) = (edge(0), edge(1), edge(2), edge(3)) {
+        if let Some(bounds) = snapshot::pixel_bounds(x, y, w, h, 1.) {
+            out["bounds"] = json!(bounds);
+        }
+    }
     Some(out)
 }
 
@@ -787,10 +794,15 @@ mod tests {
         let button = element(&screen["elements"][3]).unwrap();
         assert_eq!(button["x"], 20);
         assert_eq!(button["y"], 40);
+        assert_eq!(button["bounds"], json!([10, 20, 20, 40]));
         assert_eq!(button["selected"], true);
         let field = element(&screen["elements"][4]).unwrap();
         assert!(!field.to_string().contains("secret"));
         assert_eq!(field["x"], 11);
+        assert!(
+            field.get("bounds").is_none(),
+            "a hit point is not a rectangle"
+        );
         Ok(())
     }
 

@@ -22,6 +22,7 @@
   <a href="https://github.com/nassim-arifette/mobile-runner/releases/latest"><img src="https://img.shields.io/github/v/release/nassim-arifette/mobile-runner?label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows%20x64%20%C2%B7%20Linux%20x64%20%C2%B7%20macOS-7c6cf6" alt="Windows x64, Linux x64 and macOS">
   <img src="https://img.shields.io/badge/MCP-44%20tools-7c6cf6" alt="44 MCP tools">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-7c6cf6" alt="License: MIT or Apache-2.0"></a>
 </p>
 
 <p align="center">
@@ -97,9 +98,7 @@ Studio also has a command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>, or <kbd>Cmd</kb
 
 **1. Get Mobile Runner.** Download the ZIP from the [latest release](https://github.com/nassim-arifette/mobile-runner/releases/latest) and unpack it. Put the executable for your system on your `PATH`: `windows-x64\mobile-runner.exe` or `linux-x64/mobile-runner`. On macOS, [build from source](#build-from-source).
 
-Releases can lag behind the source: v0.1.0 still has the previous Studio. For the Studio shown here, [build from source](#build-from-source).
-
-**2. Set up Android once.** Install a JDK 17 or later and check that [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) works on your computer. Then run this command. It installs the Android SDK (you review the SDK terms in the terminal) and creates a phone profile called `MobileRunner`.
+**2. Set up Android once.** Install a JDK 17 or later and check that [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) works on your computer. Then run this command. It installs the Android SDK (you review the SDK terms in the terminal) and creates a phone called `MobileRunner` with the newest Pixel profile your Android tools know (the Pixel 10 with current tools).
 
 ```sh
 mobile-runner setup android
@@ -265,5 +264,11 @@ Studio's HTTP server is tiny_http 0.12.0 with local fixes, kept in `third_party/
   - [Using x86Sim](docs/GUIDE.md#using-x86sim) and [Test from source without an Apple image](docs/GUIDE.md#test-from-source-without-an-apple-image): iPhone options on Windows and Linux.
 - **[Performance](PERFORMANCE.md)**: measured timings and memory use.
 - **[iPhone engines on Windows](WINDOWS-IOS.md)**: how vphone-windows, x86Sim and other projects compare.
+
+## License
+
+Mobile Runner is available under the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option.
+
+Unless you state otherwise, any contribution you submit for inclusion in Mobile Runner, as defined in the Apache License 2.0, is dual licensed as above, without any additional terms or conditions.
 
 <p align="center"><sub>Studio uses the <a href="https://github.com/vercel/geist-font">Geist</a> and Geist Mono typefaces (SIL Open Font License 1.1).</sub></p>

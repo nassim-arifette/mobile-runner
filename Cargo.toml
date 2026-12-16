@@ -1,8 +1,9 @@
 [package]
 name = "mobile-runner"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Ultra-lightweight Android & iPhone (vphone) multi-instance test studio and MCP server for coding agents"
+license = "MIT OR Apache-2.0"
+description = "Run Android and iPhone side by side on your own computer, and let your AI agent test your app on both"
 
 [dependencies]
 anyhow = "1.0"

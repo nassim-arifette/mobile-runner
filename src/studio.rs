@@ -6711,16 +6711,25 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         // Only this user, whatever the folder allows: a protected access
-        // list with one entry, kept by the rename.
+        // list with one entry, kept by the rename. The entry is compared as
+        // the system writes it back: the built-in Administrator (RID 500, as
+        // on GitHub's Windows runners) comes back as `LA`, not as its SID.
         #[cfg(windows)]
         {
+            let entries = |sddl: &str| {
+                sddl.strip_prefix("D:")
+                    .and_then(|rest| rest.split_once('('))
+                    .map(|(flags, aces)| (flags.to_owned(), aces.to_owned()))
+                    .unwrap_or_else(|| panic!("unexpected access list {sddl}"))
+            };
             let dacl = file_dacl(&path);
-            let (flags, aces) = dacl
-                .strip_prefix("D:")
-                .and_then(|rest| rest.split_once('('))
-                .unwrap_or_else(|| panic!("unexpected access list {dacl}"));
+            let want = private_sddl()
+                .and_then(|sddl| with_descriptor(&sddl, dacl_sddl)?)
+                .unwrap();
+            let (flags, aces) = entries(&dacl);
             assert!(flags.contains('P'), "{dacl} is not protected");
-            assert_eq!(aces, format!("A;;FA;;;{})", user_sid().unwrap()), "{dacl}");
+            assert_eq!(aces, entries(&want).1, "{dacl}");
+            assert!(!aces.contains(")("), "{dacl} has more than one entry");
         }
         // The check that runs before the link is written passes on it, and
         // refuses a file that others could open: here one made the usual

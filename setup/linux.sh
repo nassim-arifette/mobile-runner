@@ -61,7 +61,22 @@ android)
   mkdir -p "$ANDROID_AVD_HOME"
   "$tools/sdkmanager" --sdk_root="$sdk" "platform-tools" "emulator" "$image"
   if ! "$sdk/emulator/emulator" -list-avds | grep -Fx "$name" >/dev/null; then
-    echo no | "$tools/avdmanager" create avd --name "$name" --package "$image" --device pixel
+    device=${MOBILE_AVD_DEVICE:-}
+    if [[ -z "$device" ]]; then
+      # The newest Pixel phone profile these command-line tools know.
+      known=$("$tools/avdmanager" list device -c 2>/dev/null | tr -d '\r' || true)
+      device=pixel
+      for candidate in pixel_10 pixel_9 pixel_8 pixel_7; do
+        if grep -Fxq "$candidate" <<<"$known"; then
+          device=$candidate
+          break
+        fi
+      done
+    elif [[ "$device" == -* ]]; then
+      echo "MOBILE_AVD_DEVICE must be a device profile ID, such as pixel_9." >&2
+      exit 1
+    fi
+    echo no | "$tools/avdmanager" create avd --name "$name" --package "$image" --device "$device"
     target="${image#system-images;}"
     target="${target%%;*}"
     meta="$ANDROID_AVD_HOME/$name.ini"
@@ -73,7 +88,8 @@ android)
     cfg="$ANDROID_AVD_HOME/$name.avd/config.ini"
     if [[ -f "$cfg" ]]; then
       # Some Pixel profiles still default to only 800 MiB of app data.
-      awk -F= '$1 !~ /^(disk\.dataPartition\.size|hw\.ramSize)[[:space:]]*$/' "$cfg" > "$cfg.new"
+      # Drop every key set below, so that each appears once.
+      awk -F= '$1 !~ /^(disk\.dataPartition\.size|hw\.ramSize|hw\.cpu\.ncore|vm\.heapSize|showDeviceFrame|hw\.camera\.(back|front)|hw\.audio(Input|Output))[[:space:]]*$/' "$cfg" > "$cfg.new"
       mv "$cfg.new" "$cfg"
       {
         echo "disk.dataPartition.size = 6442450944"

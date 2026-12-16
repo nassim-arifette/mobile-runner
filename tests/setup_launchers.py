@@ -183,10 +183,30 @@ exit $LASTEXITCODE
 set /p answer=
 echo %answer%>>"%MOBILE_RUNNER_HOME%\answers"
 """)
+            # The profile list these tools know, oldest first, and a create
+            # that records the profile it was given.
             (tools / "avdmanager.bat").write_text(r"""@echo off
-mkdir "%ANDROID_AVD_HOME%\%~4.avd"
->"%ANDROID_AVD_HOME%\%~4.ini" echo target=android-0
-echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
+if "%~1"=="list" (
+  echo pixel
+  echo pixel_7
+  echo pixel_9
+  echo pixel_9_pro
+  echo Warning: a line on stderr 1>&2
+  exit /b 0
+)
+set "name=%~4"
+rem cmd splits the image ID at its semicolons: look for --device.
+:scan
+if "%~1"=="" goto create
+if "%~1"=="--device" set "device=%~2"
+shift
+goto scan
+:create
+mkdir "%ANDROID_AVD_HOME%\%name%.avd"
+>"%ANDROID_AVD_HOME%\%name%.ini" echo target=android-0
+>"%ANDROID_AVD_HOME%\%name%.avd\config.ini" echo hw.device.name=%device%
+>>"%ANDROID_AVD_HOME%\%name%.avd\config.ini" echo hw.cpu.ncore=3
+>>"%ANDROID_AVD_HOME%\%name%.avd\config.ini" echo vm.heapSize=228M
 """)
             command = PS_FILE + [wrapper, SETUP / "windows.ps1"]
         else:
@@ -195,9 +215,15 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
                 sdk / "emulator/emulator": "exit 0",
                 tools / "sdkmanager": 'read -r answer\necho "$answer" >> "$MOBILE_RUNNER_HOME/answers"',
                 tools / "avdmanager": """
+                    if [ "$1" = list ]; then
+                      printf 'pixel\\npixel_7\\npixel_9\\npixel_9_pro\\n'
+                      echo 'Warning: a line on stderr' >&2
+                      exit 0
+                    fi
                     mkdir -p "$ANDROID_AVD_HOME/$4.avd"
                     echo target=android-0 > "$ANDROID_AVD_HOME/$4.ini"
-                    echo hw.device.name=pixel > "$ANDROID_AVD_HOME/$4.avd/config.ini"
+                    printf 'hw.device.name=%s\\nhw.cpu.ncore=3\\nvm.heapSize=228M\\n' "$8" \\
+                      > "$ANDROID_AVD_HOME/$4.avd/config.ini"
                 """,
             }
             for path, body in scripts.items():
@@ -212,10 +238,18 @@ echo hw.device.name=pixel>"%ANDROID_AVD_HOME%\%~4.avd\config.ini"
         config = avds / "TestPixel.avd/config.ini"
         self.assertIn("showDeviceFrame = no", config.read_text())
         self.assertIn("hw.ramSize = 1024M", config.read_text())
-        env.update(MOBILE_AVD="TestPixel17", MOBILE_ANDROID_IMAGE="system-images;android-37.0;google_apis;x86_64")
+        # The newest Pixel phone the tools know, unless MOBILE_AVD_DEVICE says.
+        self.assertIn("hw.device.name=pixel_9", config.read_text().split())
+        # Keys from the profile template that setup sets appear once, with its value.
+        keys = [line.split("=")[0].strip() for line in config.read_text().splitlines() if "=" in line]
+        self.assertEqual(len(keys), len(set(keys)), keys)
+        self.assertIn("hw.cpu.ncore = 2", config.read_text().splitlines())
+        env.update(MOBILE_AVD="TestPixel17", MOBILE_ANDROID_IMAGE="system-images;android-37.0;google_apis;x86_64",
+                   MOBILE_AVD_DEVICE="pixel_7")
         subprocess.run(command + ["android"], input="user-choice\n", text=True, env=env,
                        check=True, timeout=15)
         modern = (avds / "TestPixel17.avd/config.ini").read_text()
+        self.assertIn("hw.device.name=pixel_7", modern.split())
         self.assertIn("hw.ramSize = 4096M", modern)
         self.assertIn("disk.dataPartition.size = 6442450944", modern)
         self.assertEqual((avds / "TestPixel17.ini").read_text().strip(), "target=android-37.0")

@@ -99,7 +99,26 @@ switch ($Runtime) {
     $avds=@(& $emuExe -list-avds)
     if ($LASTEXITCODE) {exit $LASTEXITCODE}
     if ($avds -notcontains $name) {
-        'no' | & $avdmanager create avd --name $name --package $image --device pixel
+        $device=$env:MOBILE_AVD_DEVICE
+        if ([string]::IsNullOrWhiteSpace($device)) {
+            # The newest Pixel phone profile these command-line tools know.
+            # Warnings on stderr must not stop setup here.
+            $known=@()
+            try {
+                $ErrorActionPreference='Continue'
+                $known=@(& $avdmanager list device -c 2>$null | ForEach-Object { "$_".Trim() })
+            } catch {
+            } finally {
+                $ErrorActionPreference='Stop'
+            }
+            $device='pixel'
+            foreach ($candidate in 'pixel_10','pixel_9','pixel_8','pixel_7') {
+                if ($known -contains $candidate) { $device=$candidate; break }
+            }
+        } elseif ($device.StartsWith('-')) {
+            throw 'MOBILE_AVD_DEVICE must be a device profile ID, such as pixel_9.'
+        }
+        'no' | & $avdmanager create avd --name $name --package $image --device $device
         if ($LASTEXITCODE) {exit $LASTEXITCODE}
         $avdDir=if ($env:ANDROID_AVD_HOME) { $env:ANDROID_AVD_HOME }
             elseif ($env:ANDROID_USER_HOME) { Join-Path $env:ANDROID_USER_HOME 'avd' }
@@ -117,7 +136,8 @@ switch ($Runtime) {
         $cfg=Join-Path $avdDir ($name+'.avd\config.ini')
         if (Test-Path -LiteralPath $cfg) {
             $ram=if ($target -match '^android-3[78]\.') {'4096M'} else {'1024M'}
-            $config=@([IO.File]::ReadAllLines($cfg) | Where-Object {$_ -notmatch '^(disk\.dataPartition\.size|hw\.ramSize)\s*='})
+            # Drop every key set below, so that each appears once.
+            $config=@([IO.File]::ReadAllLines($cfg) | Where-Object {$_ -notmatch '^(disk\.dataPartition\.size|hw\.ramSize|hw\.cpu\.ncore|vm\.heapSize|showDeviceFrame|hw\.camera\.(back|front)|hw\.audio(Input|Output))\s*='})
             [IO.File]::WriteAllLines($cfg,[string[]]$config)
             Add-Content -LiteralPath $cfg -Value @(
                 'disk.dataPartition.size = 6442450944',

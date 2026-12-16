@@ -10,6 +10,7 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Xml;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -41,22 +42,29 @@ public final class Reader extends Instrumentation {
         } catch (IOException | RuntimeException e) {
             // Do not write UI data to Android's logs.
         } finally {
-            finish(status, new Bundle());
+            // Only a fixed word: Mobile Runner reports it when the reader
+            // ends before its client connects.
+            Bundle result = new Bundle();
+            result.putString("stage", stage);
+            finish(status, result);
         }
     }
 
+    /** Where the reader is: name, automation, listen, peer, then serve. */
+    private String stage = "name";
+
     private void serve() throws IOException {
         if (socketName == null || !socketName.matches("mr-ui-[0-9a-f]{32}")) return;
-        UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        AccessibilityServiceInfo info = ui.getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-        ui.setServiceInfo(info);
+        stage = "automation";
+        UiAutomation ui = connect();
+        stage = "listen";
         // ADB connects to an abstract Unix socket. Never listen on a TCP port.
         try (LocalServerSocket listener = new LocalServerSocket(socketName);
              LocalSocket client = listener.accept()) {
+            stage = "peer";
             int uid = client.getPeerCredentials().getUid();
             if (uid != 2000 && uid != 0) return; // shell or adbd on debug images
+            stage = "serve";
             InputStream in = client.getInputStream();
             DataOutputStream out = new DataOutputStream(client.getOutputStream());
             out.writeBytes("MUI1");
@@ -67,6 +75,35 @@ public final class Reader extends Instrumentation {
                 out.write(xml);
                 out.flush();
             }
+        }
+    }
+
+    /**
+     * UiAutomation gives up after 5 s on Android 10 and returns null after
+     * a timeout on newer versions. A busy guest (one core, a restored
+     * snapshot, XCTest on the host) can need longer, and the connection can
+     * still complete late. Keep asking for up to 60 s.
+     */
+    private UiAutomation connect() {
+        long until = SystemClock.uptimeMillis() + 60_000;
+        while (true) {
+            try {
+                UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+                // Throws until the service is connected.
+                AccessibilityServiceInfo info = ui == null ? null : ui.getServiceInfo();
+                if (info != null) {
+                    info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                            | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+                    ui.setServiceInfo(info);
+                    return ui;
+                }
+            } catch (RuntimeException notYet) {
+                if (SystemClock.uptimeMillis() >= until) throw notYet;
+            }
+            if (SystemClock.uptimeMillis() >= until) {
+                throw new IllegalStateException("UiAutomation unavailable");
+            }
+            SystemClock.sleep(500);
         }
     }
 

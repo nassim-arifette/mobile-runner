@@ -1,14 +1,116 @@
 # Running parallel mobile tests
 
+## Android and x86Sim on one Windows PC
+
+**December 17, 2026.** A single Windows Mobile Runner process controlled
+an Android 15 emulator and an iOS 27.2 x86Sim phone together. Both stayed
+active during the comparison. One `run_matrix` call per target tapped
+the current count, waited for the exact next count and returned the UI
+page that confirmed it. The client checked the count on that page.
+It never retried a gesture. See the [mixed benchmark procedure](setup/x86sim/README.md#one-android-and-one-iphone).
+
+| 20 rounds per mode | iPhone median / p95 | Android median / p95 | Both verified, median / p95 |
+| --- | ---: | ---: | ---: |
+| Sequential | 485 / 735 ms | 719 / 1,359 ms | 1,199 / 2,554 ms |
+| Parallel | 484 / 657 ms | 915 / 1,234 ms | **921 / 1,243 ms** |
+
+Both devices passed **40/40** measured increments. The two counters
+ended at 42 and 41 after the warm-up and independence checks. Parallel
+submission reduced the median time to finish both by 23% and the p95
+by 51%. Android's individual median increased. Twelve of 20 parallel
+rounds finished within one second, and the slowest took 1,442 ms. The
+client alternated mode order and balanced which phone went first.
+All times exclude model inference and video. This small, local UI
+workload does not establish app-wide latency or FPS. The original client
+timestamped individual replies at 15.625 ms resolution on Python 3.12.
+Combined timings used the high-resolution performance counter, now
+also used for individual replies.
+
+### Setup and first interaction
+
+The Core 7 350 PC had 16 GiB RAM. Android used a read-only 432 × 768
+Pixel AVD, WHPX, host graphics without Vulkan, one vCPU, 1,536 MiB RAM,
+ADB input and the persistent instrumentation reader. The iPhone 16 used
+the phase 2 launcher described below, CPU graphics, a 2,500 MiB device
+cap and a 2,640 MiB shared cap including the launcher. Each matrix can
+reuse its final successful wait's UI observation for the returned page.
+The next x86Sim tap still resolves a fresh element reference.
+
+The iPhone started in 46.2 s, and Android in 58.8 s. The two initial
+app checks took 244.7 s from the start of the benchmark, including
+installations and a wait for Windows headroom. The first iOS increment
+took 3.06 s. After Android startup, the first isolated iOS and Android
+actions took **13.94 s** and **1.45 s**. The first timed sequential
+round took 4.96 s and is included. Startup and the separate isolation
+checks are excluded from the table. The full trial took 322 s.
+
+### Memory and admission
+
+This was an exploratory run. Windows started with 3,595 MiB available
+at the first admission check. The test requested 1,536 MiB of scoped
+file reclaim after iOS setup. The file counter fell from 1,438 to
+163 MiB, then rose again. During the wait for Android, the operator
+temporarily set the dedicated slice's memory.high to 1,824 MiB and
+requested one WSL kernel memory compaction. The soft limit was restored
+to its initial value during the first timed sequential round. These
+interventions and desktop activity confound attribution. The benchmark
+does not apply them automatically. No Linux cgroup OOM kill occurred.
+Both guests stopped and the test volume was unmounted.
+
+The launch checks used an experimental 768 MiB reserve, a 512 MiB
+emergency threshold for three consecutive low RAM samples, and estimated
+RAM/commit costs of 2,640/3,264 MiB for iOS and 1,536/2,048 MiB for
+Android. The Android check admitted the AVD with 2,590 MiB available
+and 3,320 MiB commit free. Both estimates for the second stage were
+too low. Across 312 Windows samples the minimum available RAM was
+**455 MiB**, and remaining commit capacity reached **175 MiB** during
+Android startup. During the measured comparison the median available
+RAM was 1,021 MiB. This misses the 1,536 MiB quality target.
+
+The sample command now budgets 3,584 MiB RAM and 5,376 MiB commit for
+the whole pair, above the observed drops of 3,140 and 5,133 MiB. It
+then checks for 2,304 MiB RAM and 3,328 MiB commit beyond the reserve
+before Android. With the default reserve, this would have deferred
+the trial before the first boot. The emergency check now covers
+commit as well as RAM. The revised estimates need independent
+validation with the usual IDE and app.
+
+### Why measure memory pressure separately?
+
+The [agent-sim benchmarks](https://github.com/Developing-Gamer/agent-sim/blob/main/docs/BENCHMARKS.md)
+describe how screen scale and translation affect x86Sim on cloud
+CPUs. The local profile already uses the fast display preset and
+shared translations. The [Linux cgroup interface](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+distinguishes a reclaim request, a soft threshold and a hard limit.
+[Microsoft's WSL discussion](https://devblogs.microsoft.com/commandline/memory-reclaim-in-the-windows-subsystem-for-linux-2/)
+explains why the guest's free memory and its host footprint can diverge.
+
+Following the [pressure-based approach described by Meta](https://engineering.fb.com/2022/06/20/data-infrastructure/transparent-memory-offloading-more-memory-at-a-fraction-of-the-cost-and-power/),
+we compared full memory stall time in the dedicated slice during
+startup and steady use. In the two-iPhone experiment below, the second
+phone's startup through its first counter check accounted for about 7.6 s
+of full stalls in trial 7, compared with about 0.47 s across the entire
+30-minute endurance phase. Two other startups showed 8.9 and 9.3 s.
+These are deltas from two-second samples of the Linux
+[PSI](https://docs.kernel.org/accounting/psi.html) full counter. They
+cannot identify a specific process or prove that paging caused a
+particular slow tap.
+
 ## One versus two x86Sim phones
 
-**Windows 11, 16 GiB, December 2026.** A prepared iPhone 16 running
+**Windows 11, 16 GiB, December 2026.** Two prepared profiles each passed
+690 verified increments during a [30-minute test](#paired-endurance)
+without Xcode. The lowest observed Windows reserve across that run was
+1,595 MiB. Keep a single phone as the default and admit a second only
+with measured headroom. See the [two-phone experiments](#two-interactive-phones-on-wsl-2)
+for the launcher patch, storage and limits. The following baseline used
+the phase 1 setup. A prepared iPhone 16 running
 x86Sim 0.16.0 under WSL 2 completed 60 of 60 counter increments without
 Xcode. The pooled median was 595 ms and the p95 was 803 ms, including
 accessibility verification. One 15 s scrolling trial produced 3.47 FPS.
 This required an experimental guest IOKit setting and a reduced job
-list. Keep one phone active on this desktop. All three counter trials
-fell below the 1,536 MiB host reserve with that phone alone.
+list. All three baseline counter trials fell below the 1,536 MiB host
+reserve with that phone alone.
 
 Use an isolated x86Sim installation with its own data and cache directories.
 The [0.16.0 release](https://github.com/x86sim/x86sim/releases/tag/v0.16.0)
@@ -38,7 +140,11 @@ In a separate Windows PowerShell, run
 existing destination directory and a fresh filename. Create an empty
 `artifacts/windows.csv.stop` to finish early. It samples available physical
 memory, remaining commit capacity and the WSL working set about once per
-second. Align with the Linux events by `unix_ms`. WSL RAM is part of the
+second. For an uninterrupted test on AC power, add `-KeepAwake` for the
+duration of the sampler. It requests an awake system until exit without
+keeping the display on or changing the power plan. Explicit sleep and
+other suspensions can still invalidate a trial. Align with the Linux
+events by `unix_ms`. WSL RAM is part of the
 Windows total. Never add its working set to guest PSS.
 
 ```bash
@@ -46,6 +152,7 @@ export X86SIM_AOT_AUTOUPDATE=0 X86SIM_APP_AOT=0
 python3 -B tests/benchmark_x86sim.py target/release/mobile-runner \
   artifacts/counter.ipa mr-a mr-b --rounds 20 --seconds 1800 \
   --windows-csv artifacts/windows.csv --min-windows-mib 1536 \
+  --abort-windows-mib 512 --progress-seconds 60 \
   > artifacts/x86sim.jsonl
 ```
 
@@ -65,7 +172,12 @@ The minimum is over sampled values. Check the largest gap as well.
 The optional memory floor checks the last five seconds before starting B
 and every five paired counter rounds. It also stops the trial on stale
 samples. Memory can drop between checks, especially during a long boot.
-Omit both Windows options when running on native Linux.
+The optional emergency threshold checks for three consecutive low samples
+while MCP is busy, including during startup. Missing or stale samples
+also interrupt the trial. A pending action can still finish as the
+runner drains its input. The final host window includes shutdown and
+the check that the phones are off. Omit the Windows options on native
+Linux. Progress events during endurance report cumulative timings.
 
 If a phone stays in `starting`, record the boot separately. In another
 terminal run `python3 -B tests/x86sim_metrics.py mr-a mr-b --samples 30`
@@ -258,8 +370,7 @@ its Windows working set peaked at 6,001 MiB over the capture. These
 counters have different scopes. Neither phone reached the home screen
 in this earlier paired startup. The later single-phone measurements
 fell below the host reserve, so a second interactive phone was not
-admitted. The second phone's incremental cost, app isolation and paired
-latency remain unmeasured.
+admitted in phase 1.
 
 The separate vphone-windows reference used the local Mobile Runner 0.2.0
 Windows executable, a disposable iOS 27.0.1 copy, two vCPUs, 4 GiB guest
@@ -282,6 +393,158 @@ includes the 94 ms tap call, capture and PNG verification. It is a single
 observation. No accessibility rounds completed. The runner stopped the
 copy and reported zero remaining sessions. Neither engine qualified for
 the 30-minute paired app test. The results do not support a speed ranking.
+
+### Two interactive phones on WSL 2
+
+The [experimental launcher](setup/x86sim/README.md) was built from
+v0.16.0 on this PC. Its boot generated the IOKit flag in sim.env and
+both bootstrap dictionaries, with 47 daemon plists including the install
+coordinator. The guest used the bundled HID and app bridge without
+Xcode. All results below use prepared iPhone 16 profiles on iOS 27.2
+24B8117. The runs used the original app inputs, the existing runtime
+and unchanged system-wide KSM and Windows memory settings.
+
+The Intel driver exposed through WSL reported Dozen Mesa 26.1.6,
+Vulkan 1.2.354. The bundled mtlvk probe reported `usable:false` and
+missing features including null descriptors, shaderInt8 and line
+rasterization. The trials used CPU rendering with Metal enabled. The
+helper reported two clients during the first paired startup.
+
+#### Storage
+
+On an 8 GiB sparse XFS volume, x86Sim's native clone of the offline
+template created two distinct UDIDs. After syncing the volume, used
+space rose from 2,333,540,352 bytes to 2,342,264,832 and 2,351,087,616
+bytes. That is **8.32 and 8.41 MiB** of additional storage before boot.
+Each profile reported 1,373,237,248 bytes with du. The same 165,888-block
+extent was marked shared in the template and both copies of a large
+asset. An independent reflink write probe preserved its source. The
+volume grew to 2,417,819,648 bytes after the first two-phone trial.
+These are whole-volume deltas, including filesystem metadata. Growth
+depends on the test data and subsequent writes.
+
+The imported template had one temporary crash report referring to its
+original location. We moved it out of the copy before cloning. The
+follow-up path audits on both clones were clean. The app containers
+were distinct. After the first 20 measured actions and warm-up, tapping
+A yielded A=22 and B=0, then tapping B yielded A=22 and B=1. This
+checks in-session isolation of the counters, not identity or persistence
+across reboots.
+
+#### Host budget and measured counter throughput
+
+Trials started with both devices off, with four CPU cores' worth of quota
+per phone, one shared runtime and AOT cache, prefetch disabled and a
+1,536 MiB Windows admission floor. An additional guard intercepted three
+successive readings under 512 MiB. The runner waited for the exact
+next counter label after each tap, with one concurrent request per
+phone. The table excludes startup, installation, warm-up, isolation
+checks and shutdown.
+
+| Setup | Result |
+| --- | --- |
+| 2,500 MiB per phone, buffered loop | Both counters responded. The host reserve stopped the measured pair before round 1. The minimum over the trial was 496 MiB. |
+| 1,800 MiB per phone, direct loop I/O | A booted and installed the app but SpringBoard failed to answer the first accessibility query. Minimum Windows RAM was 3,256 MiB. |
+| 2,500 MiB per phone, 3,600 MiB x86sim.slice, direct I/O | Both counters responded. The host reserve again stopped the pair before round 1. Minimum Windows RAM was 558 MiB. |
+| Same settings, with the benchmark and launcher also inside x86sim.slice | Both phones completed 20 measured paired rounds. |
+
+In the fourth trial, start_ios took 37.17 s for A and 48.70 s for B.
+The first trial took 117.50 and 120.08 s. Profile warmth and desktop
+load varied. The differences cannot be attributed to one setting.
+
+| Fourth trial | Verified | Median | p95 | Total median guest PSS | Lowest available Windows RAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A alone | 20/20 | 364 ms | 449 ms | 1,303 MiB | 2,234 MiB |
+| A in the pair | 20/20 | 408 ms | 430 ms | 1,895 MiB combined | 1,880 MiB |
+| B in the pair | 20/20 | 407 ms | 438 ms | included above | same window |
+
+The paired run completed 40 verified increments in 11.63 s. The
+single-phone run completed 20 in 9.10 s. The **592 MiB** difference
+between median guest PSS values excludes the graphics helper, unassigned
+file cache and WSL overhead. It is not a forecast for the next phone.
+Both SpringBoards mapped three common AOT files and two common dyld
+files by device and inode. Of 128 sampled offsets for each category,
+six AOT offsets and zero dyld offsets were resident and file-backed in
+both at that instant. This bounded sample cannot quantify physical
+memory savings.
+
+The fourth trial then passed 60 additional paired counter rounds in
+about 158 seconds. The five-second admission check interrupted the next
+round after Windows dropped below 1,536 MiB. The lowest observed value
+was 1,133 MiB. Both devices stopped cleanly.
+
+The fifth trial requested 768 MiB of file-cache reclaim from the dedicated
+slice before timing the single phone and again before timing the pair.
+The kernel's file counter fell by 752 MiB and 552 MiB in 202 ms and
+251 ms respectively. The pair completed another 20 rounds per phone
+in 11.45 s. Median verified latency was 401 ms on both phones, with p95
+435 and 441 ms. Combined guest PSS reached a median of 1,817 MiB, up
+580 MiB from the single-phone median. The Windows minimum during these
+paired actions was 2,603 MiB. Available host memory also varies with
+desktop activity, so this is not a controlled estimate of RAM recovered.
+
+After these counters, opening the larger Sauce Labs demo hit the Linux
+slice's 3,600 MiB limit. The kernel killed darlingserver at 09:15:43
+local time. Windows still had at least 2,326 MiB available during the
+trial. No frame rate was measured in this attempt. A Windows reserve
+does not protect a guest constrained by a Linux memory limit.
+
+#### Paired endurance
+
+The sixth trial omitted the catalog. Both phones completed 165 additional
+rounds before Windows entered standby. The sampler gap reached 71.8 s.
+The benchmark rejected the interruption. The interrupted rounds are
+excluded from the next trial.
+
+The seventh trial used the same dedicated scope, shared 3,600 MiB limit,
+2,500 MiB per phone, direct loop I/O and 768 MiB reclaim requests.
+The Windows sampler requested an awake system. A and B started in
+41.73 and 48.21 seconds respectively. All warm-up and isolation checks
+passed. The benchmark sent the two increments in each paired round
+together. Endurance included a two-second pause between rounds.
+
+| Phase | Verified per phone | Median A / B | p95 A / B | Minimum available Windows RAM |
+| --- | ---: | ---: | ---: | ---: |
+| Single phone | 20 | 362 ms / — | 404 ms / — | 2,205 MiB |
+| Concurrent without pauses | 20 | 416 / 418 ms | 479 / 476 ms | 1,825 MiB |
+| Concurrent over 1,800.47 s | 690 | 429 / 428 ms | 543 / 544 ms | 1,814 MiB |
+
+The immediate comparison used four PSS samples per phase. Combined
+guest PSS rose from 1,199 to 1,860 MiB, a **661 MiB** increment. The
+endurance median was 1,316 MiB across 137 complete samples out of 138.
+Both counters advanced exactly once per request and finished at 732 and
+711. No sampled Linux out-of-memory kill occurred. Both profiles were
+confirmed off after shutdown. Across 1,908 Windows samples including
+startup and cleanup, the largest interval was 1.93 s. Available RAM
+bottomed out at 1,595 MiB, only 59 MiB above the admission floor, and
+remaining commit capacity reached 1,570 MiB.
+
+The earlier interruption and the small reserve make this evidence for
+two lightweight test sessions on an otherwise available host. It does
+not establish repeatable capacity for a pair of arbitrary apps, an
+additional Android VM, or a particular interactive frame rate.
+
+#### Larger app and graphics
+
+The eighth trial raised the shared budget to 4,200 MiB with 2,800 MiB
+per device. Both counters reached the isolation check, but Windows fell
+to 620 MiB and the reserve blocked the paired measurement. Raising the
+limit did not establish capacity for the catalog.
+
+We then ran the same scenario on one phone at a time, terminating the
+counter before starting the Sauce Labs app. The Linux kernel killed
+darlingserver in the individual device scope during catalog startup
+at both 2,500 and 3,200 MiB. Neither attempt produced a usable frame
+count. These failures occurred with the CPU Vulkan driver and Metal
+enabled. The phase 1 result of 3.47 FPS remains a single earlier
+observation on a different profile.
+
+A separate reflink clone with `"metal": "0"` in its launcher.json
+reached the home screen and passed 20/20 counter rounds (454 ms median,
+512 ms p95). Its graphics helper was absent. The catalog still caused a
+device-scope out-of-memory kill at 2,750 MiB. Turning off Metal alone
+did not resolve this failure. All four test profiles were off at the
+end of the experiments.
 
 ## One Android and one iPhone on the same host
 

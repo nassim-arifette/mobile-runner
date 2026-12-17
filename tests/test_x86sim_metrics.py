@@ -1,6 +1,8 @@
 """Offline tests for the WSL sampler. No simulator or Linux host required."""
+import io
 import json
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -59,7 +61,77 @@ class MetricsTest(unittest.TestCase):
             ("08:02", "15", "code.aot.abc.map.idx"),
         ])
         self.assertIsNone(data["phones"]["b"]["springboard_files"])
+        self.assertIsNone(data["springboard_overlap"])
         self.assertEqual(data["pss_mib"], 4)
+
+    def test_compare_offsets_and_residency_without_counting_aliases(self, ps):
+        ps.side_effect = [inventory("a", [1]), inventory("b", [2])]
+        maps = {
+            "1": """1000-5000 r--p 0000 08:02 11 /A/dyld_sim_shared_cache_arm64
+5000-7000 r-xp 1000 08:02 11 /A/dyld_sim_shared_cache_arm64
+7000-8000 r--p 0000 08:02 12 /A/dyld_sim_shared_cache_arm64.aot.map
+8000-9000 r--p 0000 08:02 13 /A/cache.aot
+9000-a000 r--p 0000 08:02 14 /A/other.aot""",
+            "2": """4000-5000 r-xp 1000 08:02 11 /B/dyld_sim_shared_cache_arm64
+6000-9000 r--p 2000 08:02 11 /B/dyld_sim_shared_cache_arm64
+9000-a000 r--p 0000 08:02 12 /B/renamed.aot
+a000-b000 r--p 0000 08:03 13 /B/cache.aot
+b000-c000 r--p 1000 08:02 14 /B/other.aot""",
+        }
+
+        def read(path):
+            if path.name == "comm":
+                return "SpringBoard\n"
+            if path.name == "maps":
+                return maps[path.parent.name]
+            return read_proc(path)
+
+        def pagemap(path, mode, buffering):
+            # File offsets 1, 2 and 3 coincide. B has one private copy
+            # and one nonresident page. A duplicate mapping must count once.
+            entries = bytearray(12 * 8)
+            for page in range(12):
+                bits = (1 << 63) | (1 << 61)
+                if path.parent.name == "2":
+                    bits = {6: 1 << 63, 7: 1 << 61}.get(page, bits)
+                entries[page * 8:page * 8 + 8] = bits.to_bytes(8, sys.byteorder)
+            return io.BytesIO(entries)
+
+        with patch("pathlib.Path.read_text", read), patch("pathlib.Path.open", pagemap), \
+                patch.object(metrics, "PAGE", 4096):
+            data = metrics.sample(["a", "b"], mappings=True)
+        overlap = data["springboard_overlap"]
+        self.assertEqual(overlap["dyld"], dict(common_files=1, common_mapped_pages=3,
+                                               sampled_pages=3, both_file_resident_pages=1))
+        self.assertEqual(overlap["aot"], dict(common_files=2, common_mapped_pages=1,
+                                              sampled_pages=1, both_file_resident_pages=1))
+        self.assertEqual(data["pss_mib"], 4)
+
+    def test_missing_pagemap_does_not_imply_zero_residency(self, ps):
+        files = {("08:02", "1"): [(0, 5, 0)]}
+        for error in [PermissionError, [io.BytesIO(), io.BytesIO()]]:
+            with patch("pathlib.Path.open", side_effect=error):
+                value = metrics._compare_files(files, files, 1, 2)
+            self.assertEqual(value, dict(common_files=1, common_mapped_pages=5,
+                                         sampled_pages=0, both_file_resident_pages=None))
+
+    def test_remapping_during_probe_invalidates_overlap_only(self, ps):
+        ps.side_effect = [inventory("a", [1]), inventory("b", [2])]
+        first = {"aot": {}, "dyld": {}}
+        changed = {"aot": {}, "dyld": {("08:02", "1"): [(0, 5, 0)]}}
+        with patch.object(metrics, "_springboard", side_effect=[
+                (1, [], first), (2, [], first), (1, [], changed)]):
+            data = metrics.sample(["a", "b"], mappings=True)
+        self.assertIsNone(data["springboard_overlap"])
+        self.assertEqual(data["pss_mib"], 4)
+
+    def test_residency_sample_is_bounded_even_for_large_maps(self, ps):
+        files = {("08:02", "1"): [(0, 10000000, 0)]}
+        with patch("pathlib.Path.open"), patch.object(metrics, "_file_resident", return_value=True) as read:
+            value = metrics._compare_files(files, files, 1, 2)
+        self.assertEqual(value["common_mapped_pages"], 10000000)
+        self.assertEqual(value["sampled_pages"], metrics.PROBES)
+        self.assertEqual(read.call_count, 2 * metrics.PROBES)
 
     def test_idle(self, ps):
         data = metrics.sample([])

@@ -106,6 +106,8 @@ def serve():
                                            pid=19, oid="btn", window="UIWindow")])
                 text = f'@e1 button "{label}"'
                 if changing:
+                    data["elements"].append(dict(role="button", label="Next ✓", ref="e2"))
+                    data["truncated"] = True
                     label, changing = "Saved", False
             elif name == "wait_for":
                 # The upstream tool accepts prefixes and substrings as well.
@@ -280,6 +282,38 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual(names.count("snapshot"), 7)  # 5 probes and 2 transition frames.
         self.assertNotIn("wait_for", names)
         self.assertNotIn("tap", names)
+
+    def test_matrix_projects_the_matching_frame_without_another_read(self):
+        self.ok("start_ios", x86sim="qa")
+        self.ok("launch", id="org.example.transition")
+        # The fixture advances immediately after the matching frame.
+        start = len(self.calls())
+        report = self.value("run_matrix", targets=["main"], snapshot={"offset": 1, "limit": 1},
+                            steps=[{"name": "wait_for", "arguments": {"label": "Not Saved"}}])
+        self.assertTrue(report["ok"], report)
+        page = report["results"][0]["snapshot"]
+        self.assertEqual(page["offset"], 1)
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["elements"], [{"role": "button", "label": "Next ✓", "action": True}])
+        self.assertEqual([name for _, name, _ in self.calls()[start:]], ["snapshot"])
+        self.assertEqual(self.value("snapshot")["elements"][0]["label"], "Saved")
+
+    def test_matrix_wait_never_supplies_a_tap_reference_or_survives_an_action(self):
+        self.ok("start_ios", x86sim="qa")
+        start = len(self.calls())
+        report = self.value("run_matrix", targets=["main"], snapshot={}, steps=[
+            {"name": "wait_for", "arguments": {"label": "Confirm"}},
+            {"name": "tap_element", "arguments": {"label": "Confirm"}},
+        ])
+        self.assertTrue(report["ok"], report)
+        page = report["results"][0]["snapshot"]
+        self.assertEqual(page["elements"][0]["label"], "Confirmed ✓")
+        self.assertEqual([name for _, name, _ in self.calls()[start:]],
+                         ["snapshot", "snapshot", "tap", "snapshot"])
+        report = self.value("run_matrix", targets=["main"], snapshot={"previous": page["tag"]},
+                            steps=[{"name": "wait_for", "arguments": {"label": "Confirmed ✓"}}])
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["results"][0]["snapshot"], {"tag": page["tag"], "unchanged": True})
 
     def test_persistent_session_and_exact_tap(self):
         self.ok("start_ios", x86sim="qa", target="phone")

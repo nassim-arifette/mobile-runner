@@ -34,12 +34,12 @@ class Baseline(Counter):
         self.seq += 1
         request = dict(jsonrpc="2.0", id=self.seq, method="tools/call",
                        params=dict(name=name, arguments=args))
-        start = time.monotonic()
+        start = time.perf_counter()
         self.proc.stdin.write((json.dumps(request) + "\n").encode())
         self.proc.stdin.flush()
         while True:
             try:
-                received, line = self.replies.get(timeout=max(0, start + timeout - time.monotonic()))
+                received, line = self.replies.get(timeout=max(0, start + timeout - time.perf_counter()))
             except queue.Empty:
                 raise TimeoutError(f"{name} timed out") from None
             if not line:

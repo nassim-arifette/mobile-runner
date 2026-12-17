@@ -2,17 +2,25 @@
 
 PSS splits shared pages between mappings. Shared_Clean counts each mapping,
 so its sum is diagnostic only. External graphics helpers are outside guest ps.
+
+With two SpringBoards, compare common file offsets using a bounded pagemap
+sample. File-backed residency is observed sequentially, with one virtual
+alias per offset. It does not establish physical page identity or RAM saved.
 """
 import argparse
 import json
 import math
+import mmap
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
 PROC = Path("/proc")
+PAGE = mmap.PAGESIZE
+PROBES = 128  # Per file class, regardless of the total mapped size.
 
 
 def _kib(path):
@@ -61,26 +69,94 @@ def _sum_mib(memory, field):
     return round(sum(row[field] for row in memory.values()) / 1024, 3)
 
 
-def _springboard_files(pids):
-    """Identify common backing files, not a byte count of shared physical pages."""
+def _springboard(pids):
+    """Keep the original file inventory alongside the VMAs for each file."""
     for pid in pids:
         folder = PROC / str(pid)
         try:
             if (folder / "comm").read_text().strip() != "SpringBoard":
                 continue
             files = set()
+            ranges = {"aot": {}, "dyld": {}}
             for line in (folder / "maps").read_text().splitlines():
                 fields = line.split(maxsplit=5)
                 if len(fields) < 6 or fields[4] == "0":
                     continue
                 name = Path(fields[5]).name
-                if (name.endswith(".aot") or ".aot." in name
-                        or name.startswith(("dyld_shared_cache", "dyld_sim_shared_cache"))):
-                    files.add((fields[3], fields[4], name))
-            return sorted(files)
-        except OSError:
+                if name.endswith(".aot") or ".aot." in name:
+                    kind = "aot"
+                elif name.startswith(("dyld_shared_cache", "dyld_sim_shared_cache")):
+                    kind = "dyld"
+                else:
+                    continue
+                key = (fields[3], fields[4])
+                files.add((*key, name))
+                lo, hi = (int(value, 16) // PAGE for value in fields[0].split("-"))
+                offset = int(fields[2], 16) // PAGE
+                ranges[kind].setdefault(key, []).append((offset, offset + hi - lo, lo - offset))
+            return pid, sorted(files), ranges
+        except (OSError, ValueError):
             continue
-    return None
+    return None, None, None
+
+
+def _common_runs(left, right):
+    """Intersect file offsets in pages. Count each offset once across aliases."""
+    for key in sorted(left.keys() & right.keys()):
+        a, b = sorted(left[key]), sorted(right[key])
+        i = j = cursor = 0
+        while i < len(a) and j < len(b):
+            start_a, end_a, delta_a = a[i]
+            start_b, end_b, delta_b = b[j]
+            lo, hi = max(start_a, start_b, cursor), min(end_a, end_b)
+            if lo < hi:
+                yield hi - lo, lo + delta_a, lo + delta_b
+                cursor = hi
+            if end_a <= end_b:
+                i += 1
+            if end_b <= end_a:
+                j += 1
+
+
+def _file_resident(stream, page):
+    # Linux pagemap bits 63 and 61. Restrict checks to known file VMAs.
+    # Private anonymous copies and swapped-out pages do not count.
+    stream.seek(8 * page)
+    entry = stream.read(8)
+    if len(entry) != 8:
+        raise OSError("Incomplete pagemap entry")
+    flags = (1 << 63) | (1 << 61)
+    return int.from_bytes(entry, sys.byteorder) & flags == flags
+
+
+def _compare_files(left, right, pid_a, pid_b):
+    runs = list(_common_runs(left, right))
+    pages = sum(length for length, _, _ in runs)
+    count = min(pages, PROBES)
+    result = dict(common_files=len(left.keys() & right.keys()), common_mapped_pages=pages,
+                  sampled_pages=0, both_file_resident_pages=None)
+    if not count:
+        return result
+    try:
+        with (PROC / str(pid_a) / "pagemap").open("rb", buffering=0) as a, \
+                (PROC / str(pid_b) / "pagemap").open("rb", buffering=0) as b:
+            index = base = both = 0
+            for length, va, vb in runs:
+                # Sample the midpoint of each equal-sized stratum.
+                while index < count:
+                    relative = (2 * index + 1) * pages // (2 * count) - base
+                    if relative >= length:
+                        break
+                    present_a = _file_resident(a, va + relative)
+                    present_b = _file_resident(b, vb + relative)
+                    both += present_a and present_b
+                    index += 1
+                base += length
+            result.update(sampled_pages=count, both_file_resident_pages=both)
+    except OSError:
+        # Some kernels restrict pagemap. Preserve the mapping evidence alone.
+        pass
+    return result
 
 
 def sample(phones: list[str], exe: str = "x86sim", *, mappings=False) -> dict:
@@ -97,6 +173,7 @@ def sample(phones: list[str], exe: str = "x86sim", *, mappings=False) -> dict:
         "pss_mib": None,
     }
     all_memory = {}
+    boards = {}
     for phone in dict.fromkeys(phones):
         try:
             processes = _processes(phone, exe)
@@ -113,7 +190,21 @@ def sample(phones: list[str], exe: str = "x86sim", *, mappings=False) -> dict:
             "private_dirty_mib": _sum_mib(memory, "Private_Dirty"),
         }
         if mappings:
-            result["phones"][phone]["springboard_files"] = _springboard_files(processes)
+            pid, files, ranges = _springboard(processes)
+            result["phones"][phone]["springboard_files"] = files
+            if pid is not None:
+                boards[pid] = ranges
+    if mappings and len(result["phones"]) == 2:
+        result["springboard_overlap"] = None
+        if len(boards) == 2:
+            a, b = boards
+            overlap = {
+                kind: _compare_files(boards[a][kind], boards[b][kind], a, b)
+                for kind in ("aot", "dyld")
+            }
+            # A booting process may remap a range or exit during the probe.
+            if all(_springboard([pid])[2] == ranges for pid, ranges in boards.items()):
+                result["springboard_overlap"] = dict(page_bytes=PAGE, **overlap)
     if all(row["pss_mib"] is not None for row in result["phones"].values()):
         result["pss_mib"] = _sum_mib(all_memory, "Pss")
     return result

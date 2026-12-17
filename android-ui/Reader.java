@@ -11,66 +11,93 @@ import android.net.LocalSocket;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.Log;
 import android.util.Xml;
+import android.view.Display;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.concurrent.TimeoutException;
 import org.xmlpull.v1.XmlSerializer;
 
-/** Read-only test instrumentation. Runs only inside a disposable emulator. */
+/** Disposable emulator reader. Touch injection requires a separate host opt-in. */
 @SuppressWarnings("deprecation")
 public final class Reader extends Instrumentation {
     private String socketName;
+    private boolean fastPoll;
+    private boolean allowTap;
     private final Point screen = new Point();
     private int nodes;
     private int characters;
 
     @Override public void onCreate(Bundle args) {
         socketName = args.getString("socket");
+        // Only advertise immediate reads when we can invalidate the accessibility cache.
+        String protocol = args.getString("protocol");
+        allowTap = Build.VERSION.SDK_INT >= 35 && "2tap".equals(protocol);
+        fastPoll = allowTap || (Build.VERSION.SDK_INT >= 35 && "2".equals(protocol));
         start();
     }
 
     @Override public void onStart() {
         int status = 1;
+        String stage = "serve";
         try {
-            serve();
+            stage = serve();
             status = 0;
         } catch (IOException | RuntimeException e) {
             // Do not write UI data to Android's logs.
         } finally {
-            // Only a fixed word: Mobile Runner reports it when the reader
-            // ends before its client connects.
             Bundle result = new Bundle();
-            result.putString("stage", stage);
+            if (status != 0 || !"done".equals(stage)) {
+                result.putString("stage", stage);
+            }
             finish(status, result);
         }
     }
 
-    /** Where the reader is: name, automation, listen, peer, then serve. */
-    private String stage = "name";
-
-    private void serve() throws IOException {
-        if (socketName == null || !socketName.matches("mr-ui-[0-9a-f]{32}")) return;
-        stage = "automation";
-        UiAutomation ui = connect();
-        stage = "listen";
+    private String serve() throws IOException {
+        if (socketName == null || !socketName.matches("mr-ui-[0-9a-f]{32}")) return "socket";
+        UiAutomation ui;
+        try {
+            ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        } catch (RuntimeException e) {
+            return "automation";
+        }
+        if (ui == null) return "automation";
+        AccessibilityServiceInfo info = ui.getServiceInfo();
+        if (info == null) return "automation";
+        info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        if (allowTap) info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        ui.setServiceInfo(info);
         // ADB connects to an abstract Unix socket. Never listen on a TCP port.
         try (LocalServerSocket listener = new LocalServerSocket(socketName);
              LocalSocket client = listener.accept()) {
-            stage = "peer";
             int uid = client.getPeerCredentials().getUid();
-            if (uid != 2000 && uid != 0) return; // shell or adbd on debug images
-            stage = "serve";
-            InputStream in = client.getInputStream();
+            if (uid != 2000 && uid != 0) return "peer"; // shell or adbd on debug images
+            DataInputStream in = new DataInputStream(client.getInputStream());
             DataOutputStream out = new DataOutputStream(client.getOutputStream());
-            out.writeBytes("MUI1");
+            out.writeBytes(allowTap ? "MUT2" : fastPoll ? "MUI2" : "MUI1");
             out.flush();
-            while (in.read() == 1) {
-                byte[] xml = snapshot(ui);
+            while (true) {
+                int command = in.read();
+                if (allowTap && command == 3) {
+                    // Read the entire request before injecting either half of the gesture.
+                    boolean ok = tap(ui, in.readInt(), in.readInt());
+                    out.writeByte(ok ? 1 : 0);
+                    out.flush();
+                    if (!ok) return "done";
+                    continue;
+                }
+                if (command != 1 && !(fastPoll && command == 2)) return "done";
+                byte[] xml = snapshot(ui, command == 1);
                 out.writeInt(xml.length);
                 out.write(xml);
                 out.flush();
@@ -78,43 +105,74 @@ public final class Reader extends Instrumentation {
         }
     }
 
-    /**
-     * UiAutomation gives up after 5 s on Android 10 and returns null after
-     * a timeout on newer versions. A busy guest (one core, a restored
-     * snapshot, XCTest on the host) can need longer, and the connection can
-     * still complete late. Keep asking for up to 60 s.
-     */
-    private UiAutomation connect() {
-        long until = SystemClock.uptimeMillis() + 60_000;
-        while (true) {
-            try {
-                UiAutomation ui = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-                // Throws until the service is connected.
-                AccessibilityServiceInfo info = ui == null ? null : ui.getServiceInfo();
-                if (info != null) {
-                    info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                            | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-                    ui.setServiceInfo(info);
-                    return ui;
-                }
-            } catch (RuntimeException notYet) {
-                if (SystemClock.uptimeMillis() >= until) throw notYet;
-            }
-            if (SystemClock.uptimeMillis() >= until) {
-                throw new IllegalStateException("UiAutomation unavailable");
-            }
-            SystemClock.sleep(500);
+    private boolean inject(UiAutomation ui, long start, int action, int x, int y) {
+        MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0);
+        try {
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            return ui.injectInputEvent(event, true);
+        } finally {
+            event.recycle();
         }
     }
 
-    private byte[] snapshot(UiAutomation ui) throws IOException {
+    private boolean tap(UiAutomation ui, int x, int y) {
+        WindowManager wm = (WindowManager) getTargetContext().getSystemService(Context.WINDOW_SERVICE);
+        wm.getDefaultDisplay().getRealSize(screen);
+        if (x < 0 || y < 0 || x >= screen.x || y >= screen.y) return false;
+        long start = SystemClock.uptimeMillis();
+        boolean released = false;
         try {
-            ui.waitForIdle(90, 400);
-        } catch (TimeoutException busyAnimation) {
-            // Animated views may never settle. The caller waits for the requested label.
+            if (!inject(ui, start, MotionEvent.ACTION_DOWN, x, y)) return false;
+            SystemClock.sleep(17);
+            released = inject(ui, start, MotionEvent.ACTION_UP, x, y);
+            return released;
+        } finally {
+            if (!released) inject(ui, start, MotionEvent.ACTION_CANCEL, x, y);
         }
-        if (Build.VERSION.SDK_INT >= 35) ui.clearCache();
+    }
+
+    private AccessibilityNodeInfo activeRoot(UiAutomation ui) {
+        long start = SystemClock.uptimeMillis();
         AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        if (root == null && allowTap) {
+            Log.w("MobileRunnerUI", "No active root after " + (SystemClock.uptimeMillis() - start) + " ms");
+        }
+        return root;
+    }
+
+    private AccessibilityNodeInfo focusedRoot(UiAutomation ui) {
+        // Never substitute a background app, a keyboard or a different display.
+        java.util.List<AccessibilityWindowInfo> windows = ui.getWindows();
+        try {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.isActive() && window.isFocused()
+                        && window.getDisplayId() == Display.DEFAULT_DISPLAY
+                        && window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    return window.getRoot();
+                }
+            }
+            return null;
+        } finally {
+            for (AccessibilityWindowInfo window : windows) window.recycle();
+        }
+    }
+
+    private byte[] snapshot(UiAutomation ui, boolean settle) throws IOException {
+        if (settle) {
+            try {
+                ui.waitForIdle(90, 400);
+            } catch (TimeoutException busyAnimation) {
+                // Animated views may never settle. The caller waits for the requested label.
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 35 && !ui.clearCache() && !settle) {
+            return snapshot(ui, true);
+        }
+        AccessibilityNodeInfo root = activeRoot(ui);
+        // A window can detach between the input acknowledgement and the
+        // first probe. Retry the read once with the normal idle barrier.
+        if (root == null && !settle) return snapshot(ui, true);
+        if (root == null && allowTap) root = focusedRoot(ui);
         if (root == null) return new byte[0]; // transient window transition
         try {
             WindowManager wm = (WindowManager) getTargetContext().getSystemService(Context.WINDOW_SERVICE);

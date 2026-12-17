@@ -249,8 +249,8 @@ catalog! {
     vphone_trim_services(Empty)=>"Disable ~137 unused background iOS daemons (Siri, Find My, telemetry, ads) via native vphoned to cut RAM and CPU on next boot.",
     vphone_logs(VphoneLogs)=>"Collect live iOS unified logs for an app process via native Rust vphoned (ported from vphone-linux app-logs.py).",
     vphone_top(VphoneTop)=>"Profile live iOS guest CPU usage per process via native Rust vphoned (ported from vphone-linux guest-top.py).",
-    pause_device(Empty)=>"Pause a running Android emulator or vphone iOS VM to drop idle CPU to ~0%.",
-    resume_device(Empty)=>"Resume a paused Android emulator or vphone iOS VM.",
+    pause_device(Empty)=>"Pause a running Android emulator, vphone iOS VM or x86Sim phone to drop idle CPU to ~0% and reclaim idle memory.",
+    resume_device(Empty)=>"Resume a paused Android emulator, vphone iOS VM or x86Sim phone.",
     pause_vphone(Empty)=>"Pause a running vphone iOS VM via QMP stop (drops host CPU to 0% while idle).",
     resume_vphone(Empty)=>"Resume a paused vphone iOS VM via QMP cont.",
     screenshot(Empty)=>"Capture the current app/device as a PNG image.",
@@ -636,6 +636,7 @@ impl Runner {
         match self.device.as_ref() {
             Some(Device::Android(a)) => a.paused,
             Some(Device::Vphone(v)) => v.paused,
+            Some(Device::X86Sim(x)) => x.paused,
             _ => false,
         }
     }
@@ -643,6 +644,7 @@ impl Runner {
         match self.device.as_mut() {
             Some(Device::Android(a)) if a.paused => a.resume(),
             Some(Device::Vphone(v)) if v.paused => v.resume(),
+            Some(Device::X86Sim(x)) if x.paused => x.resume(),
             _ => Ok(()),
         }
     }
@@ -663,6 +665,7 @@ impl Runner {
         match self.device.as_mut() {
             Some(Device::Android(a)) => a.pause().is_ok(),
             Some(Device::Vphone(v)) if !v.booting() => v.pause().is_ok(),
+            Some(Device::X86Sim(x)) => x.pause().is_ok(),
             _ => false,
         }
     }
@@ -670,9 +673,9 @@ impl Runner {
         match self.current()? {
             Device::Android(a) => a.pause()?,
             Device::Vphone(v) => v.pause()?,
+            Device::X86Sim(x) => x.pause()?,
             Device::Remote(_) => bail!("pause_device is not supported on remote Appium"),
             Device::Isim(_) => bail!("pause is unavailable for isim"),
-            Device::X86Sim(_) => bail!("pause is unavailable for x86Sim"),
         }
         Ok(json!({"paused":true}).into())
     }
@@ -681,9 +684,9 @@ impl Runner {
         match self.current()? {
             Device::Android(a) => a.resume()?,
             Device::Vphone(v) => v.resume()?,
+            Device::X86Sim(x) => x.resume()?,
             Device::Remote(_) => bail!("resume_device is not supported on remote Appium"),
             Device::Isim(_) => bail!("resume is unavailable for isim"),
-            Device::X86Sim(_) => bail!("resume is unavailable for x86Sim"),
         }
         Ok(json!({"resumed":true}).into())
     }
@@ -1139,7 +1142,7 @@ impl Runner {
             }
             if found.is_none() {
                 let (xml, interrupted) = match self.current()? {
-                    Device::Android(d) => d.source_until(Some(until))?,
+                    Device::Android(d) => d.source_until(Some(until), true)?,
                     _ => (self.xml()?, false),
                 };
                 let doc = roxmltree::Document::parse(&xml)?;

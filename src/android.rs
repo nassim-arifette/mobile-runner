@@ -31,6 +31,8 @@ pub struct DeviceInfo {
     pub avd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_reader: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap_backend: Option<&'static str>,
 }
 
 impl DeviceInfo {
@@ -1038,6 +1040,8 @@ fn same_reader(path: &Path, installed: &[u8]) -> bool {
 
 struct UiReader {
     data: Option<AdbSocket>,
+    fast_poll: bool,
+    taps: bool,
     // Keep 'am instrument -w' alive until after closing its UI socket.
     _instrument: AdbSocket,
 }
@@ -1186,13 +1190,13 @@ impl UiReader {
     /// Starts the reader, launching it again (three launches in all, within
     /// one deadline) when it ended on a transient failure, such as a busy
     /// Android 10 guest on one core that misses UiAutomation's connect timeout.
-    fn connect(port: u16, serial: &str, timeout: Duration) -> Result<Self> {
+    fn connect(port: u16, serial: &str, timeout: Duration, taps: bool) -> Result<Self> {
         const LAUNCHES: u32 = 3;
         let timeout = timeout.max(Duration::from_secs(20));
         let deadline = Instant::now() + timeout;
         let mut launches = 1;
         loop {
-            let error = match Self::launch(port, serial, deadline, timeout) {
+            let error = match Self::launch(port, serial, deadline, timeout, taps) {
                 Ok(reader) => return Ok(reader),
                 Err(error) => error,
             };
@@ -1215,10 +1219,17 @@ impl UiReader {
         }
     }
 
-    fn launch(port: u16, serial: &str, deadline: Instant, timeout: Duration) -> Result<Self> {
+    fn launch(
+        port: u16,
+        serial: &str,
+        deadline: Instant,
+        timeout: Duration,
+        taps: bool,
+    ) -> Result<Self> {
         let mut random = [0; 16];
         getrandom::getrandom(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
         let name = format!("mr-ui-{:032x}", u128::from_be_bytes(random));
+        let protocol = if taps { "2tap" } else { "2" };
         let mut instrument = AdbSocket::transport(
             port,
             serial,
@@ -1228,7 +1239,7 @@ impl UiReader {
         let rejected = instrument
             .request_status(
                 &format!(
-                    "shell,v2,raw:am instrument -w -e socket {name} org.mobilerunner.ui/.Reader"
+                    "shell,v2,raw:am instrument -w -e protocol {protocol} -e socket {name} org.mobilerunner.ui/.Reader"
                 ),
                 None,
             )
@@ -1271,9 +1282,18 @@ impl UiReader {
                 let mut hello = [0; 4];
                 data.receive_watched(&mut hello, &mut Some(&mut check))
                     .context("read Android UI reader greeting")?;
-                ensure!(&hello == b"MUI1", "unexpected UI reader protocol");
+                let fast_poll = match (&hello, taps) {
+                    (b"MUI1", false) => false,
+                    (b"MUI2", false) | (b"MUT2", true) => true,
+                    (_, true) => {
+                        bail!("instrumented taps require API 35+ and a compatible UI APK")
+                    }
+                    (_, false) => bail!("unexpected UI reader protocol"),
+                };
                 return Ok(Self {
                     data: Some(data),
+                    fast_poll,
+                    taps,
                     _instrument: instrument,
                 });
             }
@@ -1287,7 +1307,7 @@ impl UiReader {
         }
     }
 
-    fn read(&mut self, timeout: Duration) -> Result<Option<String>> {
+    fn begin(&mut self, timeout: Duration) -> Result<AdbSocket> {
         // Discard the connection on a truncated frame or a timeout. The
         // next read must never consume the answer to an earlier request.
         let mut data = self
@@ -1296,7 +1316,30 @@ impl UiReader {
             .context("Android UI reader disconnected. Restart the disposable AVD")?;
         data.deadline = Instant::now() + timeout;
         data.socket.set_write_timeout(Some(data.remaining()?))?;
-        data.socket.write_all(&[1])?;
+        Ok(data)
+    }
+
+    fn tap(&mut self, x: i32, y: i32, timeout: Duration) -> Result<()> {
+        ensure!(self.taps, "UI reader is read-only");
+        let mut data = self.begin(timeout)?;
+        let mut request = [3u8; 9];
+        request[1..5].copy_from_slice(&x.to_be_bytes());
+        request[5..9].copy_from_slice(&y.to_be_bytes());
+        data.socket.write_all(&request)?;
+        let mut reply = [0];
+        data.receive(&mut reply)
+            .context("instrumented tap delivery unknown")?;
+        ensure!(reply == [1], "instrumented tap not acknowledged");
+        self.data = Some(data);
+        Ok(())
+    }
+
+    fn read(&mut self, timeout: Duration, poll: bool) -> Result<Option<String>> {
+        let mut data = self.begin(timeout)?;
+        // An exact wait can check the fresh tree while an animation is running.
+        // Ordinary snapshots and hit tests still request a settled window.
+        let command = if self.fast_poll && poll { 2 } else { 1 };
+        data.socket.write_all(&[command])?;
         let mut header = [0; 4];
         data.receive(&mut header)?;
         let size = u32::from_be_bytes(header) as usize;
@@ -1583,9 +1626,10 @@ impl Android {
             profile.api,
             std::env::var("MOBILE_ANDROID_RAM_MB").ok().as_deref(),
         )?;
-        if profile.api >= Some(37) {
-            cmd.args(["-memory", &ram_mb]);
-        }
+        // Pass -memory alongside -qemu -m for every API level so the emulator
+        // wrapper sizes host GL/ashmem pools to the requested RAM rather than
+        // a larger hw.ramSize from config.ini.
+        cmd.args(["-memory", &ram_mb]);
         let cores = std::env::var("MOBILE_ANDROID_CORES").unwrap_or_else(|_| "2".to_string());
         cmd.args([
             "-avd",
@@ -1641,6 +1685,11 @@ impl Android {
         )?;
         let quickboot = std::env::var("MOBILE_ANDROID_QUICKBOOT").as_deref() == Ok("1");
         snapshot_args(&mut cmd, read_only, quickboot);
+        if read_only && !quickboot {
+            // Disposable cold workers do not need a persistent cache image or
+            // its extra host page-cache overhead.
+            cmd.arg("-no-cache");
+        }
         cmd.args(["-qemu", "-m", &ram_mb]);
         let started = Instant::now();
         let mut child = OwnedChild::spawn_logged(&mut cmd, std::env::var_os("MOBILE_ANDROID_LOG"))?;
@@ -1729,10 +1778,17 @@ impl Android {
                     if !reuse {
                         device.install(&path).context("install Android UI reader")?;
                     }
-                    device.ui_reader = Some(UiReader::connect(port, &device.serial, device.adb_timeout()).context(
-                        "start Android UI reader. Unset MOBILE_ANDROID_UI_APK for uiautomator dump",
-                    )?);
+                    let taps = std::env::var("MOBILE_ANDROID_UI_TAP").as_deref() == Ok("1");
+                    device.ui_reader = Some(
+                        UiReader::connect(port, &device.serial, device.adb_timeout(), taps)
+                            .context(
+                                "start Android UI reader. Unset MOBILE_ANDROID_UI_APK for uiautomator dump",
+                            )?,
+                    );
                     device.info.ui_reader = Some("instrumentation");
+                    if taps {
+                        device.info.tap_backend = Some("instrumentation");
+                    }
                 }
                 return Ok(device);
             }
@@ -1969,7 +2025,7 @@ impl Android {
         Ok(())
     }
     pub fn source(&mut self) -> Result<String> {
-        self.source_until(None).map(|(xml, _)| xml)
+        self.source_until(None, false).map(|(xml, _)| xml)
     }
 
     fn dump_ui(&self, timeout: Duration) -> Result<Option<String>> {
@@ -1999,7 +2055,7 @@ impl Android {
 
     // A missing root interrupts a sequence of stable observations, even if a
     // subsequent read succeeds in this call.
-    pub fn source_until(&mut self, until: Option<Instant>) -> Result<(String, bool)> {
+    pub fn source_until(&mut self, until: Option<Instant>, poll: bool) -> Result<(String, bool)> {
         if self.ui_reader.is_some() {
             self.settle_input();
         }
@@ -2020,7 +2076,7 @@ impl Android {
         let mut retried = false;
         loop {
             let xml = if let Some(reader) = self.ui_reader.as_mut() {
-                reader.read(timeout)?
+                reader.read(timeout, poll)?
             } else {
                 self.dump_ui(timeout)?
             };
@@ -2064,6 +2120,13 @@ impl Android {
         Ok(())
     }
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.taps) {
+            // Never replay on another transport after a lost acknowledgement.
+            reader.tap(x, y, timeout)?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
+        }
         if self.console_touch {
             self.touch(x, y, true)?;
             // On WHPX the emulator can acknowledge both mouse events in
@@ -2184,6 +2247,9 @@ impl Android {
         if !self.paused {
             self.emu(&["avd", "stop"])?;
             self.paused = true;
+            if let Some(child) = &self.owned {
+                child.trim_memory();
+            }
         }
         Ok(())
     }
@@ -2764,7 +2830,7 @@ mod tests {
         let server = thread::spawn(move || -> Result<()> {
             let (mut shell, service) = reader_service(&listener)?;
             let name = service
-                .strip_prefix("shell,v2,raw:am instrument -w -e socket ")
+                .strip_prefix("shell,v2,raw:am instrument -w -e protocol 2 -e socket ")
                 .and_then(|s| s.strip_suffix(" org.mobilerunner.ui/.Reader"))
                 .context("missing instrumentation command")?;
             assert!(name.starts_with("mr-ui-"));
@@ -2786,9 +2852,9 @@ mod tests {
             second.write_all(b"\0\0\0\x04<r/>")?;
             Ok(())
         });
-        let mut reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2))?;
+        let mut reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false)?;
         assert_eq!(
-            reader.read(Duration::from_secs(2))?.as_deref(),
+            reader.read(Duration::from_secs(2), true)?.as_deref(),
             Some("<r/>")
         );
         server.join().unwrap()
@@ -2815,7 +2881,7 @@ mod tests {
                 Ok(())
             });
             let start = Instant::now();
-            let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20));
+            let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20), false);
             let elapsed = start.elapsed();
             let _ = done.send(());
             server.join().unwrap()?;
@@ -2843,7 +2909,8 @@ mod tests {
             probe.write_all(b"????")?;
             Ok(())
         });
-        let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2)) else {
+        let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false)
+        else {
             bail!("accepted malformed socket status");
         };
         server.join().unwrap()?;
@@ -2863,7 +2930,8 @@ mod tests {
             shell.write_all(format!("FAIL{:04x}{service}", service.len()).as_bytes())?;
             Ok(())
         });
-        let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2)) else {
+        let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false)
+        else {
             bail!("accepted rejected instrumentation");
         };
         server.join().unwrap()?;
@@ -2947,7 +3015,9 @@ mod tests {
         let mut ready = false;
         loop {
             let (mut socket, service) = reader_service(listener)?;
-            if let Some(rest) = service.strip_prefix("shell,v2,raw:am instrument -w -e socket ") {
+            if let Some(rest) =
+                service.strip_prefix("shell,v2,raw:am instrument -w -e protocol 2 -e socket ")
+            {
                 let name = rest
                     .strip_suffix(" org.mobilerunner.ui/.Reader")
                     .context("missing reader component")?;
@@ -2987,7 +3057,7 @@ mod tests {
             })
         });
         let start = Instant::now();
-        let reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(20))?;
+        let reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(20), false)?;
         assert!(reader.data.is_some());
         assert!(
             start.elapsed() < Duration::from_secs(5),
@@ -3018,7 +3088,7 @@ mod tests {
             assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
             Ok(())
         });
-        let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20));
+        let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20), false);
         let _ = done.send(());
         server.join().unwrap()?;
         let Err(error) = result else {
@@ -3039,6 +3109,8 @@ mod tests {
         server.set_read_timeout(Some(Duration::from_secs(2)))?;
         Ok((
             UiReader {
+                fast_poll: true,
+                taps: false,
                 _instrument: AdbSocket {
                     socket: socket.try_clone()?,
                     deadline,
@@ -3057,10 +3129,48 @@ mod tests {
             let xml = expected.unwrap_or_default().as_bytes();
             server.write_all(&(xml.len() as u32).to_be_bytes())?;
             server.write_all(xml)?;
-            assert_eq!(reader.read(timeout)?.as_deref(), expected);
+            assert_eq!(reader.read(timeout, false)?.as_deref(), expected);
             let mut request = [0];
             server.read_exact(&mut request)?;
             assert_eq!(request, [1]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn instrumented_taps_require_opt_in_and_never_resend_after_lost_ack() -> Result<()> {
+        let (mut reader, mut server) = reader_pair()?;
+        let timeout = Duration::from_secs(2);
+        assert!(reader.tap(1, 2, timeout).is_err());
+        reader.taps = true;
+        server.write_all(&[1])?;
+        reader.tap(216, 384, timeout)?;
+        let mut request = [0; 9];
+        server.read_exact(&mut request)?;
+        assert_eq!(request, [3, 0, 0, 0, 216, 0, 0, 1, 128]);
+        server.shutdown(std::net::Shutdown::Write)?;
+        assert!(reader.tap(1, 2, timeout).is_err());
+        assert!(reader.tap(1, 2, timeout).is_err());
+        server.read_exact(&mut request)?;
+        assert_eq!(request, [3, 0, 0, 0, 1, 0, 0, 0, 2]);
+        drop(reader);
+        assert_eq!(server.read(&mut request)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn only_immediate_polls_use_the_negotiated_reader_command() -> Result<()> {
+        let (mut reader, mut server) = reader_pair()?;
+        for (fast, poll, expected) in [(true, true, 2), (true, false, 1), (false, true, 1)] {
+            reader.fast_poll = fast;
+            server.write_all(b"\0\0\0\x04<r/>")?;
+            assert_eq!(
+                reader.read(Duration::from_secs(2), poll)?.as_deref(),
+                Some("<r/>")
+            );
+            let mut request = [0];
+            server.read_exact(&mut request)?;
+            assert_eq!(request, [expected]);
         }
         Ok(())
     }
@@ -3072,9 +3182,9 @@ mod tests {
             server.write_all(bad)?;
             server.shutdown(std::net::Shutdown::Write)?;
             let timeout = Duration::from_secs(2);
-            assert!(reader.read(timeout).is_err());
+            assert!(reader.read(timeout, true).is_err());
             assert!(reader
-                .read(timeout)
+                .read(timeout, false)
                 .unwrap_err()
                 .to_string()
                 .contains("disconnected"));

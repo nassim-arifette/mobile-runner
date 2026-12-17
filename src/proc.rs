@@ -113,6 +113,21 @@ impl OwnedChild {
         }
         Ok(())
     }
+
+    /// Best-effort hint for the host OS to move cold pages of a paused child
+    /// process out of its active working set, freeing physical RAM for sibling
+    /// devices without evicting active pages permanently.
+    pub fn trim_memory(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+            // SAFETY: self.0 owns a valid process handle for the lifetime of this borrow.
+            unsafe {
+                K32EmptyWorkingSet(self.0.as_raw_handle());
+            }
+        }
+    }
 }
 impl Drop for OwnedChild {
     fn drop(&mut self) {

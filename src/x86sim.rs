@@ -143,6 +143,7 @@ fn build_report(path: &Path, data: &Value) -> Result<Value> {
 struct Mcp {
     rpc: Rpc,
     distro: Option<String>,
+    exact_tap: bool,
 }
 impl Mcp {
     fn open() -> Result<Self> {
@@ -167,6 +168,7 @@ impl Mcp {
         Ok(Self {
             rpc: client,
             distro: install.distro,
+            exact_tap: hello["capabilities"]["experimental"]["mobileRunnerExactTap"] == true,
         })
     }
 
@@ -356,6 +358,7 @@ fn lock_phone(dir: &Path, phone: &str) -> Result<File> {
 
 pub struct X86Sim {
     pub phone: String,
+    pub paused: bool,
     client: Mcp,
     started: bool,
     last_launch: Option<String>,
@@ -388,6 +391,7 @@ impl X86Sim {
         let lock = lock_phone(&proc::home().join("x86sim"), phone)?;
         let mut sim = Self {
             phone: phone.into(),
+            paused: false,
             client: Mcp::open()?,
             started: false,
             last_launch: None,
@@ -447,7 +451,32 @@ impl X86Sim {
         Ok(reply)
     }
 
+    pub fn pause(&mut self) -> Result<()> {
+        if !self.paused {
+            let r = self.call("sim_pause", json!({}), RPC_TIMEOUT)?;
+            ensure!(
+                r["structuredContent"]["paused"] == true,
+                "x86Sim did not confirm pause"
+            );
+            self.paused = true;
+        }
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        if self.paused {
+            let r = self.call("sim_resume", json!({}), RPC_TIMEOUT)?;
+            ensure!(
+                r["structuredContent"]["paused"] == false,
+                "x86Sim did not confirm resume"
+            );
+            self.paused = false;
+        }
+        Ok(())
+    }
+
     pub fn stop(&mut self) -> Result<()> {
+        self.paused = false;
         if std::mem::take(&mut self.started) {
             let r = self.call("sim_stop", json!({}), RPC_TIMEOUT)?;
             ensure!(
@@ -597,6 +626,12 @@ impl X86Sim {
     }
 
     pub fn tap_label(&mut self, label: &str) -> Result<()> {
+        ensure!(!label.trim().is_empty(), "empty x86Sim label");
+        if self.client.exact_tap {
+            // The patched launcher resolves and presses on one fresh AX tree.
+            // A lost response must never fall through to a second press.
+            return self.action("tap", json!({"exact_label":label, "hold_ms":40}));
+        }
         // A text target can match a substring or OCR fallback upstream. Resolve
         // an exact label or identifier from this frame and send only its ref.
         let screen = self.screen()?;

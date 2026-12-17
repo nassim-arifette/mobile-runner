@@ -1,6 +1,14 @@
 # Experimental two-phone launcher
 
-This is a small, opt-in patch for the Linux launcher in
+For the latest x86Sim (**v0.17.0+**, including WSL 2 Dozen GPU rendering and
+`X86SIM_IO_BOOT_MAX`), use the maintained fork
+[`nassim-arifette/x86sim`](https://github.com/nassim-arifette/x86sim) on branch
+`mobile-runner` (kept up to date with `x86sim/x86sim` via
+`bash scripts/sync-upstream.sh`). It carries all launcher, `libarm64jit`, and
+`mtlvk` memory optimizations directly in source.
+
+For existing **v0.16.0** AppImage extractions, this directory also keeps a
+small, opt-in launcher patch for
 [x86Sim v0.16.0](https://github.com/x86sim/x86sim/tree/f525451054182d29b573a6550c46b64b36e8b128).
 The regular Mobile Runner installer, the original AppRun, and the guest
 runtime stay unchanged. Use dedicated, disposable test profiles. Each
@@ -51,14 +59,52 @@ xsim aot --device mr-template update --workers 1 --json
 xsim aot --device mr-template status --json
 ```
 
-The switch sets IOS_SIMULATOR_IOKITSIMD in sim.env, Bootstrap.Self and
-Bootstrap.Child at generation time, and chooses the slim iOS job list
-plus the on-demand installation coordinator. Hardware service routing
-can differ from the stock simulator. The lean feature preset is separate.
+The switch enables a memory-optimized profile for constrained hosts (every knob
+remains overridable via environment variables and preserves the shared AOT image):
+
+- Sets `IOS_SIMULATOR_IOKITSIMD=1` in `sim.env`, `Bootstrap.Self` and
+  `Bootstrap.Child` at generation time, selects the slim iOS job list plus
+  `com.apple.installcoordinationd`, and runs `assistantd` in `dictation` mode
+  (dropping `corespeechd` and `campo`).
+- Opts every phone boot (and its shared `mtlvk` helper) into Linux KSM via
+  `prctl(PR_SET_MEMORY_MERGE, 1)` unless `X86SIM_KSM=0`.
+- Fixes `glibc.malloc.mmap_threshold=262144` and `trim_threshold=262144` in
+  `GLIBC_TUNABLES` across all guest processes so glibc does not raise its
+  dynamic threshold to 32 MiB and leave holed arenas after JIT bursts.
+- Sets runtime-only translator defaults (`X86SIM_OS_LOG=off`,
+  `X86SIM_A64_INTERP=4`, `X86SIM_A64_FILETRIM=8`, `X86SIM_A64_FILETRIM_SETTLE=24`,
+  `X86SIM_A64_AOT_HUGE=0`) and shorter Jetsam idle timers (`IDLE=15`,
+  `IDLE_HOT=90`, `DIRTY_IDLE=45`, `UISVC=20`, `APP=20`, `LAST=30`).
+- On CPU Vulkan (`MTLVK_DEVICE_ID=cpu`), bounds Mesa Lavapipe with
+  `LP_NUM_THREADS=2`, `SIMFB_HZ=30`, `MTLVK_ARENA_MAX=2`,
+  `MTLVK_PIPELINE_IDLE=45`, `MTLVK_PIPELINE_CACHE_MB=32` and `MTLVK_FILETRIM=4`.
+- Supports cgroup v2 soft limits (`X86SIM_MEM_HIGH`, `X86SIM_TOTAL_MEM_HIGH`),
+  allows `X86SIM_DEVICE_SWAP=auto` when `/dev/zram*` has higher priority than
+  disk swap, and requests cgroup v2 `memory.reclaim` right after `sim_pause`
+  freezes a phone (`X86SIM_PAUSE_RECLAIM=0` disables it).
+- Advertises `experimental.mobileRunnerExactTap` on MCP so Mobile Runner can
+  resolve and tap an exact visible label or identifier on one fresh AX tree
+  (40 ms hold, no scrolling, OCR or retries).
+
 Use the same runtime, feature set and shared cache for both test phones.
-Stop the phones and unset X86SIM_MOBILE_RUNNER to restore normal launcher
-behavior on the next boot. Return MOBILE_X86SIM_BIN to the stock path
+Stop the phones and unset `X86SIM_MOBILE_RUNNER` to restore normal launcher
+behavior on the next boot. Return `MOBILE_X86SIM_BIN` to the stock path
 to bypass this build entirely.
+
+## Linux / WSL2 host memory tuning (zram + KSM + `.wslconfig`)
+
+The stock WSL2 kernel ships with both `CONFIG_KSM=y` and the `zram` module, but
+neither is active by default and WSL2 mounts a 2 GiB disk swap (`/dev/sdc`).
+Inspect or apply compressed in-RAM swap and KSM with:
+
+```bash
+bash setup/x86sim/memory-tune.sh status
+sudo bash setup/x86sim/memory-tune.sh apply
+# Once phones have booted, lower KSM scan overhead:
+sudo bash setup/x86sim/memory-tune.sh ksm-idle
+# Print a recommended Windows %USERPROFILE%\.wslconfig (autoMemoryReclaim=gradual):
+bash setup/x86sim/memory-tune.sh wslconfig
+```
 
 Initialize the template once, check home and input readiness, and stop
 it. A first boot can take longer than Mobile Runner's startup timeout.

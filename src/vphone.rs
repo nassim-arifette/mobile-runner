@@ -1023,6 +1023,10 @@ impl Vphone {
         if !self.paused {
             let _ = self.command("stop", json!({}))?;
             self.paused = true;
+            #[cfg(windows)]
+            if let Some(worker) = &self.worker {
+                worker.trim_memory();
+            }
         }
         Ok(())
     }

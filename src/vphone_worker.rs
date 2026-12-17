@@ -10,11 +10,17 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use wait_timeout::ChildExt;
+use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
 };
 
 pub const SIGNATURE: &str = "# mobile-runner: disposable-vphone-v1";
@@ -178,6 +184,54 @@ impl Worker {
 
     pub fn adopt(&mut self, child: Child) {
         self.launcher = Some(child);
+    }
+
+    /// Best-effort working-set trim for every process owned by this paused
+    /// disposable vphone job (QEMU and its helpers) so Windows moves cold
+    /// pages to standby for sibling devices.
+    pub fn trim_memory(&self) {
+        let Some(job) = self.job.as_ref() else {
+            return;
+        };
+        #[repr(C)]
+        struct PidList {
+            assigned: u32,
+            in_list: u32,
+            pids: [usize; 64],
+        }
+        let mut list = PidList {
+            assigned: 0,
+            in_list: 0,
+            pids: [0; 64],
+        };
+        // SAFETY: PidList starts with the exact layout of JOBOBJECT_BASIC_PROCESS_ID_LIST
+        // followed by a contiguous array of ULONG_PTR process IDs.
+        let _ = core::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                std::ptr::from_mut(&mut list).cast(),
+                std::mem::size_of_val(&list) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return;
+        }
+        let count = (list.in_list as usize).min(list.pids.len());
+        for &pid in &list.pids[..count] {
+            if let Ok(pid) = u32::try_from(pid) {
+                // SAFETY: handle is closed immediately after K32EmptyWorkingSet.
+                unsafe {
+                    let proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, 0, pid);
+                    if !proc.is_null() {
+                        K32EmptyWorkingSet(proc);
+                        CloseHandle(proc);
+                    }
+                }
+            }
+        }
     }
 
     pub fn wait(&mut self) -> Result<()> {

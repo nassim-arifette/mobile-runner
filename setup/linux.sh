@@ -182,6 +182,7 @@ ios)
     sed -e 's/SMP=${SMP:-8}/SMP=${SMP:-2}/g' \
         -e 's/MEM=${MEM:-8G}/MEM=${MEM:-4G}/g' \
         -e 's/\$GFX_RES@60/\$GFX_RES@${GFX_FPS:-30}/g' \
+        -e 's/-machine vresearch101,/-machine vresearch101,mem-merge=on,/g' \
         "${edits[@]}" "$launcher" >"$staged" <<'LOCK'
 # Mobile Runner: VM disk locks
 # Firmware and storage both open Disk.img in one QEMU with file.locking=off.

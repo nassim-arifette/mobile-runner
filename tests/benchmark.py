@@ -134,7 +134,7 @@ class Agent:
 
     def read(self):
         for line in self.proc.stdout:
-            self.replies.put((time.monotonic(), line))
+            self.replies.put((time.perf_counter(), line))
         self.replies.put((None, None))
 
     def initialize(self, timeout):
@@ -160,13 +160,13 @@ class Agent:
             params = {"name": name, "arguments": {"target": target, **arguments(i)}}
             lines.append(json.dumps({"jsonrpc": "2.0", "id": self.seq,
                                      "method": "tools/call", "params": params}) + "\n")
-        start = time.monotonic()
+        start = time.perf_counter()
         self.proc.stdin.write("".join(lines).encode())
         self.proc.stdin.flush()
         latency, serials = [], set()
         while pending:
             try:
-                received, line = self.replies.get(timeout=max(0, start + timeout - time.monotonic()))
+                received, line = self.replies.get(timeout=max(0, start + timeout - time.perf_counter()))
             except queue.Empty:
                 raise TimeoutError(f"{name} timed out on {list(pending.values())}") from None
             if line is None:

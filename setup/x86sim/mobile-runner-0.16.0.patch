@@ -1,0 +1,25 @@
+--- a/tools/launcher/core/src/boot/mod.rs
++++ b/tools/launcher/core/src/boot/mod.rs
+@@ -756,5 +756,11 @@
+             _ => info!("app commands: {}", bridge.describe()),
+         }
+-        let mut jobs = jobs::list(self.platform, &self.hostdir, &self.cfg.or("A64_JOBS", "std"), !fm_mac.is_empty(), !matches!(hid, crate::applesim::Hid::None(_)));
++        let mobile_runner = self.platform == "ios" && self.cfg.var("X86SIM_MOBILE_RUNNER") == "1";
++        let profile = if mobile_runner { "slim".into() } else { self.cfg.or("A64_JOBS", "std") };
++        let mut jobs = jobs::list(self.platform, &self.hostdir, &profile, !fm_mac.is_empty(), !matches!(hid, crate::applesim::Hid::None(_)));
++        if mobile_runner {
++            // The slim list omits the on-demand installation coordinator needed by simctl install.
++            jobs.push("com.apple.installcoordinationd".into());
++        }
+         let f = jobs::features(dev);
+         if !f.changed.is_empty() {
+--- a/tools/launcher/core/src/mksimdevice.rs
++++ b/tools/launcher/core/src/mksimdevice.rs
+@@ -1051,2 +1051,7 @@
++    // Set this before cloning sim so launchd_sim, Bootstrap.Self and Bootstrap.Child agree.
++    if platform == Platform::Ios && env.is("X86SIM_MOBILE_RUNNER", "1") {
++        sim.put("IOS_SIMULATOR_IOKITSIMD", "1".into());
++    }
++
+     // HOME, CFFIXED_USER_HOME and TMPDIR only as defaults, as CoreSimulator: an app's own (its container) wins
+     let child_env = sim.clone().unset("HOME").unset("CFFIXED_USER_HOME").unset("TMPDIR");

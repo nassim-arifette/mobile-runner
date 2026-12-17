@@ -138,12 +138,17 @@ pub struct Runner {
     last_active: Instant,
 }
 
-/// One target's uninterrupted steps, under its session lock. A successful
-/// Android wait can supply the very next hit test or the final snapshot.
-/// Never keep coordinates or XML on Runner across agent calls.
+enum WaitObservation {
+    Xml(String),
+    X86Sim(x86sim::WaitScreen),
+}
+
+/// One target's uninterrupted steps, under its session lock. A final wait
+/// can supply the snapshot. Only Android can reuse a match for the next tap.
+/// Never keep observations on Runner across agent calls.
 pub(crate) struct MatrixRun<'a> {
     runner: &'a mut Runner,
-    matched: Option<(String, String)>,
+    matched: Option<(String, WaitObservation)>,
 }
 
 impl<'a> MatrixRun<'a> {
@@ -157,15 +162,15 @@ impl<'a> MatrixRun<'a> {
     pub(crate) fn step(&mut self, name: &str, args: Value) -> Result<()> {
         let last = self.matched.take();
         let r = &mut self.runner;
-        if name == "wait_for" && matches!(r.device, Some(Device::Android(_))) {
+        if name == "wait_for" && matches!(r.device, Some(Device::Android(_) | Device::X86Sim(_))) {
             let wait: Wait = serde_json::from_value(args).context("invalid tool arguments")?;
             r.resume_if_paused()?;
-            let xml = r.await_label(&wait)?;
+            let observation = r.await_label(&wait)?;
             r.last_active = Instant::now();
-            self.matched = xml.map(|xml| (wait.label, xml));
+            self.matched = observation.map(|screen| (wait.label, screen));
             return Ok(());
         }
-        if let ("tap_element", Some((label, xml))) = (name, last) {
+        if let ("tap_element", Some((label, WaitObservation::Xml(xml)))) = (name, last) {
             let element: Element =
                 serde_json::from_value(args).context("invalid tool arguments")?;
             if element.label == label {
@@ -186,7 +191,8 @@ impl<'a> MatrixRun<'a> {
 
     pub(crate) fn finish(self, options: &Snapshot) -> Result<Value> {
         match self.matched {
-            Some((_, xml)) => snapshot::xml(&xml, None, options),
+            Some((_, WaitObservation::Xml(xml))) => snapshot::xml(&xml, None, options),
+            Some((_, WaitObservation::X86Sim(screen))) => screen.snapshot(options),
             None => self.runner.inspect(options),
         }
     }
@@ -1068,7 +1074,7 @@ impl Runner {
         self.await_label(&a)?;
         Ok(done())
     }
-    fn await_label(&mut self, a: &Wait) -> Result<Option<String>> {
+    fn await_label(&mut self, a: &Wait) -> Result<Option<WaitObservation>> {
         ensure!(!a.label.is_empty(), "label cannot be empty");
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
         let stable = Duration::from_millis(a.stable_ms.unwrap_or_default().into());
@@ -1090,8 +1096,8 @@ impl Runner {
             return Ok(None);
         }
         if let Device::X86Sim(d) = self.current()? {
-            d.wait_for(&a.label, timeout, a.poll_ms)?;
-            return Ok(None);
+            let screen = d.wait_for(&a.label, timeout, a.poll_ms)?;
+            return Ok(Some(WaitObservation::X86Sim(screen)));
         }
         if let Device::Vphone(d) = self.current()? {
             ensure!(
@@ -1143,7 +1149,7 @@ impl Runner {
                         stability.observe(&doc, &a.label, actionable, focused, interrupted, now)
                     {
                         if elapsed >= stable && (timeout.is_zero() || now <= until) {
-                            return Ok(Some(xml));
+                            return Ok(Some(WaitObservation::Xml(xml)));
                         }
                         if a.poll_ms.is_none() {
                             delay = delay.min(stable.saturating_sub(elapsed));
@@ -1163,7 +1169,7 @@ impl Runner {
                         .iter()
                         .any(|key| n.attribute(*key) == Some(a.label.as_str()))
                 }) {
-                    return Ok(Some(xml));
+                    return Ok(Some(WaitObservation::Xml(xml)));
                 }
             }
             let remaining = until

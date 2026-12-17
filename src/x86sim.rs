@@ -362,6 +362,20 @@ pub struct X86Sim {
     _lock: File,
 }
 
+/// Snapshot rows only. The original tap references and secure fields do not
+/// survive the wait, even when another step follows it in the same matrix.
+pub(crate) struct WaitScreen {
+    rows: Vec<Value>,
+    truncated: bool,
+}
+
+impl WaitScreen {
+    pub(crate) fn snapshot(self, options: &Snapshot) -> Result<Value> {
+        options.validate()?;
+        Ok(options.page("x86sim", self.rows.into_iter(), self.truncated))
+    }
+}
+
 impl X86Sim {
     pub fn start(phone: &str) -> Result<Self> {
         ensure!(
@@ -525,20 +539,25 @@ impl X86Sim {
         self.action("press", json!({"button":button}))
     }
 
-    pub fn wait_for(&mut self, label: &str, timeout: Duration, poll_ms: Option<u32>) -> Result<()> {
+    pub(crate) fn wait_for(
+        &mut self,
+        label: &str,
+        timeout: Duration,
+        poll_ms: Option<u32>,
+    ) -> Result<WaitScreen> {
         ensure!(!label.trim().is_empty(), "empty x86Sim label");
         // x86Sim's wait_for accepts substrings (e.g. "Saved" in "Not Saved")
         // and returns only prose. Check the original, uncropped records.
         let deadline = Instant::now() + timeout;
         let mut interval = Duration::from_millis(poll_ms.unwrap_or(100).clamp(50, 5000).into());
         loop {
-            if self.screen()?["elements"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| matches_label(row, label))
-            {
-                return Ok(());
+            let screen = self.screen()?;
+            let elements = screen["elements"].as_array().unwrap();
+            if elements.iter().any(|row| matches_label(row, label)) {
+                return Ok(WaitScreen {
+                    rows: elements.iter().filter_map(element).collect(),
+                    truncated: screen["truncated"] == true,
+                });
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(!remaining.is_zero(), "timed out waiting for {label:?}");

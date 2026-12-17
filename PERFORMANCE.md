@@ -1,5 +1,288 @@
 # Running parallel mobile tests
 
+## One versus two x86Sim phones
+
+**Windows 11, 16 GiB, December 2026.** A prepared iPhone 16 running
+x86Sim 0.16.0 under WSL 2 completed 60 of 60 counter increments without
+Xcode. The pooled median was 595 ms and the p95 was 803 ms, including
+accessibility verification. One 15 s scrolling trial produced 3.47 FPS.
+This required an experimental guest IOKit setting and a reduced job
+list. Keep one phone active on this desktop. All three counter trials
+fell below the 1,536 MiB host reserve with that phone alone.
+
+Use an isolated x86Sim installation with its own data and cache directories.
+The [0.16.0 release](https://github.com/x86sim/x86sim/releases/tag/v0.16.0)
+includes its own input and app services. Version 0.13.2 reports missing
+SimulatorHID on a clean installation without Xcode. Use a runtime you are
+authorized to run. The scripts do not download a runtime or change the
+registered Mobile Runner engine.
+
+On Linux or inside WSL, set `MOBILE_X86SIM_BIN` to the absolute path of the
+same executable as `x86sim` below. Start with two new dedicated profiles
+and an installed iOS 27.2 runtime. Both profiles keep their data after stop.
+Use disposable test data. These commands create the profiles once.
+
+```bash
+for id in mr-a mr-b; do
+  x86sim device create --model 'iPhone 16' --ios 24B8117 "$id"
+  x86sim gpu "$id" set cpu
+  x86sim aot --device "$id" features preset lean
+  x86sim --phone "$id" fidelity fast
+done
+x86sim aot --device mr-a update --workers 1 --json
+x86sim aot --device mr-a status --json
+```
+
+In a separate Windows PowerShell, run
+`./tests/windows_memory.ps1 -OutputPath artifacts/windows.csv` with an
+existing destination directory and a fresh filename. Create an empty
+`artifacts/windows.csv.stop` to finish early. It samples available physical
+memory, remaining commit capacity and the WSL working set about once per
+second. Align with the Linux events by `unix_ms`. WSL RAM is part of the
+Windows total. Never add its working set to guest PSS.
+
+```bash
+export X86SIM_AOT_AUTOUPDATE=0 X86SIM_APP_AOT=0
+python3 -B tests/benchmark_x86sim.py target/release/mobile-runner \
+  artifacts/counter.ipa mr-a mr-b --rounds 20 --seconds 1800 \
+  --windows-csv artifacts/windows.csv --min-windows-mib 1536 \
+  > artifacts/x86sim.jsonl
+```
+
+Time to the first label includes separate start, install, launch and wait
+events. A warm-up on each active phone checks that only its own counter
+advances. The counter keeps its value in memory. This checks independent
+UI state and distinct container paths. It does not test data persistence
+across reboots. The timed rounds send one matrix per phone together on one MCP
+connection. Each latency includes exact label resolution, tap and verified
+next label. The first unverified action ends the run without replay.
+The second phone's incremental guest PSS is the difference of the median
+totals for the two equal-length workloads. External GPU processes and the
+Linux kernel are excluded. Compare against host memory and swap as well.
+The optional endurance phase adds a two-second pause between rounds and
+has separate statistics. A missing summary indicates an incomplete trial.
+The minimum is over sampled values. Check the largest gap as well.
+The optional memory floor checks the last five seconds before starting B
+and every five paired counter rounds. It also stops the trial on stale
+samples. Memory can drop between checks, especially during a long boot.
+Omit both Windows options when running on native Linux.
+
+If a phone stays in `starting`, record the boot separately. In another
+terminal run `python3 -B tests/x86sim_metrics.py mr-a mr-b --samples 30`
+while starting the test profiles from the x86Sim CLI. The sampler does
+not start or stop devices. Stop the profiles you started when finished.
+The output includes the device number, inode and basename of the AOT
+and dyld files mapped by each SpringBoard. Matching files can share clean
+pages. This check cannot quantify saved bytes. Comparing PSS during
+different stages of startup is not a steady-state memory benchmark.
+
+Pass `--demo-ipa PATH` for the Sauce Labs iOS demo (2.3.0, English) to add
+a separate 15-second scrolling trial. It reports published simulator
+frames divided by the full measurement window. Studio capture and network
+transport are not included. Supply only the first phone to measure it alone.
+
+For a separate Windows reference, use `python3 -B tests/benchmark_vphone.py
+RUNNER_EXE COUNTER_IPA TEMPLATE` with absolute Windows paths to the IPA and
+a powered-off blank vphone-windows template. This requires a guest supporting
+accessibility and a runner that can boot a disposable copy. Compare only
+successful trials using the same two-step assertion.
+With Pillow installed, add `--visual-check` to check the native PNG for
+`Count 0`, tap once and check for `Count 1` if the initial accessibility
+lookup fails. This leaves the accessibility trial failed. It never
+retries a tap or includes a screen check in the accessibility timings.
+The `unverified` event includes `ax_code` when the guest reports an AX
+element query error.
+
+### Windows 11 measurements, December 2026
+
+The host had 16 GiB RAM and six logical processors available. The
+MobileRunner WSL 2 distribution had 7,762 MiB RAM. x86Sim 0.16.0 used
+its own input and app services with iOS 27.2 (24B8117). The iPhone 16
+profiles used CPU rendering, the lean preset and fast fidelity. The
+Linux runner was built from `1d7fa40`. Windows was sampled about once a second.
+
+| Trial | Observation window | Minimum available Windows RAM | Result |
+| --- | ---: | ---: | --- |
+| iPhone 16 via Mobile Runner | 241 s | 432 MiB | Interactive startup timed out after 240 s |
+| iPhone 16 A, then B via the CLI | 159 s sampled | 558 MiB | Both stayed in startup |
+| iPhone SE (3rd generation), standard jobs, short profile path | 151 s | 692 MiB | No home screen |
+| Same SE profile with Metal disabled and IPC logging enabled | 106 s | 902 MiB | No home screen |
+| iPhone 16 with x86Sim 0.13.3 and a fresh cache | 165 s | 323 MiB | Still starting with CPU activity |
+| Fresh iPhone 16, diagnostic logging, watchdog and idle job eviction disabled | 605 s | 214 MiB | No home screen |
+
+These are separate diagnostic runs with different initial memory and
+cache states. The two SE trials disabled the boot watchdog. Neither
+changing the profile path nor disabling Metal was sufficient. The
+runtime's original canonical path was unchanged.
+
+On the ten-minute trial, guest LLDB showed `backboardd` (registering HID)
+and `lsd` (reading device properties) both waiting in the same IOKit
+initialization path. The return address in `__IOMasterPort_block_invoke_2`
+immediately followed the call to `io_server_version`. SpringBoard was
+waiting in `_BKSDisplayServicesGetMainScreenInfo`. No display had been
+created, and LaunchServices had not written a store. These observations
+locate the wait without identifying why the call did not return.
+
+#### IOKit diagnostic on the isolated 0.16.0 profile
+
+The simulator has an alternate IOKit lookup selected by
+`IOS_SIMULATOR_IOKITSIMD=1`. See Apple's
+[IOMasterPort implementation](https://github.com/apple-oss-distributions/IOKitUser/blob/main/IOKitLib.c)
+and the [x86Sim bootstrap environment](https://github.com/x86sim/x86sim/blob/v0.16.0/tools/launcher/core/src/mksimdevice.rs).
+Setting `A64_ENV` on its own left `backboardd` at HID initialization.
+The experimental runs also set the string value `1` for
+`IOS_SIMULATOR_IOKITSIMD` in both `Bootstrap.Child` and `Bootstrap.Self`
+of the freshly generated `data/var/run/launchd_bootstrap.plist` before
+`launchd_sim` read it. The launcher regenerates this file at each boot.
+For a reproducible source experiment on an isolated build of that tag,
+insert the following immediately before `let child_env = sim.clone()` in
+`tools/launcher/core/src/mksimdevice.rs` and rebuild the launcher.
+
+```rust
+sim.put("IOS_SIMULATOR_IOKITSIMD", "1".into());
+```
+
+Only the generated test profile was changed here. The source change above
+was not built. This routing can change the hardware services visible to
+apps and needs validation before use outside a diagnostic run.
+
+With the guest setting, the display and HID services initialized repeatedly.
+The first attempt stopped on low Windows memory. With a 2,200 MiB
+device scope limit and 400% CPU quota, the simulator registered a touch
+target, produced frames at 786 × 1704 and showed the Apple boot logo with
+an advancing progress bar. The new `lsd` stack showed localization work.
+Host sleep interrupted this run, invalidating continuous timing and memory
+measurements. A boot animation does not demonstrate interactive readiness.
+
+An uninterrupted rerun on that profile used CPU rendering, the standard
+job set, a 400% CPU quota, and no boot watchdog or prefetch. The scope
+memory limit changed from 2,200 to 2,432 MiB at 275 s, then to 2,816 MiB
+at 677 s to relieve memory pressure. These are temporary limits on a
+subset of the WSL processes. They are not measurements of RAM consumption.
+LaunchServices built two stores (7.6 and 7.8 MiB). The Apple progress
+bar advanced, but `home` was still false after 901 s. The CLI stopped the
+phone. Over 911 s including cleanup, 874 Windows samples showed a low of
+465 MiB available and a peak WSL working set of 3,204 MiB. The longest
+sampling gap was 1.30 s. The largest sampled guest PSS was 1,879 MiB.
+This changing configuration is diagnostic only.
+
+On the next boot the same phone retained both stores. With the `lean`
+feature preset, `jobs=slim`, CPU rendering and a fixed 2,500 MiB scope
+limit, it reached `running`, `home=true`, `input=ready` and
+`responsive=true` without Xcode. The first positive poll was at 173.6 s
+and a screenshot completed at 174.1 s. The previous poll at 166.7 s
+was negative. Mobile Runner attached in 1.11 s. Counter installation
+failed because the slim job list omits `com.apple.installcoordinationd`.
+The 179 s window included 172 host samples, with 574 MiB available at
+the low point and 3,493 MiB peak WSL working set. Guest PSS peaked at
+1,357 MiB. The retained stores and the job change both affect this run.
+
+The next trial retained the same settings and included the install
+coordinator. In 0.16.0 this can be done without rebuilding the job list
+in the launcher. Set `jobs` to `std` in the test profile's `launcher.json`
+and drop the difference between the standard and slim iOS job lists,
+except for the coordinator. With `X86SIM_SOURCE` pointing to an upstream
+Git checkout containing the exact tag, run this before starting the phone.
+
+```bash
+export X86SIM_MEM_MAX=2500M X86SIM_CPU_QUOTA=400%
+export A64_BOOTWATCH=0 A64_PREFETCH=0 X86SIM_LAUNCHD_LOGIPC=1
+export X86SIM_NODT='all,-com.apple.lsd,-com.apple.backboardd,-com.apple.SpringBoard'
+export A64_ENV='IOS_SIMULATOR_IOKITSIMD=1 '
+A64_DROP="$(
+  git -C "$X86SIM_SOURCE" show v0.16.0:tools/launcher/core/src/boot/jobs.rs |
+    python3 -c 'import re, sys
+src = sys.stdin.read()
+jobs = dict(re.findall(r"""const (UI|UI_SLIM): &str = "([^"]+)";""", src))
+drop = set(jobs["UI"].split()) - set(jobs["UI_SLIM"].split())
+drop.remove("com.apple.installcoordinationd")
+print(" ".join(sorted(drop)))'
+)" && export A64_DROP
+```
+
+Check for `com.apple.installcoordinationd.plist` under the profile's
+`LaunchDaemons` after the launcher generates the job list. A first boot
+can take longer than the runner's 240 s startup deadline. Initialize the
+test profile separately and stop it before measuring subsequent starts.
+
+On the prepared profile, this selected 47 daemon plists, up from 46 with
+`slim`. The first interactive poll was at 57.6 s. Mobile Runner attached
+in 1.09 s, installed the counter in 18.20 s and launched it in 5.40 s.
+It found `Count 0` after another 6.79 s. The faster boot may reflect
+cached state. This is not a controlled comparison of job lists.
+
+After one warm-up, all 20 increments passed, ending at `Count 21`.
+The median tap-by-label to verified-next-label time was 654 ms, with a
+nearest-rank p95 of 771 ms. During the 15.07 s counter phase the median
+guest PSS was 1,325 MiB (four samples), aggregate Linux CPU utilization
+was 21.4% and the lowest available Windows RAM was 597 MiB. Two diagnostic
+screenshots were taken around this trial, one during the timed rounds.
+The Sauce Labs demo installed and launched. Its accessibility tree
+contained `Sauce Labs Backpack - Black`. The initial assertion omitted the
+color, so that attempt produced no scrolling measurement.
+
+#### Prepared phone results
+
+The next two trials let Mobile Runner start the same powered-off phone.
+Each run excluded one warm-up and checked the exact next counter label
+after each tap. The table shows the counter phase only. PSS is the
+median of four samples per run. Windows RAM is the sampled minimum.
+
+| Start method | Verified | Median | p95 | Guest PSS | Available Windows RAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CLI, then attach | 20/20 | 654 ms | 771 ms | 1,325 MiB | 597 MiB |
+| Runner, 61.28 s to start | 20/20 | 549 ms | 598 ms | 1,262 MiB | 1,111 MiB |
+| Runner, 51.91 s to start | 20/20 | 668 ms | 831 ms | 1,326 MiB | 669 MiB |
+
+On the first runner start, the Sauce Labs app launched but its accessibility
+reader did not answer the initial request. The benchmark now retries only
+that specific initial catalog read for up to 60 s. The last run installed
+the demo in 8.07 s, launched it in 7.24 s, and found the first product in
+7.08 s. The full 144 s run, including boot and cleanup, reached 399 MiB
+available on Windows and a 3,732 MiB peak WSL working set.
+
+The 15 s demo window included 25 alternating swipe commands and 52
+published frames (3.47 FPS, peak 9 in one second). The meter reported
+14.2 s between the first and last observed frames. The median gap was
+199 ms, p90 575 ms, and the longest gap 1,276 ms. This measures the
+x86Sim framebuffer with CPU rendering. It does not measure Studio, a
+human viewer's input latency, or the number of visually distinct frames.
+
+#### Memory sharing and vPhone reference
+
+In all 22 overlapping samples, the two iPhone 16 profiles reported
+`gpu_shared_by=2` and their SpringBoard processes mapped the same five
+backing file inodes. The largest sampled sum of guest PSS was 1,854 MiB.
+WSL still reported at least 5,454 MiB available in those samples, while
+its Windows working set peaked at 6,001 MiB over the capture. These
+counters have different scopes. Neither phone reached the home screen
+in this earlier paired startup. The later single-phone measurements
+fell below the host reserve, so a second interactive phone was not
+admitted. The second phone's incremental cost, app isolation and paired
+latency remain unmeasured.
+
+The separate vphone-windows reference used the local Mobile Runner 0.2.0
+Windows executable, a disposable iOS 27.0.1 copy, two vCPUs, 4 GiB guest
+RAM and a 20 Hz display. No x86Sim profile or Android emulator was active.
+The host was already busy, with about 2 GiB available at the first
+sample. The 624 samples over 652 s reached a low of 174 MiB available
+and 179 MiB of free commit capacity. The largest sampling gap was 1.94 s.
+
+| vPhone operation | Elapsed |
+| --- | ---: |
+| Start the disposable VM | 6.84 s |
+| Wait for guest readiness after start | 306.23 s |
+| Install the device IPA | 20.52 s |
+| Unlock and launch the app | 266.22 s |
+| First UI label query | Failed with AX error -25215 |
+| One coordinate tap to verified native PNG | 547 ms |
+
+The 860 × 1864 screen changed from `Count 0` to `Count 1`. The 547 ms
+includes the 94 ms tap call, capture and PNG verification. It is a single
+observation. No accessibility rounds completed. The runner stopped the
+copy and reported zero remaining sessions. Neither engine qualified for
+the 30-minute paired app test. The results do not support a speed ranking.
+
 ## One Android and one iPhone on the same host
 
 Use `start_pair` with a prepared AVD and a prepared vphone VM on Windows/Linux or an Xcode Simulator on macOS. See [the setup and examples](README.md). Local Android units use ADB shell v2 after a successful read-only probe when a loopback server is available. The [ADB service protocol](https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/dev/services.md) allows direct requests from Rust. Set `MOBILE_ANDROID_ADB_DIRECT=0` for the SDK client. Set `MOBILE_ANDROID_LOG` to an appendable file to capture emulator diagnostics without mixing them into MCP.

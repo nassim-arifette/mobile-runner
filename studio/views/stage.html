@@ -1,0 +1,84 @@
+      <main class="main">
+        <header class="topbar">
+          <button type="button" class="icon-btn" id="toggleSidebar" title="Show sidebar" aria-label="Show sidebar" aria-expanded="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M9 4v16" /></svg>
+          </button>
+          <h1 class="top-title">Devices <span id="count">None running</span></h1>
+          <span class="top-spacer"></span>
+          <div class="seg layout-seg" role="group" aria-label="Layout">
+            <button type="button" class="on" data-layout="grid" aria-pressed="true" title="Grid: fit every device on screen">
+              <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></svg>
+              <span>Grid</span>
+            </button>
+            <button type="button" data-layout="dense" aria-pressed="false" title="Compact: smaller tiles, more devices on screen">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="4" height="7" rx="1" /><rect x="10" y="4" width="4" height="7" rx="1" /><rect x="17" y="4" width="4" height="7" rx="1" /><rect x="3" y="14" width="4" height="7" rx="1" /><rect x="10" y="14" width="4" height="7" rx="1" /><rect x="17" y="14" width="4" height="7" rx="1" /></svg>
+              <span>Compact</span>
+            </button>
+            <button type="button" data-layout="spotlight" aria-pressed="false" title="Focus: one large device">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="12" height="16" rx="2" /><rect x="18" y="4" width="3" height="6" rx="1" /><rect x="18" y="14" width="3" height="6" rx="1" /></svg>
+              <span>Focus</span>
+            </button>
+          </div>
+          <button type="button" class="btn ghost" id="viewBtn" popovertarget="viewMenu" title="View options">
+            <svg viewBox="0 0 24 24"><path d="M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4" /></svg>
+            <span>View</span>
+          </button>
+          <button type="button" class="palette-btn" id="paletteBtn" title="Search devices and actions (Ctrl K)" aria-label="Search devices and actions" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+            <span class="palette-btn-label">Search or run…</span>
+            <kbd class="kbd-mod" aria-hidden="true">Ctrl K</kbd>
+          </button>
+          <span class="top-divider"></span>
+          <button type="button" class="run-chip" id="runChip" hidden>
+            <span class="run-chip-ico" aria-hidden="true"></span>
+            <span class="run-chip-text" id="runChipText"></span>
+          </button>
+          <button type="button" class="btn" id="matrixBtn" title="Run a test across devices" aria-label="Run test" aria-keyshortcuts="T" aria-expanded="false" disabled>
+            <svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.5-7.2a.8.8 0 0 0 0-1.4L8.2 4.1A.8.8 0 0 0 7 4.8Z" /></svg>
+            <span>Run test</span>
+          </button>
+          <button type="button" class="btn primary" id="newInst" title="New device (N)" aria-label="New device" aria-keyshortcuts="N">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+            <span>New device</span>
+          </button>
+        </header>
+        <div class="device-tabs" id="deviceTabs" role="tablist" aria-label="Running devices" hidden></div>
+        <div class="presence-bar" id="presenceBar" hidden><span class="presence-dot" aria-hidden="true"></span><span class="presence-bar-text" id="presenceBarText"><strong id="presenceBarWho"></strong><span class="pb-verb" id="presenceBarVerb"></span><span class="pb-name" id="presenceBarName" dir="auto"></span></span><button type="button" class="btn sm ghost" id="presenceBarShow">Show</button><button type="button" class="btn sm" id="presenceBarTake">Take over</button></div>
+        <section class="stage" id="stage" aria-label="Device screens" tabindex="-1">
+          <div class="pending" id="pending" aria-label="Starting devices" hidden></div>
+          <div class="empty" id="empty">
+            <div class="empty-box">
+              <svg class="brand-mark empty-mark" viewBox="5 5 54 54" aria-hidden="true"><path class="t" d="M13 5H22A8 8 0 0 1 30 13V20.26L17.94 14.81A3.5 3.5 0 0 0 13 18V46A3.5 3.5 0 0 0 17.94 49.19L30 43.74V51A8 8 0 0 1 22 59H13A8 8 0 0 1 5 51V13A8 8 0 0 1 13 5Z" /><path class="l" d="M42 5H51A8 8 0 0 1 59 13V51A8 8 0 0 1 51 59H42A8 8 0 0 1 34 51V41.94L48.94 35.19A3.5 3.5 0 0 0 48.94 28.81L34 22.06V13A8 8 0 0 1 42 5Z" /></svg>
+              <h2 id="emptyTitle">Start a device</h2>
+              <p id="emptyLead">Checking this computer…</p>
+              <div class="quick" id="emptyQuickWrap">
+                <p class="quick-label" id="emptyQuickLabel" hidden>Ready to start</p>
+                <div class="pick-list" id="emptyQuick"></div>
+                <div class="pick-list">
+                  <button type="button" class="pick-row" id="emptyAdd" hidden>
+                    <span class="pick-ico"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span>
+                    <span class="pick-text"><span class="pick-title">Create an Android emulator</span><span class="pick-sub">Pick a phone model and Android version</span></span>
+                    <span class="pick-go"><svg viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6" /></svg></span>
+                  </button>
+                </div>
+              </div>
+              <div class="empty-actions">
+                <button type="button" class="btn primary" id="emptySetup" hidden>Open Setup</button>
+                <button type="button" class="btn primary" id="emptyRetry" hidden>Try again</button>
+                <button type="button" class="btn" id="emptyNew">
+                  <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+                  New device
+                </button>
+                <button type="button" class="btn ghost" id="openAdd">Connect a phone over USB</button>
+              </div>
+            </div>
+          </div>
+          <div class="grid" id="grid" hidden></div>
+        </section>
+        <div class="toast-host">
+          <span class="toast" id="toast" role="status"></span>
+          <button type="button" class="icon-btn sm" id="toastClose" title="Dismiss" aria-label="Dismiss">
+            <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
+      </main>

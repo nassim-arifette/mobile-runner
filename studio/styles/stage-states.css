@@ -1,0 +1,243 @@
+
+/* ------------------------------------------------------------ empty state */
+.empty {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 24px 0 48px;
+}
+.empty-box {
+  display: grid;
+  gap: 6px;
+  width: min(480px, 100%);
+}
+.empty-mark {
+  width: 32px;
+  height: 32px;
+  margin-bottom: 14px;
+}
+.empty-box {
+  transition: opacity var(--dur-2);
+}
+body:has(dialog:modal:not(.palette)) .empty-box {
+  opacity: 0;
+  visibility: hidden;
+}
+.empty-box h2 {
+  font: 600 24px/32px var(--font);
+  letter-spacing: -0.02em;
+}
+.empty-box > p {
+  text-wrap: pretty;
+  color: var(--fg-muted);
+  font-size: 14px;
+  line-height: 20px;
+  margin-bottom: 16px;
+}
+.quick {
+  display: grid;
+  gap: 6px;
+}
+.quick-label {
+  margin: 0 0 2px 2px;
+  color: var(--fg-subtle);
+  font: 500 12px/18px var(--font);
+}
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.empty-actions .btn {
+  height: 34px;
+  padding: 0 14px;
+}
+#emptyRetry {
+  order: -1;
+}
+.empty-error {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font: 11.5px/17px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ starting tiles */
+.pending {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+/* Nothing running yet: the tiles take the empty state's place. */
+.stage:has(> .grid[hidden]) > .pending {
+  min-height: 100%;
+  margin: 0;
+}
+.start-tile {
+  display: grid;
+  gap: 10px;
+  width: 300px;
+  padding: 12px 12px 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--elev);
+  box-shadow: var(--shadow-sm);
+  animation: pop-in var(--dur-3) var(--ease);
+}
+.start-tile.failed {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+.tile-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.tile-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+/* R2-18: a light track and a strong arc, so a still frame still reads as
+   activity. Studio's own starts are neutral; an agent's start is violet. */
+.tile-ico.spin {
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--fg-muted);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+.start-tile.agent .tile-ico.spin {
+  border-top-color: var(--accent);
+}
+.tile-ico.err {
+  color: var(--danger);
+}
+.tile-ico.err svg {
+  width: 18px;
+  height: 18px;
+  margin: -1px;
+}
+.tile-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.tile-title {
+  overflow: hidden;
+  font: 600 13px/20px var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: plaintext;
+}
+.tile-sub {
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tile-dismiss {
+  margin: -4px -4px 0 0;
+}
+.tile-msg {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font: 11.5px/17px var(--mono);
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.tile-actions {
+  display: flex;
+  gap: 6px;
+}
+/* With devices on screen a failed start becomes a slim strip so the
+   screens keep their height; the full error is in the tooltip and Copy error. */
+@media (min-width: 621px) {
+  .stage:has(> .grid:not([hidden])) .start-tile.failed {
+    grid-template-columns: 16px minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0 10px;
+    width: min(760px, 100%);
+    padding: 6px 6px 6px 12px;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-head {
+    display: contents;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-ico {
+    grid-row: 1 / span 2;
+    margin: 0;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-text {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-sub {
+    display: none;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-msg {
+    grid-column: 2;
+    grid-row: 2;
+    -webkit-line-clamp: 1;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-actions {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+  .stage:has(> .grid:not([hidden])) .start-tile.failed .tile-dismiss {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+    margin: 0;
+  }
+}
+
+/* ------------------------------------------------------------ toast */
+.toast-host {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 7px 6px 7px 14px;
+  transform: translateX(-50%);
+  border-radius: 10px;
+  background: var(--elev);
+  box-shadow: var(--shadow-pop);
+  animation: toast-in 160ms var(--ease);
+}
+.toast-host:has(#toast:empty) {
+  display: none;
+}
+.toast {
+  padding: 3px 0;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+}
+.toast.err {
+  color: var(--danger);
+}
+#toastClose {
+  display: none;
+}
+.toast-host:has(.toast.err) #toastClose {
+  display: inline-grid;
+}

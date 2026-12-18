@@ -1,0 +1,243 @@
+//! Session discovery, previews and idle management. These paths must not
+//! queue behind a runner executing a matrix or booting a device.
+
+use super::{lock_watch, valid_target, Fleet, Slots, Watch, MAX_TARGETS};
+use crate::actions::Runner;
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+/// Whether a slot is a session as `sessions` lists it: it has a device, or a
+/// call such as a boot holds it. Never waits for a busy runner.
+fn live(slot: &Mutex<Runner>) -> bool {
+    match slot.try_lock() {
+        Ok(runner) => runner.engine().is_some(),
+        Err(_) => true,
+    }
+}
+
+/// Snapshot the device fields together, then release the runner before
+/// serializing the row or reading progress. A busy runner is still live.
+#[derive(Default)]
+struct SessionView {
+    engine: &'static str,
+    detail: Option<String>,
+    serial: Option<String>,
+    paused: bool,
+    profile: Option<String>,
+    screen_ready: Option<bool>,
+    disposable: bool,
+    attached: bool,
+}
+
+impl SessionView {
+    fn read(slot: &Mutex<Runner>) -> Option<Self> {
+        let Ok(runner) = slot.try_lock() else {
+            return Some(Self {
+                engine: "Busy",
+                ..Self::default()
+            });
+        };
+        Some(Self {
+            engine: runner.engine()?,
+            detail: runner.detail(),
+            serial: runner.serial(),
+            paused: runner.is_paused(),
+            profile: runner.profile_id().map(str::to_owned),
+            screen_ready: runner.screen_ready(),
+            disposable: runner.is_disposable_vphone(),
+            attached: runner.attached_android(),
+        })
+    }
+
+    fn row(self, name: &str, watch: &Watch) -> Value {
+        let mut row = json!({
+            "target": name,
+            "engine": self.engine,
+            "detail": self.detail,
+            "serial": self.serial,
+            "paused": self.paused,
+            "profile": self.profile,
+        });
+        if let Some(ready) = self.screen_ready {
+            row["screen_ready"] = json!(ready);
+        }
+        if self.disposable {
+            row["disposable"] = json!(true);
+        }
+        // Stop leaves an attached Android device running.
+        if self.attached {
+            row["attached"] = json!(true);
+        }
+        // A new device under this name has a new number, also while Busy.
+        if let Some(session) = watch.sessions.get(name) {
+            row["session"] = json!(session.id);
+        }
+        watch.annotate(&mut row, name, self.paused);
+        row
+    }
+}
+
+/// Seconds without a call before the idle monitor pauses a device, from
+/// `MOBILE_IDLE_PAUSE_SECS`. Defaults to 20. 0 turns the monitor off.
+pub fn idle_pause_secs() -> u64 {
+    std::env::var("MOBILE_IDLE_PAUSE_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20)
+}
+
+/// One pass of the idle monitor. Skips targets kept awake and busy runners,
+/// and marks each target that `pause` put to sleep. Keep awake turned on
+/// while `pause` ran wins: `wake` resumes that device, which gets no mark.
+pub(super) fn sweep(
+    slots: &Slots,
+    watch: &Mutex<Watch>,
+    mut pause: impl FnMut(&str, &mut Runner) -> bool,
+    mut wake: impl FnMut(&mut Runner),
+) {
+    // Never hold the fleet lock over ADB or QMP I/O.
+    let slots: Vec<_> = slots
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(name, slot)| (name.clone(), slot.clone()))
+        .collect();
+    for (name, slot) in slots {
+        let Ok(mut runner) = slot.try_lock() else {
+            continue;
+        };
+        // Checked once the runner is held, so a flag set before this point
+        // always prevents the pause.
+        if lock_watch(watch).awake.contains(&name) || !pause(&name, &mut runner) {
+            continue;
+        }
+        // Marked under the runner lock, so a call that resumes the device
+        // next always clears it afterwards. `keep_awake` sets its flag under
+        // the watch lock, so it either sees this mark or is seen here.
+        let mut w = lock_watch(watch);
+        if w.awake.contains(&name) {
+            drop(w);
+            wake(&mut runner);
+        } else {
+            w.asleep.insert(name);
+        }
+    }
+}
+
+impl Fleet {
+    pub fn monitor_idle(&self) {
+        let idle_secs = idle_pause_secs();
+        if idle_secs == 0 {
+            return;
+        }
+        let max_idle = Duration::from_secs(idle_secs);
+        let (sessions, watch) = (Arc::downgrade(&self.slots), Arc::downgrade(&self.watch));
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let (Some(sessions), Some(watch)) = (sessions.upgrade(), watch.upgrade()) else {
+                break;
+            };
+            sweep(
+                &sessions,
+                &watch,
+                |_, runner| runner.pause_if_idle(max_idle),
+                |runner| {
+                    let _ = runner.resume_if_paused();
+                },
+            );
+        });
+    }
+
+    /// Lets the idle monitor pause `target` again (`on: false`), or stops it
+    /// (`on: true`). Turning it on needs a session as `sessions` lists it,
+    /// Busy included. Turning it off is idempotent. The flag ends with the
+    /// session. Returns the targets kept awake, sorted.
+    ///
+    /// An idle pause that was in progress when this returned is undone by
+    /// the idle monitor, see `sweep`.
+    pub fn keep_awake(&self, target: &str, on: bool) -> Result<Vec<String>, String> {
+        if !valid_target(target) {
+            return Err("invalid target name".into());
+        }
+        // The slots lock, then the watch lock, as in `sessions`. The session
+        // is checked and the flag set under both, so a stop that ends the
+        // session cannot fall between them.
+        let slots = self.slots.lock().unwrap();
+        let mut watch = self.watch();
+        if on && !slots.get(target).is_some_and(|slot| live(slot)) {
+            return Err(format!("{target} has no session"));
+        }
+        if on {
+            if !watch.awake.contains(target) && watch.awake.len() >= MAX_TARGETS {
+                return Err("too many devices are kept awake".into());
+            }
+            watch.awake.insert(target.to_owned());
+        } else {
+            watch.awake.remove(target);
+        }
+        Ok(watch.awake.iter().cloned().collect())
+    }
+
+    pub fn preview(&self, target: &str, live: bool) -> Result<Option<crate::capture::Frame>> {
+        let slot = self.slots.lock().unwrap().get(target).cloned();
+        let Some(slot) = slot else { return Ok(None) };
+        let Ok(mut runner) = slot.try_lock() else {
+            return Ok(None);
+        };
+        if runner.is_paused() || runner.engine().is_none() {
+            return Ok(None);
+        }
+        Ok(Some(runner.preview(live)?))
+    }
+
+    pub fn sessions(&self) -> Value {
+        let slots = self.slots.lock().unwrap();
+        // Progress comes from the watch, so a runner locked by a matrix still
+        // shows it. try_lock never waits while the watch is held.
+        let mut watch = self.watch();
+        watch.prune(Instant::now());
+        let rows: Vec<Value> = slots
+            .iter()
+            .filter_map(|(name, slot)| Some(SessionView::read(slot)?.row(name, &watch)))
+            .collect();
+        // Keep-awake ends with the session, and marks never outlive a slot.
+        let live: BTreeSet<&str> = rows.iter().filter_map(|r| r["target"].as_str()).collect();
+        watch.awake.retain(|t| live.contains(t.as_str()));
+        watch.asleep.retain(|t| slots.contains_key(t));
+        watch.retain_slots(&slots);
+        Value::Array(rows)
+    }
+
+    /// The number of the session `target` has now, or `None` without one.
+    /// A target that loses its device and gets a new one has a new number.
+    pub fn session_id(&self, target: &str) -> Option<u64> {
+        self.watch().sessions.get(target).map(|s| s.id)
+    }
+
+    pub(crate) fn profile_source(
+        &self,
+        target: &str,
+    ) -> Option<(u64, Arc<crate::profile::Source>)> {
+        let watch = self.watch();
+        let session = watch.sessions.get(target)?;
+        Some((session.id, session.profile.clone()))
+    }
+
+    /// The targets whose session a start or attach ended since the last read,
+    /// because their device was gone for good. Studio records each in its feed.
+    pub fn take_ended(&self) -> Vec<String> {
+        std::mem::take(&mut self.watch().ended)
+    }
+
+    /// Whether `target` is listed by `sessions`: it has a device, or a call
+    /// such as a boot holds it. Never waits for a busy runner.
+    pub fn has_session(&self, target: &str) -> bool {
+        let slots = self.slots.lock().unwrap();
+        slots.get(target).is_some_and(|slot| live(slot))
+    }
+}

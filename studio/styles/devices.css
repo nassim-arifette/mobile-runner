@@ -1,0 +1,708 @@
+
+/* ------------------------------------------------------------ stage */
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px;
+  container-type: size;
+  overscroll-behavior: contain;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  align-content: safe center;
+  justify-content: center;
+  gap: 20px 24px;
+  min-height: calc(100% - var(--pending-h, 0px));
+}
+.grid.fitted {
+  grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+}
+.grid.dense {
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 16px;
+}
+.grid.dense.fitted {
+  grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+}
+.grid.spotlight {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: stretch;
+}
+.grid.spotlight:has(.spotlight-rail) {
+  grid-template-columns: minmax(0, 1fr) 232px;
+  gap: 24px;
+}
+.spotlight-rail {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  max-height: 100cqh;
+  overflow-y: auto;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+
+/* ------------------------------------------------------------ device card */
+/* R2-06: header, screen and toolbar stay one object. The screen is never
+   taller than its width allows, and the group stands on the row's floor,
+   so every toolbar sits about 10 px under its own screen. */
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 0;
+  border-radius: 16px;
+  outline: none;
+  container-type: inline-size;
+}
+.card-head {
+  display: flex;
+  justify-content: center;
+  max-width: 100%;
+  min-width: 0;
+}
+.card-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.card-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+.card-meta:has(.rename) .card-titlebar {
+  display: none;
+}
+.card-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  font: 600 15px/22px var(--font);
+  letter-spacing: -0.012em;
+}
+.card-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  unicode-bidi: plaintext;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.card.paused .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--neutral-dot);
+}
+/* R2-22: the line wraps instead of squeezing, and only its first row is
+   visible: an item that does not fit whole (the model, then the
+   resolution with its "·") drops out, so no lone separator is left.
+   The clip margin keeps the agent ID chip's focus ring visible. */
+.card-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 8px;
+  max-width: 100%;
+  min-width: 0;
+  max-height: 20px;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* For wrapping, the model counts as at most 4em wide, then grows to its
+   full text in the room left (ellipsis when there is not enough). */
+.card-sub .model {
+  flex: 1 1 4em;
+  max-width: max-content;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The resolution gives way first, then the model; the ID never does. */
+/* R2-22: the resolution is shown whole or not at all (narrow cards drop
+   it below), so a clipped line never ends on a lone separator. */
+.card-sub .spec-tag {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.card-sub .spec-tag:empty {
+  display: none;
+}
+.card-sub .model + .spec-tag::before {
+  content: "·";
+  margin-right: 8px;
+}
+.id-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: 500 11.5px/1 var(--mono);
+  cursor: copy;
+  flex: none;
+  max-width: 100%;
+  transition:
+    background-color var(--dur-1),
+    border-color var(--dur-1);
+}
+.id-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.id-chip svg {
+  width: 11px;
+  height: 11px;
+  color: var(--fg-subtle);
+  display: none;
+}
+.id-chip:hover {
+  background: var(--hover);
+  border-color: var(--field-border);
+}
+.id-chip:hover svg {
+  display: block;
+}
+/* Copy morphs into a check for 1.5 s. (::after is the touch hit area.) */
+.id-chip.copied,
+.id-chip.copied:hover {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--line-strong));
+}
+.id-chip.copied svg,
+.icon-btn.copied > svg,
+.btn.copied:has(> svg) > svg {
+  display: none;
+}
+.id-chip.copied::before,
+.icon-btn.copied::before,
+.btn.copied:has(> svg)::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--check-mask) center / contain no-repeat;
+  mask: var(--check-mask) center / contain no-repeat;
+  animation: check-in var(--dur-3) var(--ease);
+}
+.id-chip.copied::before {
+  order: 2;
+  width: 11px;
+  height: 11px;
+  background: var(--success);
+}
+@keyframes check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+.viewport {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: var(--tile-h, max(280px, calc(100cqh - var(--chrome) - var(--pending-h, 0px))));
+  user-select: none;
+  container-type: size;
+}
+.grid.dense:not(.fitted) .viewport,
+.spotlight-rail .viewport {
+  height: min(300px, max(220px, 100cqh - var(--chrome)));
+}
+.spotlight-rail .viewport {
+  height: 220px;
+}
+.grid.spotlight > .card .viewport {
+  height: max(280px, calc(100cqh - var(--chrome) - 8px - var(--pending-h, 0px)));
+}
+/* 100cqw is the card's width here (the card is the inline-size container). */
+.grid > .card .viewport {
+  max-height: max(160px, calc(100cqw / var(--ratio, 0.5) + 16px));
+}
+.bezel {
+  --p: 0px;
+  --r-screen: clamp(14px, 6.5cqmin, 30px);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  height: min(100cqh, calc((100cqw - 2 * var(--p)) / var(--ratio, 0.5) + 2 * var(--p)));
+  border-radius: var(--r-screen);
+  box-shadow: var(--shadow-device);
+}
+.bezel.android {
+  --r-screen: clamp(10px, 4cqmin, 20px);
+}
+.bezel:not(.framed) {
+  --r-screen: clamp(6px, 2.5cqmin, 12px);
+}
+.bezel.framed {
+  --p: clamp(4px, 1.6cqmin, 7px);
+  padding: var(--p);
+  background: var(--frame);
+  border-radius: calc(var(--r-screen) + var(--p));
+  box-shadow:
+    0 0 0 1px var(--frame-ring),
+    var(--shadow-device);
+}
+.screen-wrap {
+  position: relative;
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--r-screen);
+  background: #000;
+}
+.screen-wrap img {
+  display: block;
+  height: 100%;
+  width: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+.screen-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--screen-line);
+  pointer-events: none;
+}
+.bezel:has(img[hidden]) {
+  display: none;
+}
+.viewport:has(img[hidden])::before {
+  content: "Waiting for screen…";
+  display: grid;
+  place-items: center;
+  height: 88%;
+  max-width: 86%;
+  aspect-ratio: 9 / 19.5;
+  border-radius: 26px;
+  border: 1px solid var(--line);
+  background: var(--hover);
+  color: var(--fg-subtle);
+  font-size: 12px;
+  text-align: center;
+  padding: 0 12px;
+}
+/* R2-11: a paused or sleeping device with no frame yet keeps its phone:
+   the frame, a dark screen and the state pill in the middle. */
+.card.paused .viewport:has(img[hidden])::before {
+  content: none;
+}
+.card.paused .bezel:has(img[hidden]) {
+  display: flex;
+}
+.card.paused .screen-wrap:has(img[hidden]) {
+  aspect-ratio: var(--ratio, 0.46);
+  background: #0b0b0e;
+}
+.viewport:has(.isim-start:not([hidden]))::before {
+  content: none;
+}
+.isim-start {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 88%;
+  max-width: 92%;
+  aspect-ratio: 9 / 19.5;
+  padding: 20px;
+  border-radius: 26px;
+  border: 1px dashed var(--line-strong);
+  background: var(--hover);
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-align: center;
+}
+.isim-start p {
+  margin: 0 0 6px;
+}
+.isim-start .btn {
+  width: 100%;
+  max-width: 160px;
+}
+.card.paused .screen-wrap img {
+  opacity: 0.5;
+}
+/* I2-3: the state over a paused screen is real text ("Paused" or "Sleeping"), set by paintPause. */
+.screen-state {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: rgb(20 20 24 / 0.86);
+  color: #f2f2f4;
+  font: 500 12px/24px var(--font);
+  pointer-events: none;
+}
+.screen-state[hidden] {
+  display: none;
+}
+.screen-state svg {
+  display: none;
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+.screen-state.sleeping svg {
+  display: block;
+}
+.screen-state-note {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 8px);
+  transform: translateX(-50%);
+  width: max-content;
+  /* Narrow screens (about 130 px in the grid) wrap it to two lines. */
+  max-width: 112px;
+  color: rgb(242 242 244 / 0.62);
+  font: 400 11.5px/15px var(--font);
+  text-align: center;
+  white-space: normal;
+}
+.screen-state-note[hidden],
+.screen-wrap:has(img:not([hidden])) .screen-state-note {
+  display: none;
+}
+/* R2-02: selection and typing are neutral rings; the violet ring is an
+   agent's presence (and the keyboard focus ring below). */
+.card.selected .bezel {
+  outline: 1.5px solid var(--fg-subtle);
+  outline-offset: 4px;
+}
+.card.typing:focus .bezel {
+  outline: 2px solid var(--fg-muted);
+  outline-offset: 4px;
+}
+.card:focus-visible .bezel {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+.ripple {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.92);
+  background: rgb(255 255 255 / 0.22);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.28);
+  transform: translate(-50%, -50%) scale(0.4);
+  pointer-events: none;
+  animation: rip 0.42s ease-out forwards;
+  z-index: 5;
+}
+.card-tools {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  height: 38px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--elev);
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--shadow-sm);
+  flex: none;
+}
+.card-tools > .icon-btn.sm {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--line-strong);
+  flex: none;
+}
+@container (max-width: 250px) {
+  .card-tools > .icon-btn.sm {
+    width: 28px;
+  }
+  .tool-sep {
+    display: none;
+  }
+}
+@container (max-width: 330px) {
+  .card-sub .spec-tag {
+    display: none;
+  }
+}
+.action-list {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  z-index: 30;
+  display: grid;
+  width: max-content;
+  min-width: 224px;
+  max-width: min(300px, 92vw);
+  max-height: min(440px, 70vh);
+  overflow: auto;
+  padding: 4px;
+  transform: translateX(-50%);
+  border-radius: 10px;
+  background: var(--elev);
+  box-shadow: var(--shadow-pop);
+}
+.action-list.down {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+.action-list .icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--fg);
+  font: 400 13px/1 var(--font);
+  text-align: left;
+  white-space: nowrap;
+}
+.action-list .icon-btn svg {
+  color: var(--fg-muted);
+}
+.action-list .icon-btn:hover,
+.action-list .icon-btn:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.action-list .icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.action-list .sep {
+  position: relative;
+  margin-top: 9px;
+}
+.action-list .sep::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: -5px;
+  border-top: 1px solid var(--line);
+}
+/* Review 2 (R2-05): each group's first item carries a small section label
+   (data-group); the list itself still only contains buttons. */
+.action-list .grp {
+  position: relative;
+  margin-top: 22px;
+}
+.action-list .sep.grp {
+  margin-top: 31px;
+}
+.action-list .grp::before {
+  content: attr(data-group);
+  content: attr(data-group) / "";
+  position: absolute;
+  top: -20px;
+  left: 0;
+  right: 0;
+  padding: 0 10px;
+  color: var(--fg-subtle);
+  font: 500 11px/16px var(--font);
+  letter-spacing: 0.01em;
+  pointer-events: none;
+}
+.action-list .sep.grp::before {
+  top: -27px;
+  left: -4px;
+  right: -4px;
+  padding: 6px 14px 0;
+}
+/* The stop item is a footer that stays visible while the list scrolls. */
+.action-list > .danger:last-child {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--elev);
+  box-shadow: 0 -5px 0 var(--elev);
+}
+.action-list > .danger:last-child:hover {
+  background: color-mix(in srgb, var(--danger) 12%, var(--elev));
+}
+.action-list .danger,
+.action-list .danger svg {
+  color: var(--danger);
+}
+.action-list .danger:hover {
+  background: var(--danger-soft);
+}
+.action-list .on::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  margin: -3px 2px 0 auto;
+  border-left: 2px solid var(--accent-text);
+  border-bottom: 2px solid var(--accent-text);
+  transform: rotate(-45deg);
+}
+.action-list .icon-btn:disabled {
+  color: var(--fg-disabled);
+  background: transparent;
+}
+.type-hint {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  margin-top: -2px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.type-hint svg {
+  width: 14px;
+  height: 14px;
+}
+.card.typing:focus .type-hint {
+  display: inline-flex;
+}
+.card-note {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  z-index: 6;
+  display: none;
+  width: max-content;
+  /* The note lives in .viewport (a size container): at most the screen's
+     width, which is the viewport height times the screen ratio. */
+  max-width: max(140px, min(260px, calc(min(100cqw, 100cqh * var(--ratio, 0.5)) - 24px)));
+  max-height: 96px;
+  overflow: auto;
+  padding: 6px 10px;
+  transform: translateX(-50%);
+  border-radius: var(--r-md);
+  background: var(--elev);
+  box-shadow: var(--shadow-pop);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.card-note.show {
+  display: block;
+}
+/* No frame yet: the note sits inside the placeholder, under its text. */
+.card:has(img[hidden]) .card-note {
+  bottom: auto;
+  top: 50%;
+  transform: translate(-50%, 20px);
+  /* The placeholder is 88% of the height at 9:19.5, at most 86% wide. */
+  max-width: max(140px, min(260px, calc(min(86cqw, 40.6cqh) - 24px)));
+}
+.card-note.quiet {
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.card-note.err {
+  color: var(--danger);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent),
+    0 8px 24px var(--sh-2);
+}
+.card-drawer {
+  width: min(100%, 520px);
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--field);
+  color: var(--fg-muted);
+  font: 11.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.drop-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: none;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 10%, color-mix(in srgb, var(--surface) 88%, transparent));
+  color: var(--accent-text);
+  font: 600 13px var(--font);
+  pointer-events: none;
+}
+.card.drop-hover .drop-veil {
+  display: grid;
+}
+.card {
+  transition: opacity var(--dur-2);
+}
+.app[data-drag] .card:not(.accepts-apk, .accepts-ipa),
+.app[data-drag="apk"] .card.accepts-ipa,
+.app[data-drag="ipa"] .card.accepts-apk {
+  opacity: 0.38;
+}
+.app[data-drag="apk"] .card.accepts-apk .bezel,
+.app[data-drag="ipa"] .card.accepts-ipa .bezel,
+.app[data-drag="any"] .card:is(.accepts-apk, .accepts-ipa) .bezel {
+  outline: 1.5px dashed var(--accent-line);
+  outline-offset: 5px;
+}

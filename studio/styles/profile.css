@@ -1,0 +1,109 @@
+
+/* Performance panel: one device's CPU, memory and GPU helper, with the
+   last few minutes as a line under each value. */
+.panel .perf-body {
+  gap: 14px;
+}
+.perf-notice {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--elev);
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.perf-notice.err {
+  border-color: transparent;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.perf-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.perf-tile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.perf-tile[hidden] {
+  display: none;
+}
+.perf-label {
+  color: var(--fg);
+  font: 600 14px/20px var(--font);
+}
+.perf-value {
+  color: var(--fg);
+  font: 600 22px/28px var(--font);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--dur-2) var(--ease);
+}
+.perf-sub,
+.perf-range {
+  grid-column: 1 / -1;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.perf-range {
+  color: var(--fg-subtle);
+}
+.perf-range:empty::before {
+  content: "\00a0";
+}
+.perf-spark {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 48px;
+  margin: 6px 0;
+  background: linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 100% 50%;
+  overflow: visible;
+  border-bottom: 1px solid var(--line);
+}
+.perf-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+#perfMem .perf-line {
+  stroke: var(--success);
+}
+.perf-facts {
+  grid-column: 1 / -1;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.perf-facts:not(:has(span:not([hidden]))) {
+  display: none;
+}
+/* An old reading (runner busy or a failed read) is dimmed, not removed. */
+.perf-metrics.stale .perf-value,
+.perf-metrics.stale .perf-line {
+  opacity: 0.55;
+}
+@media (prefers-reduced-motion: reduce) {
+  .perf-value {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .perf-line, #perfMem .perf-line {
+    stroke: CanvasText;
+  }
+}

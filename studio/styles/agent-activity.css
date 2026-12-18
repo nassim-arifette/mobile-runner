@@ -1,0 +1,355 @@
+
+/* Agent panel: Activity and Connect tabs. */
+.agent-panel.has-activity .agent-head {
+  gap: 8px;
+  padding: 10px 10px 10px 12px;
+}
+.tab-live {
+  width: 6px;
+  height: 6px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.activity-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.activity-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 48px;
+  padding: 8px 12px 8px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.activity-agents {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-subtle);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.agent-chip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-chip::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+.agent-chip.busy::before {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+#activityDevice {
+  flex: none;
+  width: auto;
+  max-width: 50%;
+  height: 30px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--field);
+  color: var(--fg);
+  font: 400 12.5px/20px var(--font);
+  text-overflow: ellipsis;
+}
+#activityDevice:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.panel .activity-body {
+  position: relative;
+  gap: 0;
+  padding: 4px 8px 16px;
+}
+.activity-new {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  align-self: center;
+  height: 26px;
+  margin-bottom: -26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--primary-bg);
+  color: var(--on-primary);
+  font: 500 12px/1 var(--font);
+  box-shadow: var(--shadow-pop);
+  animation: presence-in var(--dur-3) var(--ease);
+}
+.activity-list {
+  display: grid;
+}
+.act-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 10px 4px;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 16px;
+}
+.act-group:first-child {
+  padding-top: 8px;
+}
+.act-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-weight: 600;
+}
+.act-group code {
+  flex: none;
+  font: 500 11px/1 var(--mono);
+}
+.act-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  transition: background-color var(--dur-1);
+}
+.act-row:hover {
+  background: var(--hover);
+}
+.act-ico {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--fg-muted);
+}
+.act-ico svg {
+  width: 15px;
+  height: 15px;
+}
+/* R2-17: agent rows use the neutral tile; violet stays for running calls. */
+.act-row.running .act-ico {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.act-row.failed .act-ico {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.act-row.blocked .act-ico {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.act-row.running .act-ico::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 9px;
+  border: 1.5px solid var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.act-row.quiet .act-ico {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.act-row.quiet .act-summary {
+  color: var(--fg-muted);
+}
+.act-main {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.act-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.act-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.act-time {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: 11.5px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.act-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.act-meta > * + *::before {
+  content: "·";
+  margin: 0 6px;
+  color: var(--fg-disabled);
+}
+.act-actor {
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+.act-row.running .act-actor {
+  color: var(--accent-text);
+}
+/* F7: the device as a quiet label in the row, not a heading per change. */
+.act-dev {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  unicode-bidi: plaintext;
+}
+.act-state.failed {
+  color: var(--danger);
+  font-weight: 500;
+}
+.act-state.blocked {
+  color: var(--warning);
+  font-weight: 500;
+}
+.act-state.running {
+  color: var(--accent-text);
+}
+.act-error {
+  margin-top: 2px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.act-copy {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  background: var(--elev);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    var(--shadow-sm);
+  opacity: 0;
+  transition: opacity var(--dur-1);
+}
+.act-row:hover .act-copy,
+.act-row:focus-within .act-copy,
+.act-copy.copied {
+  opacity: 1;
+}
+/* Copy takes the time's place, as row actions do in the sidebar. */
+.act-row:is(:hover, :focus-within):has(.act-copy) .act-time,
+.act-row:has(.act-copy.copied) .act-time {
+  visibility: hidden;
+}
+.activity-gap {
+  padding: 12px 10px 4px;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+.activity-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 48px 24px;
+  text-align: center;
+}
+.activity-empty-title {
+  color: var(--fg);
+  font-weight: 600;
+}
+.activity-empty-text {
+  max-width: 290px;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 19px;
+  text-wrap: pretty;
+}
+.activity-empty .btn {
+  margin-top: 10px;
+}
+.panel .activity-foot {
+  justify-content: flex-start;
+  padding: 9px 18px calc(9px + env(safe-area-inset-bottom));
+}
+.activity-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.activity-status.err {
+  color: var(--warning);
+}
+@media (pointer: coarse) {
+  .act-row {
+    padding-right: 56px;
+  }
+  .act-copy {
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    margin-top: -22px;
+    opacity: 1;
+    background: transparent;
+    box-shadow: none;
+  }
+  .act-row:is(:hover, :focus-within):has(.act-copy) .act-time,
+  .act-row:has(.act-copy.copied) .act-time {
+    visibility: visible;
+  }
+  .presence-btn::after {
+    inset: -13px -6px;
+  }
+}

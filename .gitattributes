@@ -1,0 +1,2 @@
+# Shell launchers are executed by Bash, including from Windows checkouts in WSL.
+*.sh text eol=lf

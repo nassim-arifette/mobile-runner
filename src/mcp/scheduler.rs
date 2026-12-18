@@ -1,0 +1,280 @@
+//! Bounded request queue with FIFO ordering per device and a separate boot limit.
+use super::{err, handle, Dispatch, Response};
+use anyhow::{ensure, Result};
+use serde_json::Value;
+use std::{
+    collections::{HashSet, VecDeque},
+    io::{self, BufRead, Read},
+    sync::{Arc, Condvar, Mutex},
+    thread,
+};
+
+struct Job {
+    request: Value,
+    targets: Vec<String>,
+}
+
+impl Job {
+    fn boots_android(&self) -> bool {
+        matches!(
+            self.request["params"]["name"].as_str(),
+            Some("start_android" | "start_pair")
+        )
+    }
+
+    fn new(request: Value) -> Self {
+        let params = &request["params"];
+        let args = &params["arguments"];
+        let name = params["name"].as_str().unwrap_or_default();
+        let targets = if crate::actions::tool_kind(name) == crate::actions::ToolKind::HostWrite {
+            // Reserve a single queue key for writes to shared host configuration.
+            vec![String::new()]
+        } else {
+            crate::fleet::call_targets(name, args)
+        };
+        Self { request, targets }
+    }
+}
+
+const MAX_PENDING: usize = 32;
+
+#[derive(Default)]
+struct Queue {
+    pending: VecDeque<Job>,
+    busy: HashSet<String>,
+    booting: usize,
+    boot_limit: usize,
+    eof: bool,
+    failure: Option<anyhow::Error>,
+}
+
+impl Queue {
+    // A queued matrix reserves its place on *all* its targets. Never park
+    // workers on a hot target while another target has work ready.
+    fn next_ready(&mut self) -> Option<Job> {
+        let mut blocked = HashSet::new();
+        let index = self.pending.iter().position(|job| {
+            // Waiting boots must not consume the workers needed to interact
+            // with phones that are already running.
+            if (job.boots_android() && self.booting >= self.boot_limit)
+                || job
+                    .targets
+                    .iter()
+                    .any(|key| self.busy.contains(key) || blocked.contains(key))
+            {
+                blocked.extend(&job.targets);
+                false
+            } else {
+                true
+            }
+        })?;
+        let job = self.pending.remove(index)?;
+        self.booting += usize::from(job.boots_android());
+        self.busy.extend(job.targets.iter().cloned());
+        Some(job)
+    }
+}
+
+#[derive(Default)]
+struct Pool {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+impl Pool {
+    fn work(&self, call: &Dispatch<'_>) {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            if queue.failure.is_some() {
+                return;
+            }
+            let Some(job) = queue.next_ready() else {
+                if queue.eof && queue.pending.is_empty() {
+                    return;
+                }
+                queue = self.changed.wait(queue).unwrap();
+                continue;
+            };
+            if queue.pending.len() == MAX_PENDING - 1 {
+                self.changed.notify_all();
+            }
+            drop(queue);
+            let boot = job.boots_android();
+            let result = handle(Some(call), job.request)
+                .map(Response::send)
+                .transpose();
+            queue = self.queue.lock().unwrap();
+            queue.booting -= usize::from(boot);
+            for key in job.targets {
+                queue.busy.remove(&key);
+            }
+            if let Err(e) = result {
+                queue.failure = Some(e);
+            }
+            if !queue.pending.is_empty() || queue.eof || queue.failure.is_some() {
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn read(&self, mut input: impl BufRead) -> Result<()> {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if input
+                .by_ref()
+                .take(1024 * 1024 + 1)
+                .read_until(b'\n', &mut line)?
+                == 0
+            {
+                return Ok(());
+            }
+            ensure!(line.len() <= 1024 * 1024, "MCP frame too large");
+            let Ok(r) = serde_json::from_slice::<Value>(&line) else {
+                err(&Value::Null, -32700, "Parse error").send()?;
+                continue;
+            };
+            if r["method"] != "tools/call" || r.get("id").is_none() {
+                // Protocol messages (especially ping) don't wait on long boots.
+                if let Some(response) = handle(None, r) {
+                    response.send()?;
+                }
+                continue;
+            }
+            let mut queue = self
+                .changed
+                .wait_while(self.queue.lock().unwrap(), |q| {
+                    q.pending.len() >= MAX_PENDING && q.failure.is_none()
+                })
+                .unwrap();
+            if queue.failure.is_some() {
+                return Ok(());
+            }
+            queue.pending.push_back(Job::new(r));
+            self.changed.notify_one();
+        }
+    }
+}
+
+pub fn serve(call: &Dispatch<'_>) -> Result<()> {
+    let count = std::env::var("MOBILE_MCP_WORKERS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let pool = Arc::new(Pool::default());
+    pool.queue.lock().unwrap().boot_limit = crate::android::boot_parallelism().unwrap_or(1);
+    // A client can close stdout while keeping stdin open. Let the worker
+    // failure terminate the session even if the reader is still in read().
+    let input = pool.clone();
+    let reader = thread::spawn(move || {
+        let result = input.read(io::stdin().lock());
+        input.queue.lock().unwrap().eof = true;
+        input.changed.notify_all();
+        result
+    });
+    thread::scope(|scope| {
+        for _ in 1..count {
+            scope.spawn(|| pool.work(call));
+        }
+        pool.work(call);
+    });
+    if let Some(e) = pool.queue.lock().unwrap().failure.take() {
+        return Err(e);
+    }
+    reader.join().unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn configuration_writes_serialize_without_blocking_discovery_or_device_calls() {
+        let mut queue = Queue::default();
+        for name in ["clone_vphone", "create_android_avd", "devices", "tap"] {
+            queue
+                .pending
+                .push_back(Job::new(json!({"params":{"name":name}})));
+        }
+        let next = |queue: &mut Queue| {
+            queue
+                .next_ready()
+                .map(|job| job.request["params"]["name"].clone())
+        };
+        assert_eq!(next(&mut queue), Some(json!("clone_vphone")));
+        assert_eq!(next(&mut queue), Some(json!("devices")));
+        assert_eq!(next(&mut queue), Some(json!("tap")));
+        assert_eq!(next(&mut queue), None);
+        queue.busy.remove("");
+        assert_eq!(next(&mut queue), Some(json!("create_android_avd")));
+    }
+
+    #[test]
+    fn pair_orders_both_devices_and_leaves_other_workers_available() {
+        let mut q = Queue {
+            boot_limit: 1,
+            ..Queue::default()
+        };
+        q.pending.push_back(Job::new(
+            json!({"params":{"name":"start_pair","arguments":{"ios_target":"sim"}}}),
+        ));
+        for target in ["android", "sim", "another"] {
+            q.pending.push_back(Job::new(
+                json!({"params":{"name":"snapshot","arguments":{"target":target}}}),
+            ));
+        }
+        assert_eq!(q.next_ready().unwrap().targets, ["android", "sim"]);
+        assert_eq!(q.booting, 1);
+        assert_eq!(q.next_ready().unwrap().targets, ["another"]);
+        assert!(q.next_ready().is_none());
+    }
+    #[test]
+    fn queued_boot_leaves_a_worker_free_for_active_devices() {
+        let mut q = Queue {
+            boot_limit: 1,
+            ..Queue::default()
+        };
+        for (name, target) in [
+            ("start_android", "a"),
+            ("start_android", "b"),
+            ("screenshot", "b"),
+            ("tap", "c"),
+        ] {
+            q.pending.push_back(Job::new(
+                json!({"params":{"name":name,"arguments":{"target":target}}}),
+            ));
+        }
+        assert_eq!(q.next_ready().unwrap().targets, ["a"]);
+        assert_eq!(q.next_ready().unwrap().targets, ["c"]);
+        assert!(q.next_ready().is_none());
+        q.booting = 0;
+        assert!(q.next_ready().unwrap().boots_android());
+        assert!(q.next_ready().is_none());
+    }
+
+    #[test]
+    fn overlapping_matrices_keep_fifo_without_blocking_other_devices() {
+        let mut q = Queue::default();
+        for targets in [
+            vec!["a"],
+            vec!["a", "b"],
+            vec!["b", "c"],
+            vec!["c"],
+            vec!["d"],
+        ] {
+            q.pending.push_back(Job::new(
+                json!({"params":{"name":"run_matrix","arguments":{"targets":targets}}}),
+            ));
+        }
+        assert_eq!(q.next_ready().unwrap().targets, ["a"]);
+        assert_eq!(q.next_ready().unwrap().targets, ["d"]);
+        assert!(q.next_ready().is_none());
+        q.busy.remove("a");
+        assert_eq!(q.next_ready().unwrap().targets, ["a", "b"]);
+        assert!(q.next_ready().is_none());
+        q.busy.remove("b");
+        assert_eq!(q.next_ready().unwrap().targets, ["b", "c"]);
+    }
+}

@@ -1,0 +1,20 @@
+[
+  {"name":"start_pair","arguments":{"avd":"MobileRunner"}},
+  {"name":"run_matrix","arguments":{
+    "targets":["android","ios"],
+    "steps":[
+      {"name":"wait_ready","arguments":{"timeout_ms":300000}},
+      {"name":"install","only":["android"],"arguments":{"path":"artifacts/counter.apk"}},
+      {"name":"install","only":["ios"],"arguments":{"path":"artifacts/counter.app"}},
+      {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
+      {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":30000}},
+      {"name":"tap_element","arguments":{"label":"Count 0"}},
+      {"name":"wait_for","arguments":{"label":"Count 1","timeout_ms":30000}}
+    ],
+    "snapshot":{"limit":40}
+  }},
+  {"name":"screenshot","arguments":{"target":"android"}},
+  {"name":"screenshot","arguments":{"target":"ios"}},
+  {"name":"stop","arguments":{"target":"android"}},
+  {"name":"stop","arguments":{"target":"ios"}}
+]

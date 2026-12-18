@@ -1,0 +1,386 @@
+
+/* ------------------------------------------------------------ narrow screens */
+@media (max-width: 970px) {
+  .app,
+  .app.collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .main,
+  .app.collapsed .main {
+    grid-column: 1;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 40;
+    width: min(300px, 88vw);
+    visibility: visible;
+    box-shadow: var(--shadow-pop);
+    transition: transform var(--dur-3) var(--ease);
+  }
+  .app.collapsed .sidebar {
+    transform: translateX(-104%);
+    visibility: hidden;
+  }
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    display: block;
+    background: var(--backdrop);
+  }
+  .app.collapsed .scrim {
+    display: none;
+  }
+  .app:not(.collapsed) #toggleSidebar {
+    display: inline-grid;
+  }
+  /* The inspector becomes an overlay instead of a column. */
+  .inspector {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 45;
+    width: min(400px, 100vw);
+    margin: 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: var(--shadow-pop);
+  }
+}
+/* The sidebar has its own New device button and search field; the topbar
+   ones show when it is hidden. */
+@media (min-width: 971px) {
+  .app:not(.collapsed) #newInst,
+  .app:not(.collapsed) #paletteBtn {
+    display: none;
+  }
+}
+/* Nothing to lay out or refresh before a device runs. */
+.app.no-devices .layout-seg,
+.app.no-devices #viewBtn,
+.app.no-devices .top-divider {
+  display: none;
+}
+@media (max-width: 620px) {
+  .stage {
+    padding: 12px;
+  }
+  .topbar {
+    padding: 0 8px;
+  }
+  #matrixBtn span,
+  #newInst span {
+    display: none;
+  }
+  body:has(#inspector:not([hidden])) .empty-box {
+    visibility: hidden;
+  }
+  .test-foot kbd,
+  .run-chip-text {
+    display: none;
+  }
+  .run-chip {
+    padding: 0 8px;
+  }
+  .step-row {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+  #matrixStableTapField {
+    margin-left: 62px;
+  }
+  .panel .test-body {
+    padding: 16px 16px 24px;
+  }
+  .field input,
+  .field select,
+  .field textarea,
+  .search-field input,
+  .step-row input,
+  .num-wrap input,
+  .rename-input,
+  .card .rename-input,
+  #paletteInput,
+  #promptInput {
+    font-size: 16px;
+  }
+  /* Docked panels become a bottom sheet over the device. */
+  .inspector {
+    inset: 12px 0 0 0;
+    width: 100vw;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 16px 16px 0 0;
+    box-shadow:
+      0 0 0 100vmax var(--backdrop),
+      0 -8px 32px var(--sh-2);
+    animation: sheet-up var(--dur-3) var(--ease);
+  }
+  /* Sheets rise from the bottom on phones. */
+  dialog.sheet {
+    width: 100vw;
+    max-width: 100vw;
+    height: min(100dvh - 24px, 760px);
+    max-height: calc(100dvh - 24px);
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+  dialog.sheet[open] {
+    animation: sheet-up var(--dur-3) var(--ease);
+  }
+  /* Compact sheets rise from the bottom too; the palette stays on top,
+     clear of the on-screen keyboard. */
+  dialog.compact:not(.palette) {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: calc(100dvh - 12px);
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+  dialog.compact:not(.palette)[open] {
+    animation: sheet-up var(--dur-3) var(--ease);
+  }
+  dialog.palette {
+    width: calc(100vw - 16px);
+    max-width: none;
+    max-height: calc(100dvh - 16px);
+    margin: 8px auto auto;
+  }
+  .palette-keys {
+    display: none;
+  }
+  /* Without key hints the footer only carries the status line. */
+  .palette-foot:has(.palette-status:empty) {
+    display: none;
+  }
+  .pal-row {
+    height: 44px;
+  }
+  .kind-tabs,
+  .client-seg {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .start-tile {
+    width: 100%;
+  }
+  .sheet-body {
+    padding: 16px 16px 20px;
+  }
+  .sheet-head {
+    padding-left: 16px;
+  }
+  .sheet-foot {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  /* One device at a time: the device tabs choose which. R2-22: the strip
+     fades at an edge that has more tabs past it. */
+  .device-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    height: 44px;
+    padding: 0 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    scrollbar-width: none;
+  }
+  .device-tabs.more-right {
+    -webkit-mask: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+    mask: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+  }
+  .device-tabs.more-left {
+    -webkit-mask: linear-gradient(270deg, #000 calc(100% - 40px), transparent);
+    mask: linear-gradient(270deg, #000 calc(100% - 40px), transparent);
+  }
+  .device-tabs.more-left.more-right {
+    -webkit-mask: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+    mask: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+  }
+  .presence-bar:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 4px 8px 4px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: 12.5px;
+    line-height: 18px;
+    flex: none;
+  }
+  .presence-bar .presence-dot {
+    flex: none;
+  }
+  .presence-bar.live .presence-dot {
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  .presence-bar-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .presence-bar-text strong {
+    font-weight: 600;
+  }
+  .presence-bar-text .pb-name {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .presence-bar .btn {
+    flex: none;
+    height: 32px;
+  }
+  .grid,
+  .grid.fitted,
+  .grid.dense,
+  .grid.spotlight,
+  .grid.spotlight:has(.spotlight-rail) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .spotlight-rail {
+    display: contents;
+  }
+  .grid > .card:not(.current),
+  .spotlight-rail > .card:not(.current) {
+    display: none;
+  }
+  .grid .card.current .viewport {
+    height: max(260px, calc(100cqh - var(--chrome) - var(--pending-h, 0px)));
+  }
+  #count {
+    display: none;
+  }
+  .topbar {
+    gap: 2px;
+  }
+  #viewBtn,
+  #matrixBtn,
+  #newInst {
+    width: 44px;
+    padding: 0;
+  }
+  .device-tabs {
+    height: 45px;
+  }
+}
+/* Phones and touch screens: 44 px touch targets. */
+@media (max-width: 620px), (pointer: coarse) {
+  :root {
+    --ctl-h: 44px;
+    --row-h: 44px;
+    --chrome: 132px;
+  }
+  .icon-btn,
+  .icon-btn.sm,
+  .row-actions .icon-btn.sm {
+    width: 44px;
+    height: 44px;
+  }
+  .card-tools {
+    height: 52px;
+    padding: 4px;
+    border-radius: 14px;
+  }
+  .card-tools > .icon-btn.sm {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+  }
+  /* Menu items are full-width rows, not square icon buttons. */
+  .action-list .icon-btn,
+  .action-list .icon-btn.sm {
+    width: 100%;
+    height: 44px;
+  }
+  .seg > button,
+  .kind-tabs > button,
+  .test-tabs > button {
+    height: 44px;
+    min-width: 44px;
+  }
+  .btn.sm,
+  .row-actions .row-start,
+  .empty-actions .btn,
+  .step-row input,
+  .num-wrap input,
+  .rename-input,
+  .card .rename-input {
+    height: 44px;
+  }
+  details > summary {
+    min-height: 44px;
+  }
+  .check-inline {
+    min-height: 44px;
+    padding-block: 12px;
+  }
+  /* Small chips keep their look and get a 44 px hit area. */
+  .id-chip,
+  .card-result,
+  .run-chip,
+  .palette-esc {
+    position: relative;
+  }
+  .id-chip::after,
+  .card-result::after,
+  .run-chip::after,
+  .palette-esc::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+  .search-field,
+  .field input,
+  .field select,
+  .pop-field select,
+  #promptInput {
+    height: 44px;
+  }
+  .logs-bar select {
+    height: 44px;
+  }
+  .new-btn {
+    height: 44px;
+  }
+  .id-chip {
+    height: 28px;
+  }
+  /* The More menu holds Rename; rows keep Stop and More. */
+  .row-actions [title="Rename"] {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .row-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  /* Touch first: key hints are noise without a keyboard. */
+  .pal-end kbd,
+  .new-btn kbd,
+  .search-field kbd,
+  .palette-btn kbd {
+    display: none;
+  }
+  .dev-end > :not(.row-actions) {
+    display: none;
+  }
+}

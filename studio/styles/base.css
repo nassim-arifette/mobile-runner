@@ -1,0 +1,207 @@
+
+/* ------------------------------------------------------------ tokens */
+:root {
+  color-scheme: light dark;
+  --font: "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Geist Mono", ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+
+  /* Surfaces: neutral graphite, one accent. */
+  --bg: light-dark(#f1f1f3, #0d0e10);
+  --surface: light-dark(#fbfbfc, #131417);
+  --elev: light-dark(#ffffff, #1b1c20);
+  /* Selected segment or tab: lighter than its track in both themes. */
+  --seg-on: light-dark(#ffffff, #2e2f35);
+  --field: light-dark(#ffffff, #17181b);
+  --hover: light-dark(rgb(16 16 24 / 0.045), rgb(255 255 255 / 0.05));
+  --active: light-dark(rgb(16 16 24 / 0.075), rgb(255 255 255 / 0.085));
+  --line: light-dark(rgb(16 16 24 / 0.085), rgb(255 255 255 / 0.075));
+  --line-strong: light-dark(rgb(16 16 24 / 0.14), rgb(255 255 255 / 0.13));
+  --field-border: light-dark(#8a8a94, #6c6c78);
+  --backdrop: light-dark(rgb(20 20 28 / 0.28), rgb(0 0 0 / 0.55));
+
+  --fg: light-dark(#17171a, #ececef);
+  --fg-muted: light-dark(#55555e, #a2a2ab);
+  --fg-subtle: light-dark(#6b6b75, #85858f);
+  --fg-disabled: light-dark(#a6a6ad, #55555d);
+
+  --accent: light-dark(#5b4ee8, #7c6cf6);
+  --accent-text: light-dark(#4f42dc, #aaa0ff);
+  --accent-soft: light-dark(rgb(91 78 232 / 0.1), rgb(124 108 246 / 0.17));
+  --accent-line: light-dark(rgb(91 78 232 / 0.4), rgb(124 108 246 / 0.55));
+  /* Primary buttons are monochrome (white on #18181b 17.7:1, #0c0c0e on
+     #ececf0 16.6:1). Violet is kept for focus, selection, tests and agents. */
+  --primary-bg: light-dark(#18181b, #ececf0);
+  --primary-hover: light-dark(#2e2e34, #d4d4da);
+  --on-primary: light-dark(#ffffff, #0c0c0e);
+  --on-primary-line: light-dark(rgb(255 255 255 / 0.4), rgb(12 12 14 / 0.35));
+  /* Copy buttons morph into this check for a moment. */
+  --check-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+  /* 1 px inside the screen edge, so light and dark screens both meet the frame cleanly. */
+  --screen-line: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.09));
+
+  --success: light-dark(#0e6b42, #3fcf8e);
+  --success-soft: light-dark(rgb(14 107 66 / 0.1), rgb(63 207 142 / 0.13));
+  --warning: light-dark(#8f5200, #f2b14c);
+  --warning-soft: light-dark(rgb(143 82 0 / 0.1), rgb(242 177 76 / 0.13));
+  --danger: light-dark(#b8202f, #ff7a7a);
+  --danger-soft: light-dark(rgb(184 32 47 / 0.09), rgb(255 122 122 / 0.13));
+  --neutral-dot: light-dark(#8a8a94, #73737d);
+
+  /* Phones are dark objects in both themes. */
+  --frame: #08080a;
+  --frame-ring: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.1));
+
+  --sh-1: light-dark(rgb(16 16 28 / 0.06), rgb(0 0 0 / 0.32));
+  --sh-2: light-dark(rgb(16 16 28 / 0.1), rgb(0 0 0 / 0.5));
+  --shadow-sm: 0 1px 2px var(--sh-1);
+  --shadow-pop: 0 0 0 1px var(--line-strong), 0 4px 12px var(--sh-1), 0 16px 40px var(--sh-2);
+  --shadow-device: 0 1px 2px var(--sh-1), 0 12px 32px var(--sh-2);
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  --side-w: 264px;
+  --top-h: 52px;
+  --inspector-w: 380px;
+  --row-h: 34px;
+  --ctl-h: 32px;
+  --chrome: 112px; /* card header, toolbar and gaps around the screen */
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-1: 100ms;
+  --dur-2: 140ms;
+  --dur-3: 180ms;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------------------ base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 13px/20px var(--font);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  accent-color: var(--accent);
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+code,
+kbd,
+pre,
+.mono {
+  font-family: var(--mono);
+}
+code {
+  font-size: 0.92em;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+::selection {
+  background: var(--accent-soft);
+}
+.sr-only {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link {
+  position: absolute;
+  left: 12px;
+  top: -120px; /* far enough that the pop shadow stays off-screen */
+  z-index: 100;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: var(--elev);
+  color: var(--fg);
+  box-shadow: var(--shadow-pop);
+  text-decoration: none;
+  font-weight: 500;
+}
+.skip-link:focus {
+  top: 12px;
+}
+.stage:focus,
+#matrixSummary:focus {
+  outline: none;
+}
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  color: var(--fg-subtle);
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0;
+  white-space: nowrap;
+}

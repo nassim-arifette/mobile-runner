@@ -1,0 +1,454 @@
+
+/* ------------------------------------------------------------ test panel */
+/* #matrixDialog docks in the inspector like Setup: Test and Runs tabs,
+   a guided form, a running view and a results view. */
+.test-head {
+  gap: 8px;
+  padding: 10px 10px 10px 12px;
+}
+.panel .test-head {
+  padding: 10px 10px 10px 12px;
+}
+.head-spacer {
+  flex: 1;
+}
+.test-tabs > button[aria-selected="true"] {
+  background: var(--seg-on);
+  color: var(--fg);
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--shadow-sm);
+}
+.test-tabs > button {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.tab-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--hover);
+  color: var(--fg-muted);
+  font: 500 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.panel .test-body {
+  gap: 20px;
+  padding: 18px 18px 24px;
+}
+#matrixInputs {
+  display: grid;
+  gap: 26px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  counter-reset: tsec;
+}
+.t-group {
+  display: contents;
+}
+.t-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  counter-increment: tsec;
+}
+.t-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 22px;
+  margin: 0;
+  color: var(--fg);
+  font: 600 13px/20px var(--font);
+}
+.t-num {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--fg-muted);
+  font: 600 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.t-num::before {
+  content: counter(tsec);
+}
+.t-title {
+  flex: none;
+}
+.t-aside {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font: 400 12px/18px var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.t-hint {
+  margin: 0;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: 500 12px/18px var(--font);
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+/* 1 Devices */
+.target-list {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.target-list:empty {
+  display: none;
+}
+.target-row {
+  display: grid;
+  grid-template-columns: 16px 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 12px;
+  cursor: pointer;
+  transition: background-color var(--dur-1);
+}
+.target-row + .target-row {
+  border-top: 1px solid var(--line);
+}
+.target-row:hover {
+  background: var(--hover);
+}
+.target-row input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.target-row:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.target-row input:focus-visible {
+  outline: none;
+}
+.target-ico {
+  display: grid;
+  place-items: center;
+  color: var(--fg-muted);
+}
+.target-ico svg {
+  width: 14px;
+  height: 14px;
+}
+.target-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font: 500 13px/20px var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: plaintext;
+}
+.target-row:not(:has(input:checked)) :is(.target-name, .target-ico) {
+  color: var(--fg-subtle);
+}
+.target-id {
+  max-width: 132px;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font: 400 11.5px/18px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 2 Apps */
+.app-block {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.app-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.app-plat {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: 600 13px/20px var(--font);
+}
+.plat-ico {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--fg-muted);
+}
+.plat-ico svg {
+  width: 13px;
+  height: 13px;
+}
+.app-plat .tech:empty {
+  display: none;
+}
+.app-mode > button {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.field-stack {
+  display: grid;
+  gap: 6px;
+}
+.inline-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--fg);
+  font: 500 12.5px/18px var(--font);
+}
+.num-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.num-wrap input {
+  width: 88px;
+  height: 32px;
+  padding: 0 36px 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--r-md);
+  background: var(--field);
+  color: var(--fg);
+  font: 400 13px/20px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.num-wrap input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.num-wrap input:user-invalid {
+  border-color: var(--danger);
+}
+.num-wrap .unit {
+  position: absolute;
+  right: 10px;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* 3 Steps */
+.step-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* The verbs order the steps; the section number is the only numbering. */
+.step-row {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.step-verb {
+  color: var(--fg);
+  font: 500 12.5px/18px var(--font);
+}
+.step-row input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--r-md);
+  background: var(--field);
+  color: var(--fg);
+  font: 400 13px/20px var(--font);
+  transition:
+    border-color var(--dur-1),
+    box-shadow var(--dur-1);
+}
+.step-row input:hover {
+  border-color: var(--fg-muted);
+}
+.step-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.step-row input::placeholder {
+  color: var(--fg-subtle);
+  opacity: 1;
+}
+#matrixStableTapField {
+  margin-left: 68px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--fg-muted);
+}
+#matrixGuidedSteps .t-hint {
+  margin-left: 30px;
+}
+#matrixSteps {
+  min-height: 200px;
+}
+
+/* 4 Evidence and Advanced */
+details.t-evidence > summary {
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+details.t-evidence > summary::-webkit-details-marker,
+details.t-more > summary::-webkit-details-marker {
+  display: none;
+}
+details.t-evidence > summary::after,
+details.t-more > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin: 0 4px 2px 2px;
+  border-right: 1.5px solid var(--fg-subtle);
+  border-bottom: 1.5px solid var(--fg-subtle);
+  transform: rotate(45deg);
+  transition: transform var(--dur-2) var(--ease);
+}
+details.t-evidence[open] > summary::after,
+details.t-more[open] > summary::after {
+  transform: rotate(225deg);
+  margin-bottom: -2px;
+}
+details.t-evidence > summary:hover .t-aside {
+  color: var(--fg-muted);
+}
+.t-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+details.t-evidence .t-body {
+  margin-left: 30px;
+}
+details.t-more {
+  margin-top: -6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+details.t-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  color: var(--fg-muted);
+  font: 500 12.5px/20px var(--font);
+  list-style: none;
+  cursor: pointer;
+}
+details.t-more > summary:hover {
+  color: var(--fg);
+}
+.adv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.adv-text {
+  display: grid;
+  min-width: 0;
+}
+.adv-title {
+  font: 500 12.5px/18px var(--font);
+}
+.adv-sub {
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+#matrixManualCopy textarea {
+  min-height: 160px;
+}
+
+/* Status strip and footer */
+.test-status {
+  order: 2;
+  flex: none;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.test-status:empty {
+  display: none;
+}
+.test-status.test-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.test-foot {
+  gap: 8px;
+}
+.panel .test-foot {
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom)) 10px;
+}
+.foot-gap {
+  flex: 1;
+}
+.test-foot .btn.primary kbd {
+  margin-left: 2px;
+  height: 17px;
+  font-size: 10px;
+}
+#submitMatrix {
+  min-width: 132px;
+}
+#submitMatrix:disabled kbd {
+  display: none;
+}
+#matrixBtn[aria-expanded="true"] {
+  background: var(--active);
+  border-color: var(--line-strong);
+}

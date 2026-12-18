@@ -1,0 +1,520 @@
+      <aside class="inspector" id="inspector" aria-label="Inspector" hidden>
+        <dialog id="setupDialog" class="panel" aria-labelledby="setupTitle">
+          <header class="sheet-head">
+            <h2 id="setupTitle" tabindex="-1">Setup</h2>
+            <button type="button" class="icon-btn sm close" id="closeSetup" title="Close" aria-label="Close Setup">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="sheet-body">
+            <p class="panel-lead" id="setupSummary">What this computer can run. Checks run only when you click them.</p>
+            <section class="engine-group" aria-labelledby="setupAndroidHead">
+              <h3 class="group-title" id="setupAndroidHead">Android</h3>
+              <div class="engine-list">
+                <div class="engine-row" id="rowAndroid" data-state="unchecked">
+                  <span class="engine-ico" data-icon="android"></span>
+                  <div class="engine-body">
+                    <div class="engine-line">
+                      <span class="engine-title">Android emulator</span>
+                      <span class="badge neutral" id="stAndroid">Not checked</span>
+                    </div>
+                    <p class="engine-sub"><span class="tech">AVD</span><span id="subAndroid">Checking this computer…</span></p>
+                    <div class="cmd" id="cmdAndroid" hidden><code>mobile-runner setup android</code><button type="button" class="icon-btn sm copy" data-copy="mobile-runner setup android" title="Copy command" aria-label="Copy command"></button></div>
+                    <div class="engine-actions"><button type="button" class="btn sm engine-main" id="setupCreateAndroid">Create emulator</button></div>
+                  </div>
+                </div>
+                <div class="engine-row" id="rowAdb" data-state="unchecked">
+                  <span class="engine-ico" data-icon="usb"></span>
+                  <div class="engine-body">
+                    <div class="engine-line">
+                      <span class="engine-title">Android over USB</span>
+                      <span class="badge neutral" id="stAdb">Not checked</span>
+                    </div>
+                    <p class="engine-sub"><span class="tech">ADB</span><span id="subAdb">Checking this computer…</span></p>
+                    <div class="cmd" id="cmdAdb" hidden><code>mobile-runner setup android</code><button type="button" class="icon-btn sm copy" data-copy="mobile-runner setup android" title="Copy command" aria-label="Copy command"></button></div>
+                    <div class="engine-actions"><button type="button" class="btn sm engine-main" id="setupAdb">Connect</button></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="engine-group" aria-labelledby="setupIosHead">
+              <h3 class="group-title" id="setupIosHead">iPhone</h3>
+              <div class="engine-list">
+                <div class="engine-row" id="rowIphone" data-state="unchecked">
+                  <span class="engine-ico" data-icon="apple"></span>
+                  <div class="engine-body">
+                    <div class="engine-line">
+                      <span class="engine-title" id="setupIphoneTitle">iPhone VM</span>
+                      <span class="badge neutral" id="stIphone">Not checked</span>
+                    </div>
+                    <p class="engine-sub"><span class="tech" id="techIphone">vphone</span><span id="subIphone">Checking this computer…</span></p>
+                    <div class="cmd" id="cmdIphone" hidden><code>mobile-runner setup ios</code><button type="button" class="icon-btn sm copy" data-copy="mobile-runner setup ios" title="Copy command" aria-label="Copy command"></button></div>
+                    <div class="engine-actions"><button type="button" class="btn sm engine-main" id="setupIphone">Open guide</button></div>
+                  </div>
+                </div>
+                <div class="engine-row" id="rowX86sim" data-state="unchecked">
+                  <span class="engine-ico" data-icon="apple"></span>
+                  <div class="engine-body">
+                    <div class="engine-line">
+                      <span class="engine-title">iPhone simulator</span>
+                      <span class="badge neutral" id="stX86sim">Not checked</span>
+                    </div>
+                    <p class="engine-sub"><span class="tech" id="techX86sim">x86Sim</span><span id="subX86sim">Checking this computer…</span></p>
+                    <div class="engine-guide" id="x86simGuide" hidden>
+                      <div class="cmd"><code>mobile-runner setup x86sim</code><button type="button" class="icon-btn sm copy" data-copy="mobile-runner setup x86sim" title="Copy command" aria-label="Copy command"></button></div>
+                      <p>Or set <code>MOBILE_X86SIM_BIN</code> to your x86Sim executable in Linux or WSL 2, then restart Studio. The engine needs a separately prepared phone.</p>
+                    </div>
+                    <div class="engine-actions">
+                      <button type="button" class="btn sm engine-main" id="setupX86sim" aria-controls="x86simGuide">Start</button>
+                    </div>
+                    <details class="disclosure engine-more" id="x86simMore" hidden>
+                      <summary>More checks</summary>
+                      <div class="engine-more-body">
+                        <button type="button" class="btn sm" id="inspectBuildBtn" hidden>Inspect an iOS build</button>
+                        <div class="engine-check" id="x86simCheck"></div>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+                <div class="engine-row" id="rowIsim" data-state="unchecked">
+                  <span class="engine-ico" data-icon="apple"></span>
+                  <div class="engine-body">
+                    <div class="engine-line">
+                      <span class="engine-title">iOS compatibility check</span>
+                      <span class="badge neutral" id="stIsim">Not checked</span>
+                    </div>
+                    <p class="engine-sub"><span class="tech">isim · not real iOS</span><span id="subIsim">Checking this computer…</span></p>
+                    <div class="engine-guide" id="isimGuide" hidden>
+                      <p>Set <code>MOBILE_ISIM_BIN</code> to the isim executable in Linux or WSL 2, then restart Studio.</p>
+                      <p id="isimGuideHint"></p>
+                    </div>
+                    <div class="engine-actions"><button type="button" class="btn sm engine-main" id="setupIsim" aria-controls="isimGuide">Start</button></div>
+                  </div>
+                </div>
+                <div class="engine-row" id="rowAppium" data-state="unchecked">
+                  <span class="engine-ico" data-icon="server"></span>
+                  <div class="engine-body">
+                    <div class="engine-line">
+                      <span class="engine-title">iPhone via Appium</span>
+                      <span class="badge neutral" id="stAppium">Not checked</span>
+                    </div>
+                    <p class="engine-sub"><span class="tech">Appium · XCUITest</span><span id="subAppium">Checking this computer…</span></p>
+                    <div class="engine-actions"><button type="button" class="btn sm engine-main" id="setupRemote">Connect</button></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+          <footer class="sheet-foot">
+            <button type="button" class="btn ghost foot-left" id="setupAgent">
+              <svg viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2" /><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" /></svg>
+              Connect an AI agent
+            </button>
+            <button type="button" class="btn" id="setupRescan">
+              <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg>
+              Rescan
+            </button>
+          </footer>
+        </dialog>
+        <dialog id="vphoneDialog" class="panel" aria-labelledby="vphoneTitle">
+          <header class="sheet-head">
+            <button type="button" class="icon-btn sm back" id="backVphone" title="Back to Setup" aria-label="Back to Setup">
+              <svg viewBox="0 0 24 24"><path d="m14.5 18-6-6 6-6" /></svg>
+            </button>
+            <h2 id="vphoneTitle" tabindex="-1">iPhone VM <span class="title-tech">vphone</span></h2>
+            <button type="button" class="icon-btn sm close" id="closeVphone" title="Close" aria-label="Close">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="sheet-body">
+            <p class="panel-lead">
+              Studio shows the virtual iPhone's screen, sends your taps, and installs and opens
+              <code>.ipa</code> apps directly. <span class="muted">Screen and touch go through QMP, apps through
+              <code>vphoned</code>.</span>
+            </p>
+            <dl class="kv" id="vphoneStatus"></dl>
+            <div class="check-box" id="vphoneCheck"></div>
+            <div class="hint-box" id="linuxVphoneHint" hidden></div>
+            <section class="engine-group">
+              <h3 class="group-title">Set up a VM</h3>
+              <ol class="steps">
+                <li>
+                  <p>On Windows, install vphone-windows. Then run this command and follow its engine checks.</p>
+                  <div class="cmd"><code>mobile-runner setup ios</code><button type="button" class="icon-btn sm copy" data-copy="mobile-runner setup ios" title="Copy command" aria-label="Copy command"></button></div>
+                </li>
+                <li><p>Prepare an iOS VM (<code>Disk.img</code>) with <code>vphone-linux</code> or <code>vphone-windows</code>. A Vulkan GPU is required.</p></li>
+                <li><p>Place the VM folder in <code>vphone/vms/&lt;name&gt;/</code> or set <code>MOBILE_VPHONE_VMS</code>. It then appears in the sidebar under Ready to start.</p></li>
+              </ol>
+            </section>
+          </div>
+          <footer class="sheet-foot">
+            <button type="button" class="btn" id="vphoneAttachBtn">Attach to a running VM</button>
+            <button type="button" class="btn primary" id="vphoneBootBtn">Start a VM</button>
+          </footer>
+        </dialog>
+        <dialog id="inspectBuildDialog" class="panel" aria-labelledby="inspectTitle">
+          <form id="inspectBuildForm" class="sheet-form">
+            <header class="sheet-head">
+              <button type="button" class="icon-btn sm back" id="backInspect" title="Back to Setup" aria-label="Back to Setup">
+                <svg viewBox="0 0 24 24"><path d="m14.5 18-6-6 6-6" /></svg>
+              </button>
+              <h2 id="inspectTitle" tabindex="-1">Inspect an iOS build</h2>
+              <button type="button" class="icon-btn sm close" id="closeInspect" title="Close" aria-label="Close">
+                <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+              </button>
+            </header>
+            <div class="sheet-body">
+              <p class="panel-lead">See which platforms a build targets before you test it. Nothing is installed or launched.</p>
+              <label class="field">Local build path
+                <input required id="inspectBuildPath" placeholder="Build.ipa or MyApp.xcarchive" spellcheck="false" autocomplete="off" />
+              </label>
+              <div class="hint-box">Use a trusted local build. x86Sim reads its metadata and may unpack an archive. No iOS runtime is needed.</div>
+              <div id="inspectBuildReport" class="host-report" aria-live="polite" hidden></div>
+            </div>
+            <footer class="sheet-foot">
+              <button type="submit" class="btn primary" id="inspectBuildSubmit">Inspect build</button>
+            </footer>
+          </form>
+        </dialog>
+        <dialog id="mcpDialog" class="panel agent-panel" aria-labelledby="mcpTitle" data-tab="connect">
+          <header class="sheet-head agent-head">
+            <h2 id="mcpTitle" tabindex="-1">Connect an AI agent</h2>
+            <div class="seg test-tabs agent-tabs" id="agentTabs" role="tablist" aria-label="AI agent" hidden>
+              <button type="button" role="tab" id="activityTab" data-tab="activity" aria-selected="false" aria-controls="activityView" tabindex="-1">Activity<span class="tab-live" id="activityLive" aria-hidden="true" hidden></span></button>
+              <button type="button" role="tab" id="connectTab" data-tab="connect" aria-selected="true" aria-controls="connectView">Connect</button>
+            </div>
+            <span class="head-spacer" id="agentHeadSpacer" hidden></span>
+            <button type="button" class="icon-btn sm close" id="closeMcp" title="Close" aria-label="Close">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="activity-view" id="activityView" role="tabpanel" aria-labelledby="activityTab" hidden>
+            <div class="activity-tools">
+              <p class="activity-agents" id="activityAgents"></p>
+              <select id="activityDevice" aria-label="Show activity for" title="Show activity for">
+                <option value="">All devices</option>
+              </select>
+            </div>
+            <div class="sheet-body activity-body" id="activityScroll">
+              <button type="button" class="activity-new" id="activityNew" hidden></button>
+              <div class="activity-list" id="activityList" role="log" aria-label="Agent activity, newest first" aria-live="off" tabindex="-1"></div>
+              <div class="activity-empty" id="activityEmpty" hidden>
+                <p class="activity-empty-title" id="activityEmptyTitle">No agent activity yet</p>
+                <p class="activity-empty-text" id="activityEmptyText">When Claude Code or another agent uses a device, each call shows up here as it happens.</p>
+                <button type="button" class="btn sm" id="activityConnect">Connect an agent</button>
+              </div>
+            </div>
+            <footer class="sheet-foot activity-foot">
+              <span class="activity-status" id="activityStatus"></span>
+            </footer>
+          </div>
+          <div class="sheet-body" id="connectView" role="tabpanel" aria-labelledby="connectTab">
+            <p class="panel-lead">Claude Code, Codex, Cursor or any MCP client can drive the devices you see here.</p>
+            <ol class="agent-steps">
+              <li>
+                <h3>Choose your client</h3>
+                <div class="seg client-seg" id="mcpClients" role="group" aria-label="Agent client">
+                  <button type="button" data-client="claude" aria-pressed="true">Claude Code</button>
+                  <button type="button" data-client="codex" aria-pressed="false">Codex</button>
+                  <button type="button" data-client="cursor" aria-pressed="false">Cursor</button>
+                  <button type="button" data-client="other" aria-pressed="false">Other</button>
+                </div>
+              </li>
+              <li>
+                <h3>Add the configuration</h3>
+                <p class="step-text" id="mcpWhere"></p>
+                <div class="code-wrap">
+                  <pre class="code-box" id="mcpCode" aria-describedby="mcpSecret">Loading…</pre>
+                  <div class="code-tools">
+                    <button type="button" class="btn sm ghost" id="mcpReveal" aria-pressed="false">
+                      <svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.75" /></svg>
+                      <span>Reveal token</span>
+                    </button>
+                    <button type="button" class="btn sm" id="copyMcpBtn">
+                      <svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2" /></svg>
+                      <span>Copy configuration</span>
+                    </button>
+                  </div>
+                </div>
+                <p class="step-note" id="mcpSecret">It contains this session's private token, hidden above. Don't share it. Restarting Studio creates a new one.</p>
+                <p class="step-note err" id="mcpStatus" role="status"></p>
+              </li>
+              <li>
+                <h3>Check that it works</h3>
+                <p class="step-text">Restart the agent with Studio still open, then ask:</p>
+                <blockquote class="prompt-box" id="mcpPrompt"></blockquote>
+                <div class="step-actions">
+                  <button type="button" class="btn sm" id="copyPrompt">
+                    <svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2" /></svg>
+                    <span>Copy prompt</span>
+                  </button>
+                </div>
+              </li>
+            </ol>
+            <section class="engine-group" aria-labelledby="mcpDevicesHead">
+              <h3 class="group-title" id="mcpDevicesHead">Running devices</h3>
+              <div class="agent-devices" id="mcpDevices"></div>
+            </section>
+          </div>
+        </dialog>
+        <dialog id="logsDialog" class="panel logs-panel" aria-labelledby="logsTitle">
+          <header class="sheet-head">
+            <h2 id="logsTitle" tabindex="-1">Device logs</h2>
+            <button type="button" class="icon-btn sm close" id="closeLogs" title="Close" aria-label="Close device logs">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="logs-tools">
+            <p class="logs-device"><span id="logsDevice" dir="auto"></span><code id="logsTarget"></code></p>
+            <label class="field logs-process" id="logsProcessField" hidden>App process name
+              <input id="logsProcess" placeholder="MyApp" spellcheck="false" autocomplete="off" aria-describedby="logsProcessHint" />
+              <span class="field-hint" id="logsProcessHint">iPhone VM logs come from one app process, sampled for 2 seconds.</span>
+            </label>
+            <div class="logs-bar">
+              <label class="search-field logs-filter">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
+                <input id="logsFilter" type="search" placeholder="Filter lines" autocomplete="off" spellcheck="false" aria-label="Filter log lines" />
+              </label>
+              <select id="logsLines" aria-label="Lines to read" title="Lines to read">
+                <option value="80">80 lines</option>
+                <option value="200">200 lines</option>
+                <option value="500">500 lines</option>
+                <option value="1000">1,000 lines</option>
+              </select>
+              <button type="button" class="icon-btn sm" id="logsRefresh" title="Read the logs again" aria-label="Read the logs again">
+                <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="sheet-body logs-body">
+            <pre class="logs-box" id="logsBox" tabindex="0" aria-label="Log lines" aria-describedby="logsStatus"></pre>
+            <p class="logs-empty" id="logsEmpty" hidden></p>
+          </div>
+          <footer class="sheet-foot logs-foot">
+            <span class="logs-status" id="logsStatus" role="status"></span>
+            <button type="button" class="btn sm" id="logsCopy" disabled>
+              <svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2" /></svg>
+              <span>Copy lines</span>
+            </button>
+          </footer>
+        </dialog>
+        <dialog id="perfDialog" class="panel perf-panel" aria-labelledby="perfTitle" aria-describedby="perfLead">
+          <header class="sheet-head">
+            <h2 id="perfTitle" tabindex="-1">Performance</h2>
+            <button type="button" class="icon-btn sm close" id="closePerf" title="Close" aria-label="Close performance">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="logs-tools">
+            <p class="logs-device"><span id="perfDevice" dir="auto"></span><code id="perfTarget"></code></p>
+          </div>
+          <div class="sheet-body perf-body">
+            <p class="panel-lead" id="perfLead">CPU and memory used by this device on the host. GPU helper memory is shown separately.</p>
+            <p class="perf-notice" id="perfNotice">Measuring…</p>
+            <section class="perf-metrics" id="perfMetrics" aria-label="Resource use" hidden>
+              <div class="perf-tile" id="perfCpu">
+                <span class="perf-label">CPU</span>
+                <span class="perf-value" id="perfCpuValue">–</span>
+                <span class="perf-sub" id="perfCpuSub"></span>
+                <svg class="perf-spark" id="perfCpuSpark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"></svg>
+                <span class="perf-range" id="perfCpuRange"></span>
+              </div>
+              <div class="perf-tile" id="perfMem">
+                <span class="perf-label">Memory</span>
+                <span class="perf-value" id="perfMemValue">–</span>
+                <span class="perf-sub" id="perfMemSub"></span>
+                <svg class="perf-spark" id="perfMemSpark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"></svg>
+                <span class="perf-range" id="perfMemRange"></span>
+              </div>
+              <div class="perf-tile" id="perfGpu" title="Host memory of the GPU helper process, not video memory." hidden>
+                <span class="perf-label">GPU helper</span>
+                <span class="perf-value" id="perfGpuValue">–</span>
+                <span class="perf-sub" id="perfGpuSub"></span>
+                <svg class="perf-spark" id="perfGpuSpark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"></svg>
+                <span class="perf-range" id="perfGpuRange"></span>
+              </div>
+              <p class="perf-facts"><span id="perfProcesses" hidden></span><span id="perfWindow" hidden></span></p>
+            </section>
+          </div>
+          <footer class="sheet-foot logs-foot">
+            <span class="logs-status" id="perfStatus"></span>
+          </footer>
+        </dialog>
+        <dialog id="matrixDialog" class="panel test-panel" aria-labelledby="matrixTitle" data-view="form">
+          <form id="matrixForm" class="sheet-form" autocomplete="off">
+            <header class="sheet-head test-head">
+              <h2 id="matrixTitle" class="sr-only">Test</h2>
+              <div class="seg test-tabs" id="testTabs" role="tablist" aria-label="Test panel">
+                <button type="button" role="tab" id="testTab" data-tab="test" aria-selected="true" aria-controls="testView">Test</button>
+                <button type="button" role="tab" id="runsTab" data-tab="runs" aria-selected="false" aria-controls="runsView" tabindex="-1">Runs<span class="tab-count" id="runsCount" hidden></span></button>
+              </div>
+              <span class="head-spacer"></span>
+              <button type="button" class="icon-btn sm close" id="cancelMatrix" title="Close" aria-label="Close the test panel">
+                <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+              </button>
+            </header>
+            <div class="sheet-body test-body" id="testView" role="tabpanel" aria-labelledby="testTab">
+              <section class="report" id="matrixReport" hidden aria-labelledby="matrixSummary">
+                <div class="report-head">
+                  <span class="report-ico" id="matrixReportIcon" aria-hidden="true"></span>
+                  <div class="report-titles">
+                    <h3 id="matrixSummary" tabindex="-1"></h3>
+                    <p class="report-meta" id="matrixRunMeta"></p>
+                  </div>
+                </div>
+                <p class="run-note" id="matrixRunNote" title="Each device runs every step without interruption, so its screen pauses until it finishes. Results appear when the last device is done." hidden>Screens pause while each device runs its steps.</p>
+                <div class="step-grid-wrap" id="matrixGrid" hidden></div>
+                <div class="result-list" id="matrixRows"></div>
+                <div class="matrix-path" id="matrixPath" hidden>
+                  <span class="path-label">Report saved on this computer</span>
+                  <code id="matrixReportPath"></code>
+                  <button type="button" class="btn sm" id="copyReportPath">Copy path</button>
+                </div>
+                <p class="report-warn" id="matrixReportError" hidden></p>
+                <details class="disclosure raw-details" id="matrixDetails">
+                  <summary>Details</summary>
+                  <pre class="code-box" id="matrixRawResult"></pre>
+                </details>
+              </section>
+              <fieldset id="matrixInputs">
+                <legend class="sr-only">Test setup</legend>
+                <section class="t-section" id="matrixDevices" aria-labelledby="matrixDevicesHead">
+                  <h3 class="t-head" id="matrixDevicesHead"><span class="t-num" aria-hidden="true"></span><span class="t-title">Devices</span><span class="t-aside" id="matrixTargetCount"></span></h3>
+                  <div class="target-list" id="matrixTargets" role="group" aria-labelledby="matrixDevicesHead"></div>
+                </section>
+                <div class="t-group" id="matrixBuilds">
+                  <section class="t-section" id="matrixApps" aria-labelledby="matrixAppsHead">
+                    <h3 class="t-head" id="matrixAppsHead"><span class="t-num" aria-hidden="true"></span><span class="t-title">Apps</span></h3>
+                    <div class="app-block" id="matrixAndroid">
+                      <div class="app-line">
+                        <span class="app-plat" id="matrixAndroidPlat"><span class="plat-ico android" aria-hidden="true"></span>Android</span>
+                        <div class="seg app-mode" role="group" aria-labelledby="matrixAndroidPlat">
+                          <button type="button" id="matrixAndroidInstalled" data-mode="installed" aria-pressed="true">Installed app</button>
+                          <button type="button" id="matrixAndroidBuild" data-mode="build" aria-pressed="false">Local build</button>
+                        </div>
+                      </div>
+                      <label class="field">Package name
+                        <input id="matrixAndroidId" placeholder="com.example.app" spellcheck="false" autocomplete="off" />
+                      </label>
+                      <label class="field" id="matrixAndroidPathField" hidden>APK file
+                        <input id="matrixAndroidPath" placeholder="C:\builds\app-debug.apk" spellcheck="false" autocomplete="off" />
+                      </label>
+                    </div>
+                    <div class="app-block" id="matrixIos">
+                      <div class="app-line">
+                        <span class="app-plat" id="matrixIosPlat"><span class="plat-ico apple" aria-hidden="true"></span>iPhone<span class="tech" id="matrixIosEngines"></span></span>
+                        <div class="seg app-mode" role="group" aria-labelledby="matrixIosPlat">
+                          <button type="button" id="matrixIosInstalled" data-mode="installed" aria-pressed="true">Installed app</button>
+                          <button type="button" id="matrixIosBuild" data-mode="build" aria-pressed="false">Local build</button>
+                        </div>
+                      </div>
+                      <label class="field">Bundle ID
+                        <input id="matrixIosId" placeholder="com.example.app" spellcheck="false" autocomplete="off" />
+                      </label>
+                      <div class="field-stack" id="matrixIosPathField" hidden>
+                        <label class="field">Build
+                          <input id="matrixIosPath" placeholder="MyApp.app" spellcheck="false" autocomplete="off" aria-describedby="matrixIosHint" />
+                        </label>
+                        <p class="field-hint" id="matrixIosHint"></p>
+                      </div>
+                      <label class="inline-field" id="matrixReadyField" hidden>
+                        <span class="inline-label">Wait for the iPhone VM to be ready</span>
+                        <span class="num-wrap"><input id="matrixReadyMinutes" type="number" min="1" max="90" step="1" required disabled title="1 to 90 minutes" /><span class="unit" aria-hidden="true">min</span></span>
+                      </label>
+                    </div>
+                  </section>
+                  <section class="t-section" id="matrixGuidedSteps" aria-labelledby="matrixStepsHead">
+                    <h3 class="t-head" id="matrixStepsHead"><span class="t-num" aria-hidden="true"></span><span class="t-title">Steps</span><span class="t-aside">Each one is optional</span></h3>
+                    <ol class="step-list">
+                      <li><label class="step-row"><span class="step-verb">Wait for</span><input id="matrixBefore" placeholder="Text on screen" spellcheck="false" autocomplete="off" /></label></li>
+                      <li><label class="step-row"><span class="step-verb">Tap</span><input id="matrixTap" placeholder="Button label" spellcheck="false" autocomplete="off" /></label></li>
+                      <li><label class="step-row"><span class="step-verb">Expect</span><input id="matrixExpected" placeholder="Text that should appear" spellcheck="false" autocomplete="off" /></label></li>
+                    </ol>
+                    <label class="check-inline" id="matrixStableTapField" hidden>
+                      <input type="checkbox" id="matrixStableTap" />
+                      <span>On Android, wait until the tap target is clickable and stable for 400 ms</span>
+                    </label>
+                    <p class="t-hint">Use text that appears in every selected app. The app launches first.</p>
+                  </section>
+                </div>
+                <section class="t-section" id="matrixJson" hidden aria-labelledby="matrixJsonHead">
+                  <h3 class="t-head" id="matrixJsonHead"><span class="t-num" aria-hidden="true"></span><span class="t-title">Steps</span><span class="t-aside"><button type="button" class="link-btn" id="matrixJsonBack">Use guided steps</button></span></h3>
+                  <label class="field"><span class="sr-only">Steps as JSON</span><textarea id="matrixSteps" spellcheck="false" rows="12">
+[
+  {"name": "press_key", "arguments": {"key": "home"}}
+]</textarea>
+                  </label>
+                  <p class="t-hint">A JSON array of steps, as in a CLI scenario. Add "only" to a step to run it on some devices.</p>
+                </section>
+                <details class="t-section t-evidence" id="matrixEvidenceDetails">
+                  <summary class="t-head"><span class="t-num" aria-hidden="true"></span><span class="t-title">Evidence</span><span class="t-aside" id="matrixEvidenceSummary">Screenshots on failure · logs off</span></summary>
+                  <div class="t-body" id="matrixEvidenceRow">
+                    <label class="field">Screenshots and step timings
+                      <select id="matrixEvidence">
+                        <option value="failure">On failure</option>
+                        <option value="always">Every run</option>
+                        <option value="off">Off</option>
+                      </select>
+                    </label>
+                    <label class="check-inline"><input type="checkbox" id="matrixLogs" /><span>Include device logs</span></label>
+                    <p class="t-hint">Reports stay on this computer. Screenshots and logs may contain sensitive data.</p>
+                  </div>
+                </details>
+                <details class="t-more" id="matrixMore">
+                  <summary>Advanced</summary>
+                  <div class="t-body">
+                    <div class="adv-row">
+                      <div class="adv-text">
+                        <span class="adv-title" id="matrixModeLabel">Step editor</span>
+                        <span class="adv-sub">Write JSON steps for swipes, typing, keys and more.</span>
+                      </div>
+                      <div class="seg" role="group" aria-labelledby="matrixModeLabel">
+                        <button type="button" class="on" id="matrixGuided" aria-pressed="true">Guided</button>
+                        <button type="button" id="matrixAdvanced" aria-pressed="false">JSON</button>
+                      </div>
+                    </div>
+                    <label class="field" id="matrixProcessField" hidden>vphone process name for logs
+                      <input id="matrixProcess" placeholder="MyApp" spellcheck="false" autocomplete="off" />
+                    </label>
+                  </div>
+                </details>
+              </fieldset>
+              <label class="field" id="matrixManualCopy" hidden>Copy the scenario manually
+                <textarea id="matrixScenario" readonly></textarea>
+              </label>
+            </div>
+            <div class="sheet-body runs-body" id="runsView" role="tabpanel" aria-labelledby="runsTab" hidden>
+              <div class="runs-list" id="matrixRuns" role="list"></div>
+              <div class="runs-empty" id="runsEmpty">
+                <strong>No runs yet</strong>
+                <p>Runs from this window appear here, newest first, until you close Studio. The last 10 are kept.</p>
+                <div class="smoke">
+                  <button type="button" class="btn sm" id="smokeTest" aria-describedby="smokeHint">
+                    <svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.5-7.2a.8.8 0 0 0 0-1.4L8.2 4.1A.8.8 0 0 0 7 4.8Z" /></svg>
+                    <span>Try a 1-step smoke test</span>
+                  </button>
+                  <p class="smoke-hint" id="smokeHint">Checks that each running device is ready and saves a screenshot of it. Nothing is installed, tapped or typed.</p>
+                </div>
+              </div>
+            </div>
+            <div class="test-status" id="matrixStatus" role="status"></div>
+            <footer class="sheet-foot test-foot" id="matrixFoot">
+              <button type="button" class="btn ghost" id="copyScenario" title="Copy a scenario for mobile-runner run --join">
+                <svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2" /></svg>
+                <span>Copy scenario</span>
+              </button>
+              <button type="button" class="btn ghost" id="editTest" hidden>
+                <svg viewBox="0 0 24 24"><path d="m14.5 18-6-6 6-6" /></svg>
+                <span>Edit test</span>
+              </button>
+              <span class="foot-gap"></span>
+              <button type="button" class="btn" id="runAgain" hidden>Run again</button>
+              <button type="button" class="btn" id="rerunFailed" hidden>Rerun failed</button>
+              <button type="submit" class="btn primary" id="submitMatrix">
+                <span id="submitMatrixLabel">Run test</span>
+                <kbd class="kbd-mod" aria-hidden="true">Ctrl ↵</kbd>
+              </button>
+            </footer>
+          </form>
+        </dialog>
+      </aside>

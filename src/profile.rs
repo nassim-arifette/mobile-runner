@@ -1,0 +1,212 @@
+//! Host cost of a running device. A source lives exactly as long as its
+//! session. Sampling never needs the runner lock or sends a device action.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+mod x86sim;
+
+use serde::Serialize;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(crate) enum Source {
+    Pending,
+    Unavailable,
+    Process(Process),
+    Phone { name: String, since: Instant },
+}
+
+impl Source {
+    pub(crate) fn process(pid: Option<u32>) -> Self {
+        match pid {
+            Some(pid) => Self::Process(Process {
+                pid,
+                last: Mutex::default(),
+            }),
+            None => Self::Unavailable,
+        }
+    }
+
+    pub(crate) fn phone(name: String) -> Self {
+        Self::Phone {
+            name,
+            since: Instant::now(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Profiler {
+    phones: x86sim::Phones,
+}
+
+impl Profiler {
+    /// Called only on a bounded background worker. Contending clients skip
+    /// a tick instead of queuing more measurements behind a slow device.
+    pub(crate) fn read(&self, source: &Source) -> Reading {
+        match source {
+            Source::Pending => Reading::empty("pending"),
+            Source::Unavailable => Reading::empty("unavailable"),
+            Source::Process(p) => p.read(measure),
+            Source::Phone { name, since } => self.phones.read(name, *since),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Reading {
+    state: &'static str,
+    sampled_at_ms: Option<u64>,
+    cpu_pct: Option<f64>,
+    memory_mib: Option<f64>,
+    memory_kind: Option<&'static str>,
+    gpu_helper_mib: Option<f64>,
+    gpu_shared_by: Option<usize>,
+    processes: Option<usize>,
+}
+
+impl Reading {
+    pub(crate) fn empty(state: &'static str) -> Self {
+        Self {
+            state,
+            sampled_at_ms: None,
+            cpu_pct: None,
+            memory_mib: None,
+            memory_kind: None,
+            gpu_helper_mib: None,
+            gpu_shared_by: None,
+            processes: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+use linux::measure;
+#[cfg(windows)]
+use windows::measure;
+#[cfg(not(any(windows, target_os = "linux")))]
+fn measure(_: u32) -> Option<ProcessSample> {
+    None
+}
+
+struct ProcessSample {
+    identity: u64,
+    cpu_seconds: f64,
+    memory_mib: f64,
+    memory_kind: &'static str,
+    processes: usize,
+}
+
+pub(crate) struct Process {
+    pid: u32,
+    last: Mutex<Option<Point>>,
+}
+
+struct Point {
+    time: Instant,
+    sample: Option<ProcessSample>,
+    reading: Reading,
+}
+
+impl Process {
+    fn read(&self, sample: impl FnOnce(u32) -> Option<ProcessSample>) -> Reading {
+        let Ok(mut last) = self.last.try_lock() else {
+            return Reading::empty("busy");
+        };
+        if let Some(point) = last.as_ref().filter(|p| p.time.elapsed() < MIN_INTERVAL) {
+            return point.reading.clone();
+        }
+        let sample = sample(self.pid);
+        let time = Instant::now();
+        let reading = match &sample {
+            None => Reading::empty("unavailable"),
+            Some(current) => Reading {
+                sampled_at_ms: Some(crate::studio::now_ms()),
+                cpu_pct: last.as_ref().and_then(|prev| {
+                    cpu_percent(
+                        prev.sample.as_ref()?,
+                        current,
+                        time.duration_since(prev.time),
+                    )
+                }),
+                memory_mib: Some(current.memory_mib),
+                memory_kind: Some(current.memory_kind),
+                processes: Some(current.processes),
+                ..Reading::empty("ready")
+            },
+        };
+        *last = Some(Point {
+            time,
+            sample,
+            reading: reading.clone(),
+        });
+        reading
+    }
+}
+
+// One saturated core is 100%. Drop the baseline after an idle gap, a process
+// replacement or a reset. A missing CPU value is different from idle.
+fn cpu_percent(prev: &ProcessSample, current: &ProcessSample, elapsed: Duration) -> Option<f64> {
+    let delta = current.cpu_seconds - prev.cpu_seconds;
+    if prev.identity != current.identity
+        || delta < 0.0
+        || elapsed.is_zero()
+        || elapsed > Duration::from_secs(10)
+    {
+        return None;
+    }
+    Some((1000. * delta / elapsed.as_secs_f64()).round() / 10.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(cpu_seconds: f64) -> ProcessSample {
+        ProcessSample {
+            identity: 55,
+            cpu_seconds,
+            memory_mib: 23.5,
+            memory_kind: "pss",
+            processes: 1,
+        }
+    }
+    #[test]
+    fn cpu_has_a_baseline_and_one_core_can_be_exceeded() {
+        let two = Duration::from_secs(2);
+        assert_eq!(cpu_percent(&sample(1.), &sample(4.), two), Some(150.));
+        assert_eq!(cpu_percent(&sample(2.), &sample(2.), two), Some(0.));
+        assert_eq!(cpu_percent(&sample(4.), &sample(3.), two), None);
+        assert_eq!(
+            cpu_percent(&sample(2.), &sample(4.), Duration::from_secs(15)),
+            None
+        );
+        let replaced = ProcessSample {
+            identity: 9,
+            ..sample(4.)
+        };
+        assert_eq!(cpu_percent(&sample(1.), &replaced, two), None);
+    }
+    #[test]
+    fn parallel_panels_do_not_queue_and_reuse_the_last_sample() {
+        let Source::Process(process) = Source::process(Some(9)) else {
+            unreachable!()
+        };
+        let r = process.read(|pid| {
+            assert_eq!(pid, 9);
+            assert_eq!(process.read(|_| unreachable!()).state, "busy");
+            Some(sample(1.))
+        });
+        assert!(r.cpu_pct.is_none());
+        assert_eq!(r.memory_mib, Some(23.5));
+        assert_eq!(
+            process.read(|_| unreachable!()).sampled_at_ms,
+            r.sampled_at_ms
+        );
+    }
+}

@@ -1,0 +1,64 @@
+    <dialog id="evidenceDialog" class="lightbox" aria-labelledby="evidenceTitle" aria-describedby="evidenceSub">
+      <header class="lb-head">
+        <div class="lb-titles">
+          <h2 id="evidenceTitle" dir="auto">Screenshot</h2>
+          <p id="evidenceSub" class="lb-sub"></p>
+        </div>
+        <button type="button" class="icon-btn sm" id="evidencePrev" title="Previous screenshot (Left arrow)" aria-label="Previous screenshot" hidden>
+          <svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" /></svg>
+        </button>
+        <button type="button" class="icon-btn sm" id="evidenceNext" title="Next screenshot (Right arrow)" aria-label="Next screenshot" hidden>
+          <svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></svg>
+        </button>
+        <button type="button" class="icon-btn sm close" id="closeEvidence" title="Close (Esc)" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </header>
+      <div class="lb-stage"><img id="evidenceImg" alt="" /></div>
+    </dialog>
+    <dialog id="promptDialog" class="compact" aria-labelledby="promptTitle">
+      <form id="promptForm" class="sheet-form">
+        <header class="sheet-head">
+          <h2 id="promptTitle">Action</h2>
+          <button type="button" class="icon-btn sm close" id="closePrompt" title="Close" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <p class="prompt-context" id="promptContext" hidden></p>
+          <label class="field"><span id="promptLabel">Value</span><input id="promptInput" required spellcheck="false" autocomplete="off" /></label>
+          <label class="field" id="promptField2" hidden><span id="promptLabel2">Value</span><input id="promptInput2" spellcheck="false" autocomplete="off" /></label>
+        </div>
+        <footer class="sheet-foot">
+          <button type="button" class="btn" id="cancelPrompt">Cancel</button>
+          <button type="submit" class="btn primary" id="promptSubmit">Run</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="confirmDialog" class="compact confirm-sheet" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+      <form id="confirmForm" class="sheet-form">
+        <header class="sheet-head">
+          <h2 id="confirmTitle">Are you sure?</h2>
+          <button type="button" class="icon-btn sm close" id="closeConfirm" title="Close" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <p class="prompt-context" id="confirmContext" hidden></p>
+          <div class="confirm-text" id="confirmText"></div>
+        </div>
+        <footer class="sheet-foot">
+          <button type="button" class="btn" id="cancelConfirm">Cancel</button>
+          <button type="submit" class="btn primary" id="confirmSubmit">Continue</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="expiredDialog" class="compact expired-sheet" aria-labelledby="expiredTitle" aria-describedby="expiredText">
+      <header class="sheet-head">
+        <h2 id="expiredTitle">Link expired</h2>
+      </header>
+      <div class="sheet-body">
+        <p class="expired-text" id="expiredText">This Studio link has expired. Reopen Studio from the terminal.</p>
+        <p class="expired-hint">Run <code>mobile-runner studio</code>, or restart the MCP client that runs <code>mobile-runner mcp --studio</code>, then open the link it prints, here or in a new tab. The link holds this session's key, so an older link stops working when Studio restarts.</p>
+      </div>
+    </dialog>

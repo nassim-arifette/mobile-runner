@@ -1,0 +1,149 @@
+
+/* ------------------------------------------------------------ motion */
+@keyframes presence-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes presence-ping {
+  from {
+    opacity: 0.9;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+@keyframes presence-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes ghost-in {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+}
+@keyframes ghost-out {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+@keyframes rip {
+  to {
+    transform: translate(-50%, -50%) scale(1.7);
+    opacity: 0;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .ripple {
+    display: none;
+  }
+  /* Agent ghosts stay put as static markers and are removed on a timer. */
+  .agent-ghost,
+  .ghost-ring,
+  .ghost-trail {
+    animation: none !important;
+  }
+  .card.agent-live .presence-dot::after {
+    display: none;
+  }
+  /* R2-18: a still spinner reads as a three-quarter arc, not an empty ring. */
+  .tile-ico.spin,
+  .card-result.running::before,
+  .report-ico.test-running::before,
+  .res-ico.spin::before,
+  .run-chip.running .run-chip-ico::before,
+  .run-row.running .run-ico::before,
+  .test-wait::before {
+    border-right-color: currentColor;
+    border-bottom-color: currentColor;
+  }
+}
+@media (forced-colors: active) {
+  .dev-dot,
+  .dot,
+  .badge,
+  .pill {
+    border: 1px solid CanvasText;
+  }
+  :focus-visible {
+    outline-color: Highlight;
+  }
+  .seg > button.on,
+  .seg > button[aria-pressed="true"],
+  .dev-row.selected {
+    outline: 1px solid Highlight;
+  }
+  .pal-row[aria-selected="true"],
+  [role="tab"][aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .search-field:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+  /* A11Y-07: box-shadow is dropped in forced colors; outlines carry the
+     inspector focus and the agent presence ring instead. */
+  .inspect-hud:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .card.agent-on .bezel::after {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .card.selected .bezel,
+  .card.typing:focus .bezel {
+    outline-color: CanvasText;
+  }
+}

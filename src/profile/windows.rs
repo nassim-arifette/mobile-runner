@@ -1,0 +1,205 @@
+//! Host counters for one managed emulator or VM and its live descendants.
+//! Working sets include shared pages, so the sum is not a private-memory total.
+
+use super::ProcessSample;
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    mem::size_of,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+};
+use windows_sys::Win32::{
+    Foundation::{GetLastError, ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        SystemInformation::GetSystemTimeAsFileTime,
+        Threading::{
+            GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        },
+    },
+};
+
+type Children = BTreeMap<u32, Vec<u32>>;
+
+/// Keep only parent-child edges. Never open handles for unrelated processes.
+fn children() -> Option<Children> {
+    // SAFETY: TH32CS_SNAPPROCESS ignores the second argument.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: the snapshot is a new, owned handle closed by CloseHandle.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut children = Children::new();
+    // SAFETY: the snapshot stays open and entry is a sized, writable buffer.
+    unsafe {
+        let mut ok = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while ok != 0 {
+            children
+                .entry(entry.th32ParentProcessID)
+                .or_default()
+                .push(entry.th32ProcessID);
+            ok = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+        (GetLastError() == ERROR_NO_MORE_FILES).then_some(children)
+    }
+}
+
+fn ticks(t: FILETIME) -> u64 {
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+}
+
+struct Counters {
+    created: u64,
+    cpu_ticks: u64,
+    working_set: usize,
+}
+
+fn counters(pid: u32) -> Option<Counters> {
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: request read-only process metadata and a zero-time liveness check.
+    let raw = unsafe { OpenProcess(rights, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: OpenProcess returned a new process handle owned by this scope.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let h = process.as_raw_handle();
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let mut mem = PROCESS_MEMORY_COUNTERS::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: all output buffers are writable and h remains open throughout.
+    unsafe {
+        if GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) == 0
+            || K32GetProcessMemoryInfo(h, &mut mem, size) == 0
+            || WaitForSingleObject(h, 0) != WAIT_TIMEOUT
+        {
+            return None;
+        }
+    }
+    Some(Counters {
+        created: ticks(created),
+        cpu_ticks: ticks(kernel).checked_add(ticks(user))?,
+        working_set: mem.WorkingSetSize,
+    })
+}
+
+pub(super) fn measure(pid: u32) -> Option<ProcessSample> {
+    if pid == 0 {
+        return None;
+    }
+    let mut before = FILETIME::default();
+    // SAFETY: before points to writable FILETIME storage.
+    unsafe { GetSystemTimeAsFileTime(&mut before) };
+    collect(pid, &children()?, ticks(before), counters)
+}
+
+fn collect(
+    root: u32,
+    children: &Children,
+    before: u64,
+    read: impl Fn(u32) -> Option<Counters>,
+) -> Option<ProcessSample> {
+    let mut pending = vec![(root, 0)];
+    let mut members = BTreeMap::new();
+    let mut cpu_ticks = 0u64;
+    let mut bytes = 0u64;
+    while let Some((pid, parent_created)) = pending.pop() {
+        if members.contains_key(&pid) {
+            continue;
+        }
+        let Some(p) = read(pid) else { continue };
+        // A reused PID can leave a stale parent link, or be reassigned between
+        // taking the snapshot and opening the process.
+        if p.created < parent_created || p.created > before {
+            continue;
+        }
+        members.insert(pid, p.created);
+        cpu_ticks = cpu_ticks.checked_add(p.cpu_ticks)?;
+        bytes = bytes.checked_add(p.working_set as u64)?;
+        if let Some(ids) = children.get(&pid) {
+            pending.extend(ids.iter().map(|&id| (id, p.created)));
+        }
+    }
+    if members.is_empty() {
+        return None;
+    }
+    // CPU is cumulative. A new helper or an exited child changes the baseline.
+    let mut identity = DefaultHasher::new();
+    members.hash(&mut identity);
+    Some(ProcessSample {
+        identity: identity.finish(),
+        cpu_seconds: cpu_ticks as f64 / 10_000_000.0,
+        memory_mib: bytes as f64 / 1_048_576.0,
+        memory_kind: "working_set",
+        processes: members.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(created: u64) -> Counters {
+        Counters {
+            created,
+            cpu_ticks: 5_000_000,
+            working_set: 1 << 20,
+        }
+    }
+
+    #[test]
+    fn reads_current_process_with_limited_rights() {
+        let current = counters(std::process::id()).unwrap();
+        assert!(current.created > 0);
+        assert!(current.working_set > 0);
+        assert!(measure(0).is_none());
+    }
+
+    #[test]
+    fn counts_only_live_members_below_the_launcher() {
+        let tree = Children::from([
+            (1, vec![2, 4, 5, 6]),
+            (2, vec![3]),
+            (4, vec![7]),
+            (8, vec![9]),
+        ]);
+        let result = collect(1, &tree, 50, |pid| match pid {
+            1..=3 => Some(sample(pid as u64 + 10)),
+            4 => Some(sample(5)),  // Older than the launcher.
+            5 => Some(sample(51)), // Started after the snapshot.
+            6 => None,             // Exited.
+            _ => panic!("opened a process outside the live tree"),
+        })
+        .unwrap();
+        assert_eq!(result.processes, 3);
+        assert_eq!(result.memory_mib, 3.0);
+        assert_eq!(result.cpu_seconds, 1.5);
+        assert!(collect(1, &tree, 50, |_| None).is_none());
+    }
+
+    #[test]
+    fn replacing_a_child_invalidates_the_cpu_baseline() {
+        let tree = Children::from([(1, vec![2])]);
+        let identity = |child_start| {
+            collect(1, &tree, 50, |pid| {
+                Some(sample(if pid == 1 { 1 } else { child_start }))
+            })
+            .unwrap()
+            .identity
+        };
+        assert_ne!(identity(2), identity(3));
+    }
+}

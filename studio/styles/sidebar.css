@@ -1,0 +1,541 @@
+
+/* ------------------------------------------------------------ app shell */
+.app {
+  display: grid;
+  grid-template-columns: var(--side-w) minmax(0, 1fr) auto;
+  height: 100vh;
+  height: 100dvh;
+}
+.app.collapsed {
+  grid-template-columns: 0 minmax(0, 1fr) auto;
+}
+.scrim {
+  display: none;
+}
+.sidebar {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.app.collapsed .sidebar {
+  visibility: hidden;
+}
+.main {
+  grid-column: 2;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 8px 8px 8px 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+  container: main / inline-size;
+}
+.app.collapsed .main {
+  margin-left: 8px;
+}
+.inspector {
+  grid-column: 3;
+  width: var(--inspector-w);
+  min-height: 0;
+  margin: 8px 8px 8px 0;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+
+/* ------------------------------------------------------------ sidebar */
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--top-h);
+  padding: 0 10px 0 16px;
+  flex: none;
+}
+/* Tandem: the trailing slab is always violet 500; the lead slab takes the
+   violet with the most contrast on the surface (assets/brand/BRAND.md). */
+.brand-mark,
+.lockup {
+  stroke: none;
+  flex: none;
+}
+.brand-mark {
+  width: 20px;
+  height: 20px;
+}
+.brand-mark .t,
+.lockup .t {
+  fill: #7c6cf6;
+}
+.brand-mark .l,
+.lockup .l {
+  fill: light-dark(#5b4ee8, #a594ff);
+}
+.lockup .w {
+  fill: light-dark(#18181b, #ececf0);
+}
+/* R2-21: 20 px mark height; the lockup is 385.81 x 54, so about 143 px wide. */
+.side-lockup {
+  width: 143px;
+  height: 20px;
+  margin-right: auto;
+}
+.side-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 2px 12px 6px;
+  flex: none;
+}
+.new-btn {
+  justify-content: flex-start;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px 0 10px;
+}
+.new-btn span {
+  flex: 1;
+  text-align: left;
+}
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 7px 0 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: text;
+  transition:
+    border-color var(--dur-1),
+    background-color var(--dur-1);
+}
+.search-field:hover {
+  border-color: var(--line-strong);
+}
+.search-field:focus-within {
+  border-color: var(--accent);
+  background: var(--field);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.search-field input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+}
+.search-field input::placeholder {
+  color: var(--fg-subtle);
+  opacity: 1;
+}
+.search-field input::-webkit-search-cancel-button {
+  display: none;
+}
+.search-field:focus-within kbd {
+  display: none;
+}
+.catalog {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 8px 16px;
+}
+.group + .group {
+  margin-top: 14px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  margin: 0;
+  font: 500 12px/18px var(--font);
+  color: var(--fg-subtle);
+}
+.group-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-subtle);
+}
+.group-count::before {
+  content: "·";
+  margin-right: 6px;
+}
+.dev-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--row-h);
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
+  color: var(--fg);
+  cursor: pointer;
+  user-select: none;
+  outline-offset: -2px;
+  transition: background-color var(--dur-1);
+}
+.dev-row:hover {
+  background: var(--hover);
+}
+.dev-main {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  pointer-events: none;
+}
+.dev-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.dev-row.editing .dev-main {
+  display: none;
+}
+.dev-row.starting .dev-name {
+  color: var(--fg);
+}
+/* R2-02: selection is neutral; violet means an agent is here (or keyboard focus). */
+.dev-row.selected {
+  background: var(--active);
+}
+.dev-row.focused:not(.selected) {
+  background: var(--hover);
+}
+.dev-row.selected::before,
+.dev-row.focused::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--fg-muted);
+}
+.dev-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.dev-row.active .dev-dot {
+  background: var(--success);
+}
+.dev-row.paused .dev-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--neutral-dot);
+}
+.dev-row.starting .dev-dot {
+  background: var(--fg-subtle);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.dev-ico {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--fg-muted);
+  flex: none;
+}
+.dev-ico svg,
+.pick-ico svg.brand {
+  width: 14px;
+  height: 14px;
+}
+svg.brand {
+  fill: currentColor;
+  stroke: none;
+}
+.dev-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.dev-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 450;
+  unicode-bidi: plaintext;
+}
+.dev-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* IDs that tell devices apart differ at the end (MobileRunner17 and
+     MobileRunner17QPR2, emulator-5554 and -5556), so cut the start. */
+  direction: rtl;
+  font: 400 11px/18px var(--mono);
+  color: var(--fg-subtle);
+}
+/* The ID itself stays left to right (LRI ... PDI): only the cut moves. */
+.dev-tag::before {
+  content: "\2066";
+}
+.dev-tag::after {
+  content: "\2069";
+}
+/* Two devices share a name: the name keeps its room and the ID that
+   tells them apart is the part that truncates (the row's tooltip has both). */
+.dev-meta.tagged .dev-name {
+  flex: 0 0 auto;
+  max-width: 62%;
+}
+.dev-row.saved .dev-name,
+.dev-row.adb .dev-name {
+  color: var(--fg-muted);
+}
+.dev-row.saved .dev-ico,
+.dev-row.adb .dev-ico {
+  color: var(--fg-subtle);
+}
+.dev-row.saved:hover .dev-name,
+.dev-row.adb:hover .dev-name {
+  color: var(--fg);
+}
+.dev-end {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  flex: none;
+  min-width: 0;
+  max-width: 60%;
+}
+.dev-end > * {
+  grid-area: 1 / 1;
+}
+.dev-ver {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: opacity var(--dur-1);
+}
+.row-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-1);
+}
+.row-actions .icon-btn.sm {
+  width: 24px;
+  height: 24px;
+}
+.row-actions .icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.row-actions .row-start {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--elev);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    var(--shadow-sm);
+  color: var(--fg);
+  font: 500 12px/1 var(--font);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.row-actions .row-start svg {
+  width: 11px;
+  height: 11px;
+}
+.row-actions .row-start:hover {
+  background: var(--primary-bg);
+  color: var(--on-primary);
+  box-shadow: none;
+}
+.dev-row:hover .row-actions,
+.dev-row:focus-within .row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dev-row:hover .dev-end > :not(.row-actions),
+.dev-row:focus-within .dev-end > :not(.row-actions) {
+  opacity: 0;
+  pointer-events: none;
+}
+.dev-row.starting .row-actions,
+.dev-row.editing .dev-end {
+  display: none;
+}
+.dev-row.starting .dev-end > :not(.row-actions) {
+  opacity: 1;
+}
+.dev-row.editing {
+  align-items: flex-start;
+  padding-top: 4px;
+  padding-bottom: 6px;
+  background: var(--hover);
+  cursor: default;
+}
+.dev-row.editing .dev-dot,
+.dev-row.editing .dev-ico {
+  margin-top: 8px;
+}
+.dev-row.editing .dev-meta {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.catalog-note {
+  margin: 6px 8px;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+}
+.sidebar-foot {
+  display: grid;
+  gap: 1px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+  flex: none;
+}
+.foot-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 6px 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: 450 13px/20px var(--font);
+  text-align: left;
+  transition:
+    background-color var(--dur-1),
+    color var(--dur-1);
+}
+.foot-row:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.foot-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.foot-row > svg {
+  flex: none;
+  align-self: center;
+}
+/* Label over status in both rows, so they line up within 264 px. */
+.foot-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+.foot-text .foot-label {
+  color: var(--fg);
+  font-weight: 500;
+}
+/* The status is a dot and a few words, not a pill. */
+.foot-row .badge {
+  justify-self: start;
+  max-width: 100%;
+  height: 16px;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+.foot-row .badge.neutral {
+  color: var(--fg-subtle);
+}
+.sidebar-foot {
+  grid-template-columns: minmax(0, 1fr);
+}
+.foot-icons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 2px 0;
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.foot-icons .foot-spacer {
+  flex: 1;
+}
+
+/* ------------------------------------------------------------ rename */
+.rename-input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--field);
+  color: var(--fg);
+  font: 500 13px/1 var(--font);
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  unicode-bidi: plaintext;
+}
+.rename-hint {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+  font: 400 11.5px/16px var(--font);
+}
+.rename-hint code {
+  font: 500 11px/16px var(--mono);
+  color: var(--fg-muted);
+}
+.card .rename {
+  display: grid;
+  gap: 4px;
+  width: min(280px, 100cqw);
+  text-align: center;
+}
+.card .rename-input {
+  height: 30px;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+}

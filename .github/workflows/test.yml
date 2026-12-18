@@ -1,0 +1,323 @@
+name: Test mobile runner
+on:
+  push:
+    branches: [perf/agent-device-runner, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-runner-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pin the Apple host to the Xcode 16.4 / iOS 18.5 image. iOS 26.5
+        # first-boot migrations on macos-26 can outlive an entire test run.
+        # Hosted Apple Silicon VMs do not provide nested virtualization.
+        # Use the Intel host for the combined Android + Apple Simulator run.
+        os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 57
+    env:
+      PYTHONUTF8: '1'
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and verify the arm64 iPhoneOS counter for local vphone tests
+        if: matrix.os == 'macos-15'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          xcodebuild -version
+          python tests/counter-ios/build_vphone.py
+          python tests/counter-ios/build_vphone.py --verify artifacts/counter.ipa
+      - name: Save the unprovisioned test app separately from Simulator products
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: counter-iphoneos-arm64
+          path: artifacts/counter.ipa
+          if-no-files-found: error
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.15.0 <25'
+      - name: Install disk utilities for the isolated Linux vphone tests
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v qemu-img || ! command -v qemu-io; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-utils
+          fi
+      - name: Native release
+        id: build
+        run: |
+          rustc -Vv
+          cargo build --release --locked
+          # Avoid inheriting a test's open listener while another test forks.
+          cargo test --release --locked -- --test-threads=1
+      - name: Agent integration
+        timeout-minutes: 5
+        run: |
+          bin=target/release/mobile-runner
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          python tests/protocol.py "$bin"
+          python -B tests/isim_output.py
+          python -B tests/build_ios.py "$bin"
+          python -B tests/setup_android.py
+          export MOBILE_TEST_SLOW_X86SIM=1
+          if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
+          for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
+            if [[ "$RUNNER_OS" == Linux && "$test" == tests/vphone.py ]]; then
+              python -u "$test" "$bin" --linux-disposable
+            elif [[ -f "$test" ]]; then
+              echo "Running $test"
+              python -u "$test" "$bin"
+            fi
+          done
+          # Check that the standalone test harness and the Cargo build serve the same page.
+          page=$(find target/release/build -type f -name studio.html -print -quit)
+          test -n "$page"
+          MOBILE_STUDIO_PAGE="$page" node --test tests/studio.mjs
+          python tests/benchmark.py "$bin" --targets 4 --rounds 20 --delay-ms 25
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-runner-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/mobile-runner
+            target/release/mobile-runner.exe
+          if-no-files-found: error
+      - name: Managed VM launchers
+        if: runner.os != 'macOS'
+        run: python tests/setup_launchers.py
+      - name: Static checks
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check host and list devices through x86Sim without an Apple runtime
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bin="$PWD/target/release/mobile-runner"
+          bash tests/setup_x86sim.sh
+          work=$(mktemp -d)
+          cd "$work"
+          export MOBILE_RUNNER_HOME="$work/runner home"
+          export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
+          "$bin" setup x86sim
+          "$bin" setup x86sim
+          test ! -e "$X86SIM_DATA"
+          "$bin" list-x86sim | tee phones.json
+          python -c 'import json; d=json.load(open("phones.json")); assert isinstance(d["phones"],list) and not any(p.get("installed") for p in d["phones"])'
+          "$bin" check-x86sim >host.json
+          python -c 'import json; d=json.load(open("host.json")); assert d["schema"] == 1 and d["ready"] is False and d["checks"] and not d["phones"]'
+            python -I -B "$GITHUB_WORKSPACE/tests/inspect_x86sim.py" --runner "$bin"
+            test ! -d "$X86SIM_DATA/runtimes" || test -z "$(ls -A "$X86SIM_DATA/runtimes")"
+      - name: Run the counter on two Android 35 emulators with KVM
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        env:
+          BUILD_TOOLS: '35.0.1'
+          COMPILE_SDK: '35'
+          MOBILE_ANDROID_ACCEL: 'on'
+          MOBILE_ANDROID_GPU: swiftshader
+          MOBILE_ANDROID_RAM_MB: '2048'
+          MOBILE_ANDROID_BOOT_TIMEOUT_SECS: '240'
+          MOBILE_ANDROID_CONSOLE: '0'
+          MOBILE_IDLE_PAUSE_SECS: '0'
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chown "$(id -u)" /dev/kvm
+          fi
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-${COMPILE_SDK};google_apis;x86_64"
+          "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-$COMPILE_SDK" "build-tools;$BUILD_TOOLS" platform-tools emulator "$image"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --name MobileRunner --package "$image" --device pixel
+          "$tools/avdmanager" list avd
+          if [[ ! -f "$ANDROID_AVD_HOME/MobileRunner.ini" ]]; then
+            ini=$(find "$HOME" "$RUNNER_TEMP" -name MobileRunner.ini -print -quit)
+            test -n "$ini"
+            export ANDROID_AVD_HOME="$(dirname "$ini")"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          bash tests/counter/build.sh
+          bash android-browser/build.sh
+          javac -encoding UTF-8 -d artifacts android-browser/BrowserUrl.java tests/BrowserUrlTest.java
+          java -cp artifacts org.mobilerunner.browser.BrowserUrlTest
+          # Exercise the optional on-device reader on two isolated copies.
+          # The Android + isim job below still uses stock uiautomator dump.
+          bash android-ui/build.sh
+          export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          # Keep guest output out of stdout, which carries JSON results.
+          export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android.log"
+          trap 'tail -120 "$MOBILE_ANDROID_LOG" || true' ERR
+          df -h "$HOME"
+          target/release/mobile-runner run examples/android-counter.json artifacts | tee "$RUNNER_TEMP/counter.jsonl"
+          python - "$RUNNER_TEMP/counter.jsonl" <<'PY'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+          assert len({r["result"]["serial"] for r in rows if r["tool"] == "start_android"}) == 2, rows
+          assert all(r["result"]["info"]["ui_reader"] == "instrumentation"
+                     for r in rows if r["tool"] == "start_android"), rows
+          assert [r["result"]["ok"] for r in rows if r["tool"] == "run_matrix"] == [True], rows
+          assert [r["result"]["changed"] for r in rows if r["tool"] == "tap_and_observe"] == [True], rows
+          images = [pathlib.Path(r["result"]["png"]).read_bytes() for r in rows if r["tool"] == "screenshot"]
+          assert len(images) == 2 and images[0] != images[1]
+          assert all(p.startswith(b"\x89PNG\r\n\x1a\n") and p.endswith(b"IEND\xaeB\x60\x82") for p in images)
+          PY
+      - name: Drive Android 17 and the independent isim compatibility layer together
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        env:
+          MOBILE_ANDROID_ACCEL: 'on'
+          MOBILE_ANDROID_GPU: swiftshader
+          MOBILE_ANDROID_RAM_MB: '2048'
+          MOBILE_ANDROID_BOOT_TIMEOUT_SECS: '240'
+          MOBILE_ANDROID_CONSOLE: '0'
+        run: |
+          set -euo pipefail
+          # Install through the shipped CLI and exercise the saved path from MCP.
+          target/release/mobile-runner setup isim
+          target/release/mobile-runner setup isim
+          if [[ ! -x /usr/lib/llvm-21/bin/ld64.lld || ! -x /usr/lib/llvm-21/bin/llvm-nm || ! -x /usr/lib/llvm-21/bin/clang ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
+          fi
+          export PATH="/usr/lib/llvm-21/bin:$PATH"
+          target/release/mobile-runner build-ios isim tests/counter-ios/counter.xcodeproj >"$RUNNER_TEMP/isim.json"
+          app=$(python -c 'import json,sys; b=json.load(open(sys.argv[1])); assert b["engine"]=="isim" and b["id"]=="org.example.mobilercounter"; print(b["path"])' "$RUNNER_TEMP/isim.json")
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
+          cat >"$RUNNER_TEMP/create17.json" <<'JSON'
+          [{"name":"create_android_avd","arguments":{"name":"MobileRunner17","device":"pixel","api":37,"variant":"google_apis","download":true}}]
+          JSON
+          target/release/mobile-runner run "$RUNNER_TEMP/create17.json"
+          grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/MobileRunner17.ini"
+          trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
+          python -B tests/isim.py target/release/mobile-runner "$app" --pair --avd MobileRunner17 --expected-api 37 --apk artifacts/counter.apk --out artifacts/pair
+      - name: Prepare Android for the local Xcode and Android pair
+        id: android_pair
+        if: matrix.os == 'macos-15-intel'
+        timeout-minutes: 8
+        env:
+          BUILD_TOOLS: '35.0.1'
+          COMPILE_SDK: '35'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sysctl kern.hv_support
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # A small, offline AOSP guest keeps CPU and memory available for
+          # CoreSimulator. Linux still tests the Google APIs 35 image.
+          image="system-images;android-29;default;x86_64"
+          "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" --install "$image" </dev/null
+          # sdkmanager can exit successfully after declining a license.
+          test -f "$ANDROID_HOME/system-images/android-29/default/x86_64/system.img" || {
+            echo "Android 10 image unavailable. Check the runner SDK and license state."
+            exit 1
+          }
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --name MobileRunner --package "$image" --device pixel
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
+          bash tests/counter/build.sh
+          bash android-ui/build.sh
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          df -h "$HOME"
+      - name: Test MCP on a local Xcode iPhone Simulator
+        if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' && (matrix.os != 'macos-15-intel' || steps.android_pair.outcome == 'success')"
+        timeout-minutes: 48
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+          IOS_TEST_SCREENSHOT: artifacts/pair/ios-simulator.png
+          IOS_TEST_PREBOOT: '1'
+          MOBILE_IOS_SIMCTL_LAUNCH: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          target/release/mobile-runner build-ios xcode tests/counter-ios/counter.xcodeproj --scheme counter >"$RUNNER_TEMP/xcode.json"
+          app=$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); assert b["engine"]=="xcode" and b["id"]=="org.example.mobilercounter"; print(b["path"])' "$RUNNER_TEMP/xcode.json")
+          xcrun lipo "$app/counter" -verify_arch "$(uname -m)"
+          xcrun simctl list devices available
+          export APPIUM_HOME="$RUNNER_TEMP/ios-appium-home"
+          export PATH="$RUNNER_TEMP/ios-tools/bin:$PATH"
+          npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@3.9.1
+          appium driver install xcuitest@12.12.4
+          appium driver list --installed
+          # Compile before boot so Xcode and the first boot don't compete for RAM.
+          project="$(find "$APPIUM_HOME" -name WebDriverAgent.xcodeproj -type d -print -quit)"
+          test -d "$project"
+          export MOBILE_WDA_PREBUILT="$RUNNER_TEMP/wda-simulator"
+          export MOBILE_IOS_HEADLESS=1
+          export MOBILE_WDA_INSTALL=1
+          xcodebuild -quiet build-for-testing -project "$project" -scheme WebDriverAgentRunner \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
+            CODE_SIGNING_ALLOWED=NO
+          test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            export ANDROID_USER_HOME="$HOME/.android"
+            export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+            export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+            export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_GPU=swiftshader
+            export MOBILE_ANDROID_RAM_MB=1536 MOBILE_ANDROID_CORES=1 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
+            export MOBILE_ANDROID_LCD_SCALE=0.4 MOBILE_ANDROID_VULKAN=0
+            export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
+            trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
+            # Only the disposable AVD created in this CI job is writable.
+            # Keep CoreSimulator booted after installing WebDriverAgent.
+            # Start XCTest before restoring the read-only Android copy.
+            # Both guests must pass the same concurrent counter matrix.
+            export MOBILE_ANDROID_QUICKBOOT=1 MOBILE_IDLE_PAUSE_SECS=0 IOS_TEST_FIRST=1
+            export MOBILE_ANDROID_ADB_TIMEOUT_SECS=120
+            cat >"$RUNNER_TEMP/prepare-android.json" <<'JSON'
+          [
+            {"name":"start_android","arguments":{"avd":"MobileRunner","read_only":false}},
+            {"name":"install","arguments":{"path":"artifacts/mobile-runner-ui.apk"}},
+            {"name":"install","arguments":{"path":"artifacts/counter.apk"}},
+            {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
+            {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":120000}},
+            {"name":"stop","arguments":{}}
+          ]
+          JSON
+            target/release/mobile-runner run "$RUNNER_TEMP/prepare-android.json"
+            tail -15 "$MOBILE_ANDROID_LOG"
+            # Keep one UiAutomation session open on the disposable copy.
+            # Launching uiautomator for every read can stall under XCTest.
+            export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
+            export IOS_TEST_ANDROID_PREINSTALLED=1
+            python3 -u tests/ios_simulator.py target/release/mobile-runner "$app" --pair-android artifacts/counter.apk
+          else
+            python3 -u tests/ios_simulator.py target/release/mobile-runner "$app"
+          fi
+      - name: Save verified counter screenshots
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: counter-${{ runner.os }}-${{ runner.arch }}
+          path: artifacts/pair/*.png
+          if-no-files-found: error

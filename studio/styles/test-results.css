@@ -1,0 +1,445 @@
+
+/* Running and results */
+.report {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.report-head {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.report-ico {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--fg-muted);
+}
+.report-ico svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.2;
+}
+.report-ico.test-passed {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.report-ico.test-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.report-ico.test-running {
+  background: var(--hover);
+}
+.report-ico.test-running::before,
+.res-ico.spin::before,
+.run-chip.running .run-chip-ico::before,
+.run-row.running .run-ico::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+.report-titles {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+}
+#matrixSummary {
+  margin: 0;
+  color: var(--fg);
+  font: 600 15px/22px var(--font);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.report-meta {
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.report-meta:empty {
+  display: none;
+}
+/* R2-24: one quiet line, not a box above the live rows. */
+.run-note {
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+.result-list {
+  display: grid;
+  gap: 8px;
+}
+.matrix-result,
+.run-target {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.matrix-result.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--line));
+}
+.matrix-result > summary,
+.matrix-result.matrix-head,
+.run-target {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto 12px;
+  grid-template-areas:
+    "ico name id chev"
+    ". meta meta meta";
+  align-items: center;
+  gap: 2px 10px;
+  padding: 10px 12px;
+}
+.matrix-result.matrix-head,
+.run-target {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "ico name id"
+    ". meta meta";
+}
+.matrix-result > summary {
+  list-style: none;
+  cursor: pointer;
+  border-radius: 10px;
+}
+.matrix-result > summary::-webkit-details-marker {
+  display: none;
+}
+.matrix-result > summary::after {
+  content: "";
+  grid-area: chev;
+  justify-self: center;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--fg-subtle);
+  border-bottom: 1.5px solid var(--fg-subtle);
+  transform: rotate(-45deg);
+  transition: transform var(--dur-2) var(--ease);
+}
+.matrix-result[open] > summary::after {
+  transform: rotate(45deg);
+}
+.matrix-result > summary:hover {
+  background: var(--hover);
+}
+.matrix-result :is(summary, .matrix-head) > strong,
+.matrix-result.matrix-head > strong,
+.run-target > strong {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font: 600 13px/20px var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.matrix-result :is(summary, .matrix-head) > span,
+.matrix-result.matrix-head > span,
+.run-target > span {
+  grid-area: meta;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.res-id {
+  grid-area: id;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font: 400 11.5px/18px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.res-ico {
+  grid-area: ico;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  font-style: normal;
+}
+.res-ico svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
+}
+.res-ico.ok {
+  color: var(--success);
+}
+.res-ico.fail {
+  color: var(--danger);
+}
+.res-ico.spin::before {
+  width: 11px;
+  height: 11px;
+  border-width: 1.75px;
+}
+details.matrix-result > :not(summary) {
+  margin: 0 12px 0 38px;
+}
+details.matrix-result > :not(summary):last-child {
+  margin-bottom: 12px;
+}
+details.matrix-result > * + :not(summary) {
+  margin-top: 8px;
+}
+details.matrix-result > summary + * {
+  margin-top: 0;
+}
+.result-sentence {
+  color: var(--fg);
+  font: 500 13px/20px var(--font);
+  overflow-wrap: anywhere;
+}
+.matrix-result p.test-failed {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.result-error {
+  position: relative;
+}
+.result-error p.test-failed {
+  padding-right: 36px;
+}
+.result-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  color: var(--danger);
+}
+.result-copy:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.matrix-result p.evidence {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.matrix-result p.evidence.test-failed {
+  padding: 0;
+  background: none;
+  color: var(--warning);
+  font: inherit;
+  font-size: 12px;
+}
+.step-results {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.step-res {
+  display: grid;
+  grid-template-columns: 16px 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+/* The scenario's own step number, so "Failed · step 6" points at a row. */
+.step-res .sr-num {
+  color: var(--fg-subtle);
+  font: 500 11px/18px var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.step-res .sr-ico {
+  display: grid;
+  place-items: center;
+  color: var(--success);
+}
+.step-res .sr-ico svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.2;
+}
+.step-res.fail .sr-ico {
+  color: var(--danger);
+}
+.step-res.skip .sr-ico {
+  color: var(--fg-disabled);
+}
+.step-res .sr-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-res.fail .sr-name {
+  color: var(--danger);
+  font-weight: 500;
+}
+.step-res.skip .sr-name,
+.step-res.skip .sr-time {
+  color: var(--fg-subtle);
+}
+.step-res .sr-time {
+  color: var(--fg-muted);
+  font: 400 11.5px/18px var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* Step × device grid above the results (two or more devices). */
+.step-grid-wrap {
+  --col: 84px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.step-grid {
+  table-layout: fixed;
+  width: max(100%, calc(168px + var(--devs, 2) * var(--col)));
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.step-grid th,
+.step-grid td {
+  height: 30px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.step-grid tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.step-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 34px;
+  padding: 0 4px;
+  background: var(--elev);
+  font-weight: 500;
+}
+/* The step column is fixed; device columns share the rest. */
+/* R2-14: wide enough for a scoped row ("Launch app · Android"). */
+.step-grid thead th.sg-corner {
+  width: 168px;
+  padding: 0 10px;
+  color: var(--fg-subtle);
+  font-size: 11.5px;
+  text-align: left;
+}
+.step-grid tbody th {
+  padding-left: 10px;
+  color: var(--fg);
+  font-weight: 400;
+  text-align: left;
+}
+.sg-num {
+  display: inline-block;
+  width: 18px;
+  color: var(--fg-subtle);
+  font: 500 11px/16px var(--mono);
+}
+.sg-dev {
+  display: block;
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: 500 11.5px/24px var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sg-dev::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--success);
+  vertical-align: 1px;
+}
+.sg-dev.fail::before {
+  background: var(--danger);
+}
+.sg-dev:hover {
+  background: var(--hover);
+}
+.sg-dev:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sg-cell {
+  text-align: center;
+}
+.sg-cell.fail {
+  background: var(--danger-soft);
+}
+.sg-ico {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: -2px;
+  color: var(--success);
+}
+.sg-ico svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.2;
+}
+.sg-cell.fail .sg-ico {
+  color: var(--danger);
+}
+.sg-cell:is(.skip, .na) .sg-ico {
+  color: var(--fg-disabled);
+}
+.sg-cell.na::before {
+  content: "–";
+  color: var(--fg-disabled);
+}
+.sg-time {
+  margin-left: 4px;
+  color: var(--fg-subtle);
+  font: 400 11px/16px var(--mono);
+}
+.sg-time:empty {
+  display: none;
+}

@@ -1,0 +1,190 @@
+{
+  "android": {
+    "samples": [
+      {
+        "count": 1,
+        "mode": "serial",
+        "ack_ms": 275,
+        "verified_ms": 364,
+        "preview_ms": 765
+      },
+      {
+        "count": 2,
+        "mode": "serial",
+        "ack_ms": 173,
+        "verified_ms": 268,
+        "preview_ms": 664
+      },
+      {
+        "count": 3,
+        "mode": "serial",
+        "ack_ms": 111,
+        "verified_ms": 201,
+        "preview_ms": 595
+      },
+      {
+        "count": 4,
+        "mode": "serial",
+        "ack_ms": 97,
+        "verified_ms": 186,
+        "preview_ms": 604
+      },
+      {
+        "count": 5,
+        "mode": "parallel",
+        "ack_ms": 285,
+        "verified_ms": 375,
+        "preview_ms": 781
+      },
+      {
+        "count": 6,
+        "mode": "parallel",
+        "ack_ms": 301,
+        "verified_ms": 394,
+        "preview_ms": 836
+      },
+      {
+        "count": 7,
+        "mode": "parallel",
+        "ack_ms": 92,
+        "verified_ms": 183,
+        "preview_ms": 646
+      },
+      {
+        "count": 8,
+        "mode": "parallel",
+        "ack_ms": 210,
+        "verified_ms": 305,
+        "preview_ms": 695
+      },
+      {
+        "count": 9,
+        "mode": "parallel",
+        "ack_ms": 38,
+        "verified_ms": 127,
+        "preview_ms": 569
+      },
+      {
+        "count": 10,
+        "mode": "parallel",
+        "ack_ms": 225,
+        "verified_ms": 318,
+        "preview_ms": 717
+      }
+    ],
+    "summary": {
+      "ack_ms": {
+        "n": 10,
+        "median_ms": 191.5,
+        "p95_ms": 301,
+        "max_ms": 301
+      },
+      "verified_ms": {
+        "n": 10,
+        "median_ms": 286.5,
+        "p95_ms": 394,
+        "max_ms": 394
+      },
+      "preview_ms": {
+        "n": 10,
+        "median_ms": 679.5,
+        "p95_ms": 836,
+        "max_ms": 836
+      }
+    }
+  },
+  "ios": {
+    "samples": [
+      {
+        "count": 1,
+        "mode": "serial",
+        "ack_ms": 1670,
+        "verified_ms": 1875,
+        "preview_ms": 2219
+      },
+      {
+        "count": 2,
+        "mode": "serial",
+        "ack_ms": 191,
+        "verified_ms": 359,
+        "preview_ms": 1237
+      },
+      {
+        "count": 3,
+        "mode": "serial",
+        "ack_ms": 137,
+        "verified_ms": 311,
+        "preview_ms": 1216
+      },
+      {
+        "count": 4,
+        "mode": "serial",
+        "ack_ms": 187,
+        "verified_ms": 226,
+        "preview_ms": 1487
+      },
+      {
+        "count": 5,
+        "mode": "parallel",
+        "ack_ms": 359,
+        "verified_ms": 528,
+        "preview_ms": 1197
+      },
+      {
+        "count": 6,
+        "mode": "parallel",
+        "ack_ms": 326,
+        "verified_ms": 490,
+        "preview_ms": 3264
+      },
+      {
+        "count": 7,
+        "mode": "parallel",
+        "ack_ms": 3285,
+        "verified_ms": 3470,
+        "preview_ms": 5028
+      },
+      {
+        "count": 8,
+        "mode": "parallel",
+        "ack_ms": 539,
+        "verified_ms": 704,
+        "preview_ms": 1374
+      },
+      {
+        "count": 9,
+        "mode": "parallel",
+        "ack_ms": 1516,
+        "verified_ms": 1685,
+        "preview_ms": 2519
+      },
+      {
+        "count": 10,
+        "mode": "parallel",
+        "ack_ms": 478,
+        "verified_ms": 645,
+        "preview_ms": 1283
+      }
+    ],
+    "summary": {
+      "ack_ms": {
+        "n": 10,
+        "median_ms": 418.5,
+        "p95_ms": 3285,
+        "max_ms": 3285
+      },
+      "verified_ms": {
+        "n": 10,
+        "median_ms": 586.5,
+        "p95_ms": 3470,
+        "max_ms": 3470
+      },
+      "preview_ms": {
+        "n": 10,
+        "median_ms": 1430.5,
+        "p95_ms": 5028,
+        "max_ms": 5028
+      }
+    }
+  }
+}

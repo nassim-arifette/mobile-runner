@@ -1,0 +1,542 @@
+
+/* Docked inspector panels: Setup, iPhone VM guide, Inspect build, Agent. */
+.inspector {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.inspector > dialog.panel {
+  position: static;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border-radius: inherit;
+  background: var(--surface);
+}
+.inspector > dialog.panel[open] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  animation: panel-in var(--dur-3) var(--ease);
+}
+.panel .sheet-head {
+  padding: 10px 10px 10px 18px;
+}
+.panel .sheet-head:has(> .back:not([hidden])) {
+  padding-left: 8px;
+}
+.panel .sheet-body {
+  gap: 20px;
+  padding: 16px 18px 24px;
+}
+.panel .sheet-foot {
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom));
+}
+.panel-lead {
+  font-size: 13px;
+  line-height: 20px;
+  text-wrap: pretty;
+}
+.engine-group {
+  display: grid;
+  gap: 8px;
+}
+.group-title {
+  margin: 0 0 0 2px;
+  color: var(--fg-subtle);
+  font: 500 12px/16px var(--font);
+}
+.engine-list {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.engine-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 14px 14px 12px;
+  transition: background-color var(--dur-3);
+}
+.engine-row + .engine-row {
+  border-top: 1px solid var(--line);
+}
+.engine-row.flash {
+  background: var(--accent-soft);
+}
+.engine-ico {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--fg-muted);
+}
+.engine-ico svg.brand {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  stroke: none;
+}
+.engine-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.engine-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.engine-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 13px/20px var(--font);
+}
+.engine-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: -6px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.tech {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  color: var(--fg-subtle);
+  font: 500 11px/1 var(--mono);
+  white-space: nowrap;
+}
+.engine-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.engine-actions:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.engine-guide {
+  display: grid;
+  gap: 8px;
+}
+.engine-guide p {
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.engine-check {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.engine-check:empty {
+  display: none;
+}
+.engine-check > .host-report {
+  justify-self: stretch;
+}
+.engine-more-body {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding: 4px 0 2px 2px;
+}
+.engine-more-body > .engine-check {
+  justify-self: stretch;
+}
+.badge.off {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--fg-subtle);
+}
+.badge.off::before {
+  background: var(--fg-disabled);
+}
+/* Commands in Geist Mono with a copy button. */
+.cmd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 3px 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--field);
+}
+.cmd code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--fg);
+  font: 12px/24px var(--mono);
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.cmd .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+.cmd .icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.icon-btn.copied {
+  color: var(--success);
+}
+.kv {
+  display: grid;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--elev);
+}
+.kv > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 12px;
+}
+.kv > div + div {
+  border-top: 1px solid var(--line);
+}
+.kv dt {
+  color: var(--fg-muted);
+  font-size: 12.5px;
+}
+.kv dd {
+  margin: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.kv dd code {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-subtle);
+  font: 11px/16px var(--mono);
+  white-space: pre-wrap;
+}
+.steps {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--fg-muted);
+}
+.steps li {
+  display: grid;
+  gap: 8px;
+  padding-left: 2px;
+}
+.steps li::marker {
+  color: var(--fg-subtle);
+  font-size: 12px;
+}
+.steps p {
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+/* Agent panel: client, configuration, prompt, devices. */
+.agent-steps {
+  display: grid;
+  gap: 22px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.agent-steps > li {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding-left: 30px;
+  counter-increment: step;
+}
+.agent-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--fg-muted);
+  font: 600 11px/1 var(--font);
+}
+.agent-steps h3 {
+  margin: 0;
+  font: 600 13px/20px var(--font);
+}
+.client-seg {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr 1fr 1fr;
+}
+.client-seg > button[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    var(--shadow-sm);
+}
+.client-seg > button {
+  min-width: 0;
+  padding: 0 8px;
+}
+.step-text {
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.step-text code {
+  color: var(--fg);
+}
+.code-wrap {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--field);
+}
+.code-wrap pre.code-box {
+  max-height: 260px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: 11.5px/1.6 var(--mono);
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  tab-size: 2;
+}
+.code-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px;
+  border-top: 1px solid var(--line);
+}
+.code-tools .btn svg {
+  width: 14px;
+  height: 14px;
+}
+.btn.copied {
+  color: var(--success);
+}
+.step-note {
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 17px;
+}
+.step-note.ok {
+  color: var(--success);
+}
+.step-note.err {
+  color: var(--danger);
+}
+.step-note:empty {
+  display: none;
+}
+.prompt-box {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--accent-line);
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+  background: var(--hover);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+.step-actions {
+  display: flex;
+}
+.step-actions .btn svg {
+  width: 14px;
+  height: 14px;
+}
+.agent-devices {
+  display: grid;
+}
+.agent-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 2px;
+}
+.agent-device + .agent-device {
+  border-top: 1px solid var(--line);
+}
+.agent-device-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: plaintext;
+}
+.agent-device code {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--fg-muted);
+  font: 11.5px/18px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-empty {
+  color: var(--fg-subtle);
+  font-size: 12.5px;
+}
+
+/* Prompt and shortcuts */
+.prompt-context {
+  margin-top: -6px;
+  color: var(--fg-subtle);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* OWNER-1: the link-expired sheet; nothing behind it can be used. */
+dialog.expired-sheet::backdrop {
+  background: var(--backdrop);
+}
+.expired-sheet .expired-text {
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 22px;
+}
+.expired-sheet code {
+  font: 500 12px/1 var(--mono);
+  color: var(--fg);
+}
+.confirm-text {
+  display: grid;
+  gap: 10px;
+}
+.confirm-text p {
+  text-wrap: pretty;
+}
+.confirm-text p:first-child {
+  color: var(--fg);
+}
+.about-brand {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+.about-brand .lockup {
+  width: auto;
+  height: 22px;
+}
+.about .about-tag {
+  color: var(--fg-muted);
+  font-size: 12.5px;
+}
+.keys-list {
+  display: grid;
+  margin: 0;
+}
+.keys-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--line);
+}
+.keys-list dt {
+  color: var(--fg);
+}
+.keys-list dd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--fg-subtle);
+  font-size: 12px;
+}
+.about {
+  display: grid;
+  gap: 4px;
+}
+.about h3 {
+  margin: 6px 0 0;
+  font: 600 13px/20px var(--font);
+}
+.about p {
+  font-size: 12.5px;
+  line-height: 18px;
+}
+dialog.keys-sheet {
+  width: min(520px, calc(100vw - 32px));
+  margin-top: 8vh;
+  max-height: calc(100dvh - 16vh);
+}
+.keys-sheet .sheet-body {
+  gap: 20px;
+}
+.keys-group {
+  display: grid;
+  gap: 2px;
+}
+.keys-group h3 {
+  margin: 0 0 2px;
+  font: 600 13px/20px var(--font);
+}
+.keys-group .keys-note {
+  margin-bottom: 4px;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+.keys-list dd kbd + kbd {
+  margin-left: 2px;
+}
+.kbd-to {
+  margin: 0 3px;
+  color: var(--fg-subtle);
+}
+.about {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.about h3:first-child {
+  margin-top: 0;
+}
+.license {
+  margin-top: 6px;
+}
+.license-text {
+  max-height: 240px;
+  margin: 8px 0 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--field);
+  color: var(--fg-muted);
+  font: 400 11px/1.55 var(--mono);
+  white-space: pre-wrap;
+}

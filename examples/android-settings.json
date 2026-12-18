@@ -1,0 +1,6 @@
+[
+  {"name":"start_android","arguments":{"avd":"MobileRunner","target":"pixel"}},
+  {"name":"launch","arguments":{"id":"com.android.settings","target":"pixel"}},
+  {"name":"screenshot","arguments":{"target":"pixel"}},
+  {"name":"stop","arguments":{"target":"pixel"}}
+]

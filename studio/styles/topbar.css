@@ -1,0 +1,288 @@
+
+/* ------------------------------------------------------------ topbar */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--top-h);
+  padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.app:not(.collapsed) #toggleSidebar {
+  display: none;
+}
+.top-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font: 600 14px/20px var(--font);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+#count {
+  font-weight: 400;
+  font-size: 12.5px;
+  color: var(--fg-subtle);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+.top-spacer {
+  flex: 1;
+}
+.top-divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--line);
+}
+.layout-seg {
+  margin-right: 2px;
+}
+#viewBtn {
+  anchor-name: --view;
+  padding: 0 10px;
+}
+@container main (max-width: 860px) {
+  .layout-seg > button span,
+  #viewBtn span {
+    display: none;
+  }
+  .layout-seg > button {
+    width: 28px;
+    padding: 0;
+  }
+}
+@container main (max-width: 640px) {
+  .layout-seg,
+  .top-divider {
+    display: none;
+  }
+}
+/* Search or run: an icon next to the sidebar's own field, a field-like
+   button when the sidebar is hidden and the bar has room. */
+.palette-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: var(--ctl-h);
+  min-width: var(--ctl-h);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--fg-muted);
+  font: 400 13px/1 var(--font);
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-1),
+    border-color var(--dur-1),
+    color var(--dur-1);
+}
+.palette-btn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.palette-btn-label,
+.palette-btn kbd {
+  display: none;
+}
+@container main (min-width: 1100px) {
+  .app.collapsed .palette-btn {
+    justify-content: flex-start;
+    width: clamp(200px, 22vw, 300px);
+    padding: 0 6px 0 10px;
+    border-color: var(--line);
+    color: var(--fg-subtle);
+  }
+  .app.collapsed .palette-btn:hover {
+    border-color: var(--line-strong);
+    background: transparent;
+  }
+  .app.collapsed .palette-btn-label {
+    display: block;
+    flex: 1;
+    text-align: left;
+  }
+  .app.collapsed .palette-btn kbd {
+    display: inline-grid;
+  }
+}
+/* Device tabs: phones show one device at a time (see the 620 px rules). */
+.device-tabs {
+  display: none;
+}
+.device-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 200px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  font: 500 13px/20px var(--font);
+  white-space: nowrap;
+  flex: none;
+  transition: color var(--dur-1);
+}
+.device-tab:hover {
+  color: var(--fg);
+}
+.device-tab[aria-selected="true"] {
+  color: var(--fg);
+}
+.device-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--fg);
+}
+/* R2-03: an agent on a device is also a glyph, not only a violet dot. */
+.tab-agent {
+  display: inline-grid;
+  place-items: center;
+  color: var(--accent-text);
+  flex: none;
+}
+.tab-agent svg {
+  width: 13px;
+  height: 13px;
+}
+/* R2-03: phones show one device; an agent on another one is said here. */
+.presence-bar {
+  display: none;
+}
+.device-tab:focus-visible {
+  outline-offset: -4px;
+}
+.tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.device-tab.paused .tab-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--neutral-dot);
+}
+.device-tab.sleeping .tab-dot {
+  opacity: 0.7;
+}
+.device-tab.sleeping .tab-name {
+  color: var(--fg-subtle);
+}
+.tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  unicode-bidi: plaintext;
+}
+.device-tabs .tab-add {
+  align-self: center;
+  flex: none;
+}
+
+/* View popover */
+.popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 280px;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--r-lg);
+  background: var(--elev);
+  color: var(--fg);
+  box-shadow: var(--shadow-pop);
+  position-anchor: --view;
+  top: calc(anchor(bottom) + 6px);
+  right: anchor(right);
+}
+.popover:popover-open {
+  display: grid;
+  gap: 10px;
+}
+@supports not (anchor-name: --x) {
+  .popover {
+    top: 64px;
+    right: 20px;
+  }
+}
+/* Final check: on a phone the View button sits mid-bar, so a popover
+   aligned to its right edge ran off the left of the screen. */
+@media (max-width: 620px) {
+  .popover {
+    right: 8px;
+    max-width: calc(100vw - 16px);
+  }
+}
+.pop-title {
+  font: 600 13px/20px var(--font);
+}
+.pop-field {
+  display: grid;
+  gap: 6px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.pop-seg {
+  display: flex;
+}
+.pop-seg > button {
+  flex: 1 1 0;
+}
+.pop-hint {
+  margin-top: -4px;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Compact density: tighter rows, stage and cards. fitGrid() uses the
+   same numbers (DENSITY_FIT). Touch screens keep the comfortable sizes. */
+@media (min-width: 621px) and (pointer: fine) {
+  .app[data-density="compact"] {
+    --row-h: 28px;
+    --top-h: 46px;
+    --chrome: 100px;
+  }
+  .app[data-density="compact"] .group + .group {
+    margin-top: 8px;
+  }
+  .app[data-density="compact"] .group-head {
+    height: 24px;
+  }
+  .app[data-density="compact"] .stage {
+    padding: 12px 16px;
+  }
+  .app[data-density="compact"] .grid {
+    gap: 12px 14px;
+  }
+  .app[data-density="compact"] .grid.dense {
+    gap: 12px;
+  }
+  .app[data-density="compact"] .card {
+    gap: 6px;
+  }
+  .app[data-density="compact"] .side-top {
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+  .app[data-density="compact"] .new-btn {
+    height: 30px;
+  }
+  .app[data-density="compact"] .search-field {
+    height: 30px;
+  }
+}

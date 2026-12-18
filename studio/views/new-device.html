@@ -1,0 +1,164 @@
+    <dialog id="newDialog" class="sheet new-sheet" aria-labelledby="newTitle">
+      <header class="sheet-head">
+        <button type="button" class="icon-btn sm back" id="newBack" title="Back" aria-label="Back to New device" hidden>
+          <svg viewBox="0 0 24 24"><path d="m14.5 18-6-6 6-6" /></svg>
+        </button>
+        <h2 id="newTitle" tabindex="-1">New device</h2>
+        <button type="button" class="icon-btn sm close" id="closeNew" title="Close" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+        <div class="kind-tabs" id="kindTabs" role="tablist" aria-label="Device type">
+          <button type="button" role="tab" id="kindAndroid" data-kind="android" aria-selected="true">Android</button>
+          <button type="button" role="tab" id="kindIphone" data-kind="iphone" aria-selected="false">iPhone</button>
+          <button type="button" role="tab" id="pairBtn" data-kind="pair" aria-selected="false" title="Start an Android emulator and an iPhone together">Android + iPhone</button>
+          <button type="button" role="tab" id="kindConnect" data-kind="connect" aria-selected="false">Connect</button>
+        </div>
+      </header>
+      <div class="host-bar" id="hostBar" data-headroom hidden>
+        <div class="host-line">
+          <span class="host-mem" id="hostMemory">
+            <span class="host-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="17" height="11" rx="2"/><path d="M7.5 10.5v3M11 10.5v3M14.5 10.5v3M7 17.5v2M12 17.5v2M17 17.5v2"/></svg></span>
+            <span class="host-label">Memory</span>
+            <span class="host-meter" id="hostMeter" role="meter" aria-label="Memory free" aria-valuemin="0"><i></i></span>
+            <span class="host-free" id="hostFree"></span>
+          </span>
+          <span class="host-queue" id="hostQueue"></span>
+        </div>
+        <div class="host-low" id="hostLow" role="status" hidden>
+          <span>Memory is low. A new device may start slowly or fail to start.</span>
+          <button type="button" class="btn sm" id="hostPause">Pause other devices</button>
+        </div>
+      </div>
+      <section class="new-view" id="newPane" role="tabpanel" aria-labelledby="newTitle">
+        <div class="sheet-body" id="newList"></div>
+      </section>
+      <section class="new-view" id="pairDialog" role="tabpanel" aria-labelledby="pairTitle" hidden>
+        <form id="pairForm" class="sheet-form">
+          <div class="sheet-body">
+            <div class="view-head">
+              <h3 id="pairTitle">Start Android and iPhone</h3>
+              <p>Both start side by side, each with its own agent ID.</p>
+            </div>
+            <label class="field">Android emulator<select required id="pairAvd"></select></label>
+            <label class="field">iPhone<select required id="pairIos"></select></label>
+            <div id="pairVphoneCheck" class="check-slot" hidden></div>
+            <label class="check-inline" id="pairDisposableField" hidden>
+              <input type="checkbox" id="pairDisposable" aria-describedby="pairHint" disabled />
+              <span>Start a temporary iPhone VM copy</span>
+            </label>
+            <label class="field" id="pairIsimField" hidden>Simulated iPhone model<select id="pairIsim"></select></label>
+            <div id="pairPhoneField" hidden>
+              <label class="field">Prepared phone name <span class="muted">(x86Sim)</span>
+                <input id="pairPhone" placeholder="qa" required disabled spellcheck="false" autocomplete="off" />
+              </label>
+              <div id="pairPhoneOptions"></div>
+            </div>
+            <label class="check-inline">
+              <input type="checkbox" id="pairStagger" />
+              <span>Start Android first <span class="muted">(lighter on this computer)</span></span>
+            </label>
+            <div class="hint-box" id="pairHint"></div>
+          </div>
+          <footer class="sheet-foot">
+            <button type="button" class="btn" id="cancelPair">Cancel</button>
+            <button type="submit" class="btn primary" id="submitPair">Start both</button>
+          </footer>
+        </form>
+      </section>
+      <section class="new-view" id="addDialog" aria-labelledby="addTitle" hidden>
+        <form id="addForm" class="sheet-form">
+          <div class="sheet-body">
+            <div class="view-head">
+              <h3 id="addTitle">Connect a device</h3>
+              <p id="addLead"></p>
+            </div>
+            <label class="field" id="fBackendField" hidden>Type<select id="fBackend">
+                <optgroup label="Start on this computer">
+                  <option value="start_android">Android emulator</option>
+                  <option value="boot_vphone">iPhone VM from a folder (vphone)</option>
+                  <option value="start_ios" id="x86simBackend" hidden disabled>iPhone simulator · x86Sim</option>
+                  <option value="isim" id="isimBackend" hidden disabled>iOS compatibility · isim</option>
+                </optgroup>
+                <optgroup label="Connect to a running device">
+                  <option value="attach_android">Android over USB or ADB</option>
+                  <option value="attach_vphone">Running iPhone VM (vphone)</option>
+                  <option value="connect_ios">iPhone via Appium</option>
+                </optgroup>
+              </select></label>
+            <div id="fFields"></div>
+            <div id="fDisposableField" hidden>
+              <label class="check-inline">
+                <input type="checkbox" id="fDisposable" aria-describedby="fDisposableHint" disabled />
+                <span>Start a temporary iPhone VM copy</span>
+              </label>
+              <div class="hint-box" id="fDisposableHint"></div>
+            </div>
+            <div class="hint-box" id="fAdbHint" hidden>
+              For USB, enable USB debugging on the phone and authorize this computer.
+              Enter the serial shown by <code>adb devices</code>.
+            </div>
+            <div id="fIsimField" hidden>
+              <label class="field">Simulated iPhone model<select id="fIsim"></select></label>
+              <div class="hint-box" id="fIsimHint"></div>
+            </div>
+            <label class="field agent-id">Agent ID
+              <input id="fTarget" value="pixel-1" required spellcheck="false" autocomplete="off" aria-describedby="fTargetHint" />
+              <span class="field-hint" id="fTargetHint">Tests and agents use this name to reach the device.</span>
+            </label>
+          </div>
+          <footer class="sheet-foot">
+            <button type="button" class="btn ghost foot-left" id="createPhoneBtn">Create a new one instead</button>
+            <button type="button" class="btn" id="cancelAdd">Cancel</button>
+            <button type="submit" class="btn primary" id="submitAdd">Start</button>
+          </footer>
+        </form>
+      </section>
+      <section class="new-view" id="createDialog" aria-labelledby="createTitle" hidden>
+        <div class="create-tabs" hidden>
+          <button type="button" class="tab-btn on" id="tabAndroid">Android emulator</button>
+          <button type="button" class="tab-btn" id="tabIphone">iPhone VM copy</button>
+        </div>
+        <form id="createAndroidForm" class="sheet-form">
+          <div class="sheet-body">
+            <div class="view-head">
+              <h3 id="createTitle">New Android emulator</h3>
+              <p id="createLead">Pick a phone model and an Android version.</p>
+            </div>
+            <label class="field">Phone model<select id="cDevice"></select></label>
+            <div class="field-row">
+              <label class="field">Android version<select id="cApi"></select></label>
+              <label class="field">System image<select id="cVariant" required></select></label>
+            </div>
+            <label class="check-inline" id="cDownloadField"><input type="checkbox" id="cDownload" /><span>Download the system image <span class="muted">(accept its license)</span></span></label>
+            <div class="hint-box" id="cAndroidHint" aria-live="polite">Loading Android device catalog…</div>
+            <details id="cMore" class="disclosure">
+              <summary>More options</summary>
+              <div class="disclosure-body">
+                <label class="field">Emulator name<input id="cName" required spellcheck="false" autocomplete="off" /></label>
+                <label class="check-inline"><input type="checkbox" id="cAutoStart" checked /><span>Start it right after creating</span></label>
+              </div>
+            </details>
+          </div>
+          <footer class="sheet-foot">
+            <button type="button" class="btn" id="cancelCreateA">Cancel</button>
+            <button type="submit" class="btn primary" id="submitCreateA">Create emulator</button>
+          </footer>
+        </form>
+        <form id="createIphoneForm" class="sheet-form" hidden>
+          <div class="sheet-body">
+            <div class="view-head">
+              <h3>New iPhone VM copy</h3>
+              <p>Copy a prepared VM and give it its own screen size.</p>
+            </div>
+            <label class="field">Base iPhone VM<select id="cVmSource"></select></label>
+            <label class="field">Screen size<select id="cIphonePreset"></select></label>
+            <label class="field">New VM name<input id="cVmName" value="iPhone-16-Pro" required spellcheck="false" autocomplete="off" /></label>
+            <div class="hint-box">Makes an instant copy with its own screen size. On Btrfs it uses almost no extra disk space.</div>
+          </div>
+          <footer class="sheet-foot">
+            <button type="button" class="btn" id="cancelCreateI">Cancel</button>
+            <button type="submit" class="btn primary" id="submitCreateI">Create copy</button>
+          </footer>
+        </form>
+      </section>
+    </dialog>

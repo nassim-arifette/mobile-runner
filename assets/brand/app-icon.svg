@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512"><title>Mobile Runner</title>
+<defs>
+<linearGradient id="t" x2="0" y2="1"><stop offset="0" stop-color="#27272e"/><stop offset="1" stop-color="#121215"/></linearGradient>
+<linearGradient id="e" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity=".04"/></linearGradient>
+</defs>
+<rect width="64" height="64" rx="14" fill="url(#t)"/>
+<rect x=".25" y=".25" width="63.5" height="63.5" rx="13.75" fill="none" stroke="url(#e)" stroke-width=".5"/>
+<path fill="#7c6cf6" d="M20.22 15.26H25.8A4.96 4.96 0 0 1 30.76 20.22V24.72L23.28 21.34A2.17 2.17 0 0 0 20.22 23.32V40.68A2.17 2.17 0 0 0 23.28 42.66L30.76 39.28V43.78A4.96 4.96 0 0 1 25.8 48.74H20.22A4.96 4.96 0 0 1 15.26 43.78V20.22A4.96 4.96 0 0 1 20.22 15.26Z"/>
+<path fill="#a594ff" d="M38.2 15.26H43.78A4.96 4.96 0 0 1 48.74 20.22V43.78A4.96 4.96 0 0 1 43.78 48.74H38.2A4.96 4.96 0 0 1 33.24 43.78V38.16L42.5 33.98A2.17 2.17 0 0 0 42.5 30.02L33.24 25.84V20.22A4.96 4.96 0 0 1 38.2 15.26Z"/>
+</svg>

@@ -1,0 +1,133 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		CAB000000000000000000001 /* Project */ = {
+			isa = PBXProject;
+			buildConfigurationList = CAB000000000000000000020;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = CAB000000000000000000002;
+			productRefGroup = CAB000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (CAB000000000000000000010 /* counter */);
+		};
+		CAB000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				CAB000000000000000000004 /* main.m */,
+				CAB000000000000000000005 /* Info.plist */,
+				CAB000000000000000000007 /* UIKit.framework */,
+				CAB000000000000000000008 /* Foundation.framework */,
+				CAB000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		CAB000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (CAB000000000000000000006 /* counter.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		CAB000000000000000000004 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		CAB000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CAB000000000000000000006 /* counter.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = counter.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CAB000000000000000000007 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		CAB000000000000000000008 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+
+		CAB000000000000000000010 /* counter */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CAB000000000000000000030;
+			buildPhases = (
+				CAB000000000000000000011 /* Sources */,
+				CAB000000000000000000012 /* Frameworks */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = counter;
+			productName = counter;
+			productReference = CAB000000000000000000006 /* counter.app */;
+			productType = "com.apple.product-type.application";
+		};
+		CAB000000000000000000011 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (CAB000000000000000000013 /* main.m in Sources */);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAB000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CAB000000000000000000014 /* UIKit.framework in Frameworks */,
+				CAB000000000000000000015 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAB000000000000000000013 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = CAB000000000000000000004; };
+		CAB000000000000000000014 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAB000000000000000000007; };
+		CAB000000000000000000015 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAB000000000000000000008; };
+
+		CAB000000000000000000020 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CAB000000000000000000021, CAB000000000000000000022);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CAB000000000000000000021 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphonesimulator;
+			};
+			name = Debug;
+		};
+		CAB000000000000000000022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphonesimulator;
+			};
+			name = Release;
+		};
+		CAB000000000000000000030 /* Target configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CAB000000000000000000031, CAB000000000000000000032);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CAB000000000000000000031 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.mobilercounter;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CAB000000000000000000032 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.mobilercounter;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+	};
+	rootObject = CAB000000000000000000001 /* Project */;
+}

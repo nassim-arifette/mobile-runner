@@ -26,22 +26,33 @@ print_status() {
   echo
   echo "=== KSM ==="
   if [[ -d $ksm_dir ]]; then
-    local run scan sleep sharing shared page_kb
+    local run scan sleep sharing shared zero_pages advisor page_kb
     run=$(<"$ksm_dir/run")
     scan=$(<"$ksm_dir/pages_to_scan")
     sleep=$(<"$ksm_dir/sleep_millisecs")
     sharing=$(<"$ksm_dir/pages_sharing")
     shared=$(<"$ksm_dir/pages_shared")
+    zero_pages=0
+    [[ -r $ksm_dir/ksm_zero_pages ]] && zero_pages=$(<"$ksm_dir/ksm_zero_pages")
+    advisor=none
+    if [[ -r $ksm_dir/advisor_mode ]]; then
+      advisor=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$ksm_dir/advisor_mode")
+    fi
     page_kb=$(( $(getconf PAGESIZE) / 1024 ))
-    printf 'run=%s pages_to_scan=%s sleep_ms=%s saved=%.1f MiB (shared=%s sharing=%s)\n' \
-      "$run" "$scan" "$sleep" "$(awk "BEGIN {print ($sharing*$page_kb)/1024}")" "$shared" "$sharing"
+    printf 'run=%s advisor=%s pages_to_scan=%s sleep_ms=%s saved=%.1f MiB (shared=%s sharing=%s zero=%s)\n' \
+      "$run" "${advisor:-none}" "$scan" "$sleep" \
+      "$(awk "BEGIN {print (($sharing+$zero_pages)*$page_kb)/1024}")" "$shared" "$sharing" "$zero_pages"
   else
     echo "KSM unavailable in this kernel"
   fi
   echo
   echo "=== VM knobs ==="
-  printf 'vm.swappiness=%s vm.page-cluster=%s\n' \
-    "$(cat /proc/sys/vm/swappiness)" "$(cat /proc/sys/vm/page-cluster)"
+  printf 'vm.swappiness=%s vm.page-cluster=%s vm.vfs_cache_pressure=%s vm.watermark_boost_factor=%s vm.watermark_scale_factor=%s\n' \
+    "$(cat /proc/sys/vm/swappiness)" \
+    "$(cat /proc/sys/vm/page-cluster)" \
+    "$(cat /proc/sys/vm/vfs_cache_pressure)" \
+    "$(cat /proc/sys/vm/watermark_boost_factor 2>/dev/null || echo N/A)" \
+    "$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null || echo N/A)"
 }
 
 require_root() {
@@ -52,13 +63,13 @@ require_root() {
 }
 
 setup_zram() {
-  local percent=${ZRAM_PERCENT:-50}
+  local percent=${ZRAM_PERCENT:-75}
   local disable_disk=0
   for arg in "$@"; do
     [[ $arg == "--zram-only" ]] && disable_disk=1
   done
 
-  if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx '/dev/zram0'; then
+  if ! swapon --show=NAME --noheadings 2>/dev/null | grep -Eq '^(/dev)?/zram0$'; then
     modprobe zram
     local total_kb size_bytes algo
     total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
@@ -83,28 +94,51 @@ setup_zram() {
 
   if (( disable_disk == 1 )); then
     while read -r dev _; do
-      [[ -z $dev || $dev == "Filename" || $dev == /dev/zram* ]] && continue
+      [[ -z $dev || $dev == "Filename" || $dev == /dev/zram* || $dev == /zram* ]] && continue
       swapoff "$dev" && echo "Disabled disk swap $dev"
     done < /proc/swaps
   fi
 
   # Single-page swap-in avoids 8-page readahead amplification on compressed RAM,
-  # and swappiness=100 balances anonymous compression against file cache eviction.
+  # swappiness=100 balances anonymous compression against file cache eviction,
+  # watermark_boost_factor=0 prevents premature reclaim stalls, and a higher
+  # watermark_scale_factor wakes kswapd early in the background.
   sysctl -qw vm.page-cluster=0
   sysctl -qw vm.swappiness=100
+  sysctl -qw vm.watermark_boost_factor=0 2>/dev/null || true
+  sysctl -qw vm.watermark_scale_factor=125 2>/dev/null || true
+  sysctl -qw vm.vfs_cache_pressure=125 2>/dev/null || true
+  sysctl -qw vm.dirty_background_ratio=5 2>/dev/null || true
+  sysctl -qw vm.dirty_ratio=15 2>/dev/null || true
 }
 
 setup_ksm() {
-  local pages=${1:-1000}
+  local mode=${1:-auto}
+  local pages=${2:-1000}
   if [[ ! -d $ksm_dir ]]; then
     echo "KSM unavailable in this kernel" >&2
     return 0
   fi
   echo 1 > "$ksm_dir/merge_across_nodes" 2>/dev/null || true
+  # Map all-zero anonymous pages directly to the shared kernel zero page (no KSM
+  # stable tree overhead and no max_page_sharing=256 cap).
+  echo 1 > "$ksm_dir/use_zero_pages" 2>/dev/null || true
+  echo 1 > "$ksm_dir/smart_scan" 2>/dev/null || true
   echo 20 > "$ksm_dir/sleep_millisecs"
-  echo "$pages" > "$ksm_dir/pages_to_scan"
-  echo 1 > "$ksm_dir/run"
-  echo "Enabled KSM (pages_to_scan=$pages, sleep_millisecs=20)"
+  if [[ $mode == "auto" && -w $ksm_dir/advisor_mode ]]; then
+    echo "${KSM_ADVISOR_TARGET_S:-200}" > "$ksm_dir/advisor_target_scan_time" 2>/dev/null || true
+    echo "${KSM_ADVISOR_MAX_CPU:-25}" > "$ksm_dir/advisor_max_cpu" 2>/dev/null || true
+    echo "${KSM_ADVISOR_MIN_PAGES:-500}" > "$ksm_dir/advisor_min_pages_to_scan" 2>/dev/null || true
+    echo "${KSM_ADVISOR_MAX_PAGES:-30000}" > "$ksm_dir/advisor_max_pages_to_scan" 2>/dev/null || true
+    echo scan-time > "$ksm_dir/advisor_mode" 2>/dev/null || true
+    echo 1 > "$ksm_dir/run"
+    echo "Enabled KSM (advisor=scan-time, max_cpu=${KSM_ADVISOR_MAX_CPU:-25}%, use_zero_pages=1)"
+  else
+    [[ -w $ksm_dir/advisor_mode ]] && echo none > "$ksm_dir/advisor_mode" 2>/dev/null || true
+    echo "$pages" > "$ksm_dir/pages_to_scan"
+    echo 1 > "$ksm_dir/run"
+    echo "Enabled KSM (pages_to_scan=$pages, sleep_millisecs=20, use_zero_pages=1)"
+  fi
 }
 
 print_wslconfig() {
@@ -128,16 +162,16 @@ case "$cmd" in
   apply)
     require_root
     setup_zram "$@"
-    setup_ksm "${KSM_BOOT_PAGES:-1000}"
+    setup_ksm auto
     print_status
     ;;
   ksm-boot)
     require_root
-    setup_ksm "${KSM_BOOT_PAGES:-1000}"
+    setup_ksm manual "${KSM_BOOT_PAGES:-1000}"
     ;;
   ksm-idle)
     require_root
-    setup_ksm "${KSM_IDLE_PAGES:-100}"
+    setup_ksm manual "${KSM_IDLE_PAGES:-100}"
     ;;
   wslconfig)
     print_wslconfig

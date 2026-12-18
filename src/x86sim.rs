@@ -420,6 +420,14 @@ impl X86Sim {
                     // can still report off until the boot process registers.
                     grace = Instant::now() + Duration::from_secs(10);
                 }
+                Some("running") if device["paused"] == true => {
+                    let r = sim.call("sim_resume", json!({}), RPC_TIMEOUT)?;
+                    ensure!(
+                        r["structuredContent"]["paused"] == false,
+                        "x86Sim did not confirm resume"
+                    );
+                    grace = Instant::now();
+                }
                 Some("running")
                     if device["home"] == true
                         && device["responsive"] != false

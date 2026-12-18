@@ -218,7 +218,7 @@
 +            let mut it = l.split_whitespace();
 +            let name = it.next()?;
 +            let prio = it.nth(3).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
-+            Some((name.to_string(), name.starts_with("/dev/zram"), prio))
++            Some((name.to_string(), name.starts_with("/dev/zram") || name.starts_with("/zram"), prio))
 +        })
 +        .collect()
 +}

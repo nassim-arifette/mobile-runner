@@ -33,6 +33,9 @@ public final class Reader extends Instrumentation {
     private boolean fastPoll;
     private boolean allowTap;
     private final Point screen = new Point();
+    private final Rect bounds = new Rect();
+    private final StringBuilder boundsText = new StringBuilder(32);
+    private final ByteArrayOutputStream xmlOut = new ByteArrayOutputStream(8192);
     private int nodes;
     private int characters;
 
@@ -177,9 +180,9 @@ public final class Reader extends Instrumentation {
         try {
             WindowManager wm = (WindowManager) getTargetContext().getSystemService(Context.WINDOW_SERVICE);
             wm.getDefaultDisplay().getRealSize(screen);
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream(8192);
+            xmlOut.reset();
             XmlSerializer xml = Xml.newSerializer();
-            xml.setOutput(bytes, "UTF-8");
+            xml.setOutput(xmlOut, "UTF-8");
             xml.startDocument("UTF-8", true);
             xml.startTag(null, "hierarchy");
             xml.attribute(null, "rotation", Integer.toString(wm.getDefaultDisplay().getRotation()));
@@ -187,7 +190,7 @@ public final class Reader extends Instrumentation {
             writeNode(xml, root, 0, 0);
             xml.endTag(null, "hierarchy");
             xml.endDocument();
-            return bytes.toByteArray();
+            return xmlOut.toByteArray();
         } finally {
             root.recycle();
         }
@@ -214,7 +217,7 @@ public final class Reader extends Instrumentation {
     private void writeNode(XmlSerializer xml, AccessibilityNodeInfo node, int index, int depth)
             throws IOException {
         if (depth > 96 || ++nodes > 10000) throw new IOException("UI hierarchy too large");
-        Rect r = new Rect();
+        Rect r = bounds;
         node.getBoundsInScreen(r);
         boolean visible = node.isVisibleToUser() && r.intersect(0, 0, screen.x, screen.y);
         xml.startTag(null, "node");
@@ -235,7 +238,10 @@ public final class Reader extends Instrumentation {
         xml.attribute(null, "long-clickable", Boolean.toString(node.isLongClickable()));
         xml.attribute(null, "password", Boolean.toString(node.isPassword()));
         xml.attribute(null, "selected", Boolean.toString(node.isSelected()));
-        xml.attribute(null, "bounds", "[" + r.left + "," + r.top + "][" + r.right + "," + r.bottom + "]");
+        boundsText.setLength(0);
+        boundsText.append('[').append(r.left).append(',').append(r.top)
+                .append("][").append(r.right).append(',').append(r.bottom).append(']');
+        xml.attribute(null, "bounds", boundsText.toString());
         int count = node.getChildCount();
         if (count > 10000) throw new IOException("UI hierarchy too wide");
         for (int i = 0; i < count; i++) {

@@ -243,6 +243,11 @@ if (source.count(branch) == 1 and '"${disk_pflash[@]}"' in source
     source = source.replace(branch, markers + "\n" + branch + guard)
 else:
     print("Unrecognized overlay or vsock layout. Temporary copies disabled.", file=sys.stderr)
+# Bound QEMU's QCOW2 L2 metadata cache and release unused host pages/blocks.
+source = source.replace(
+    'format=qcow2")',
+    'format=qcow2,l2-cache-size=4M,cache-clean-interval=60,discard=unmap")',
+)
 file.write_text(source)
 PY
     # Upstream defaults to vhost. A UDS-only build cannot use that default

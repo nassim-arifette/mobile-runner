@@ -75,13 +75,20 @@ remains overridable via environment variables and preserves the shared AOT image
   `X86SIM_A64_INTERP=4`, `X86SIM_A64_FILETRIM=8`, `X86SIM_A64_FILETRIM_SETTLE=24`,
   `X86SIM_A64_AOT_HUGE=0`) and shorter Jetsam idle timers (`IDLE=15`,
   `IDLE_HOT=90`, `DIRTY_IDLE=45`, `UISVC=20`, `APP=20`, `LAST=30`).
-- On CPU Vulkan (`MTLVK_DEVICE_ID=cpu`), bounds Mesa Lavapipe with
-  `LP_NUM_THREADS=2`, `SIMFB_HZ=30`, `MTLVK_ARENA_MAX=2`,
-  `MTLVK_PIPELINE_IDLE=45`, `MTLVK_PIPELINE_CACHE_MB=32` and `MTLVK_FILETRIM=4`.
-- Supports cgroup v2 soft limits (`X86SIM_MEM_HIGH`, `X86SIM_TOTAL_MEM_HIGH`),
-  allows `X86SIM_DEVICE_SWAP=auto` when `/dev/zram*` has higher priority than
-  disk swap, and requests cgroup v2 `memory.reclaim` right after `sim_pause`
-  freezes a phone (`X86SIM_PAUSE_RECLAIM=0` disables it).
+- Auto-discovers a local WSL2 Mesa Dozen ICD under
+  `$XDG_DATA_HOME/x86sim/dozen/share/vulkan/icd.d/dzn_icd.x86_64.json` when
+  `/dev/dxg` exists (`X86SIM_DOZEN=0` disables), bounds Mesa Lavapipe with
+  `LP_NUM_THREADS=2`, `MTLVK_ARENA_MAX=2`, `MTLVK_FILETRIM=4`, and
+  `X86SIM_MTLVK_MEM_HIGH=1G`, and sets `SIMFB_HZ=30` whenever the active helper
+  renders on CPU Vulkan.
+- Supports cgroup v2 soft limits (`X86SIM_MEM_HIGH` auto-sized to ~60% of host
+  RAM clamped to 2.5–6 GiB when unset, `X86SIM_TOTAL_MEM_HIGH`), caps background
+  AOT updates to 1 worker on <= 16 GiB hosts (`X86SIM_AOT_WORKERS`), recognizes
+  both `/dev/zramN` and WSL2 `/zramN` in `/proc/swaps` for
+  `X86SIM_DEVICE_SWAP=auto`, trims one-time boot file cache upon reaching Home
+  (`X86SIM_POST_BOOT_RECLAIM=0` disables), and runs adaptive file + zram
+  `memory.reclaim` on `sim_pause` (including shared `x86sim-mtlvk*.scope`
+  helpers when all active phone scopes are paused).
 - Advertises `experimental.mobileRunnerExactTap` on MCP so Mobile Runner can
   resolve and tap an exact visible label or identifier on one fresh AX tree
   (40 ms hold, no scrolling, OCR or retries).
@@ -93,14 +100,16 @@ to bypass this build entirely.
 
 ## Linux / WSL2 host memory tuning (zram + KSM + `.wslconfig`)
 
-The stock WSL2 kernel ships with both `CONFIG_KSM=y` and the `zram` module, but
-neither is active by default and WSL2 mounts a 2 GiB disk swap (`/dev/sdc`).
-Inspect or apply compressed in-RAM swap and KSM with:
+The stock WSL2 kernel ships with `CONFIG_KSM=y` (including `use_zero_pages`,
+`smart_scan`, and the Linux 6.7+ `scan-time` KSM advisor) and the `zram` module,
+but neither is active by default and WSL2 mounts a 2 GiB disk swap (`/dev/sdc`).
+Inspect or apply compressed in-RAM swap (75% of RAM by default), KSM advisor +
+zero-page merging, and zram-tuned VM watermarks with:
 
 ```bash
 bash setup/x86sim/memory-tune.sh status
 sudo bash setup/x86sim/memory-tune.sh apply
-# Once phones have booted, lower KSM scan overhead:
+# Optional manual KSM scan rates on older kernels without advisor_mode:
 sudo bash setup/x86sim/memory-tune.sh ksm-idle
 # Print a recommended Windows %USERPROFILE%\.wslconfig (autoMemoryReclaim=gradual):
 bash setup/x86sim/memory-tune.sh wslconfig

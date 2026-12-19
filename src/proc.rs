@@ -115,7 +115,8 @@ impl OwnedChild {
     }
 
     /// Best-effort hint for the host OS to move cold pages of a paused child
-    /// process out of its active working set, freeing physical RAM for sibling
+    /// process out of its active working set (Windows) or into zram/swap via
+    /// `process_madvise(MADV_PAGEOUT)` (Linux), freeing physical RAM for sibling
     /// devices without evicting active pages permanently.
     pub fn trim_memory(&self) {
         #[cfg(windows)]
@@ -127,6 +128,86 @@ impl OwnedChild {
                 K32EmptyWorkingSet(self.0.as_raw_handle());
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            pageout_anon_regions(self.0.id());
+        }
+    }
+}
+
+/// Opt a child process into Linux Kernel Samepage Merging (`PR_SET_MEMORY_MERGE`,
+/// Linux 6.4+), inherited across `execve` so QEMU/emulator guest RAM merges
+/// identical zero and OS pages without altering QEMU machine flags.
+pub fn enable_linux_ksm(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // PR_SET_MEMORY_MERGE = 67 (best-effort; ignored on kernels < 6.4).
+        // SAFETY: prctl is async-signal-safe and takes only scalar arguments.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::prctl(67, 1, 0, 0, 0);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+#[cfg(target_os = "linux")]
+fn pageout_anon_regions(pid: u32) {
+    let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else {
+        return;
+    };
+    let mut iovs: Vec<libc::iovec> = Vec::new();
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(range) = fields.next() else { continue };
+        let Some(perms) = fields.next() else { continue };
+        if perms != "rw-p" {
+            continue;
+        }
+        let _off = fields.next();
+        let _dev = fields.next();
+        let _inode = fields.next();
+        let path = fields.next().unwrap_or("");
+        if !path.is_empty() && path != "[heap]" && !path.starts_with("[anon:") {
+            continue;
+        }
+        let Some((lo, hi)) = range.split_once('-') else { continue };
+        let (Ok(start), Ok(end)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16))
+        else {
+            continue;
+        };
+        let len = end.saturating_sub(start);
+        if len >= 1024 * 1024 {
+            iovs.push(libc::iovec {
+                iov_base: start as *mut libc::c_void,
+                iov_len: len,
+            });
+        }
+    }
+    if iovs.is_empty() {
+        return;
+    }
+    // SAFETY: pidfd_open and process_madvise take validated PID/iovec pointers and fail cleanly if unsupported.
+    unsafe {
+        let pidfd = libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0 as libc::c_uint);
+        if pidfd < 0 {
+            return;
+        }
+        for chunk in iovs.chunks(64) {
+            let _ = libc::syscall(
+                libc::SYS_process_madvise,
+                pidfd as libc::c_int,
+                chunk.as_ptr(),
+                chunk.len(),
+                libc::MADV_PAGEOUT,
+                0 as libc::c_uint,
+            );
+        }
+        libc::close(pidfd as libc::c_int);
     }
 }
 impl Drop for OwnedChild {

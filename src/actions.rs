@@ -382,7 +382,7 @@ impl Runner {
             "use printable ASCII without literal %s"
         );
         let quoted = format!("'{}'", a.text.replace('\'', "'\\''").replace(' ', "%s"));
-        d.input_text(&quoted)?;
+        d.input_text(&a.text, &quoted)?;
         Ok(done())
     }
     fn press_key(&mut self, a: Key) -> Result<Reply> {

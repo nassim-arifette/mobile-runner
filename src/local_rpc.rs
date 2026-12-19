@@ -29,6 +29,50 @@ pub fn wsl(distro: Option<&str>) -> Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(windows)]
+fn translate_drive_path(root: &str, path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_lowercase();
+    let rest = path[2..].replace('\\', "/");
+    let rest = rest.trim_start_matches('/');
+    let root = root.trim_end_matches('/');
+    let out = if rest.is_empty() {
+        format!("{root}/{drive}")
+    } else {
+        format!("{root}/{drive}/{rest}")
+    };
+    (!out.contains(char::is_control)).then_some(out)
+}
+
+#[cfg(windows)]
+fn cached_wsl_mount_root(distro: Option<&str>) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<HashMap<Option<String>, String>>> =
+        LazyLock::new(Default::default);
+    let key = distro.map(str::to_owned);
+    if let Some(root) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Some(root.clone());
+    }
+    let mut cmd = wsl(distro).ok()?;
+    cmd.args(["wslpath", "-a", "-u", "--", r"C:\"]);
+    let raw = String::from_utf8(proc::output(&mut cmd, Duration::from_secs(20)).ok()?).ok()?;
+    let trimmed = raw.trim_end_matches(['\r', '\n', '/']);
+    let root = trimmed.strip_suffix("/c").or_else(|| trimmed.strip_suffix("/C"))?;
+    if !root.starts_with('/') || root.contains(char::is_control) {
+        return None;
+    }
+    let root = root.to_owned();
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, root.clone());
+    Some(root)
+}
+
 pub fn app_path(path: &Path, _distro: Option<&str>) -> Result<String> {
     let path = path.canonicalize()?;
     let path = path.to_str().context("app path must be UTF-8")?;
@@ -39,6 +83,11 @@ pub fn app_path(path: &Path, _distro: Option<&str>) -> Result<String> {
             path.as_bytes().get(1) == Some(&b':'),
             "use an app on a local Windows drive"
         );
+        if let Some(root) = cached_wsl_mount_root(_distro) {
+            if let Some(linux) = translate_drive_path(&root, path) {
+                return Ok(linux);
+            }
+        }
         let mut cmd = wsl(_distro)?;
         cmd.args(["wslpath", "-a", "-u", "--", path]);
         let output = String::from_utf8(proc::output(&mut cmd, Duration::from_secs(20))?)?;
@@ -226,5 +275,19 @@ mod tests {
             assert_eq!(output, b"gesture\n");
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn translate_windows_drive_path_fast() {
+        assert_eq!(
+            translate_drive_path("/mnt", r"C:\Users\alice\App.ipa").as_deref(),
+            Some("/mnt/c/Users/alice/App.ipa")
+        );
+        assert_eq!(
+            translate_drive_path("/mnt/", r"D:\").as_deref(),
+            Some("/mnt/d")
+        );
+        assert_eq!(translate_drive_path("/mnt", r"\\server\share\a.ipa"), None);
     }
 }

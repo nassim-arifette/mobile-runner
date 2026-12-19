@@ -328,9 +328,18 @@ impl Appium {
                 .context("MOBILE_WDA_PREBUILT directory")?;
             ensure!(path.join("Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app").is_dir(),
                     "MOBILE_WDA_PREBUILT must point to the DerivedData of a WebDriverAgentRunner simulator build");
-            let lease = lock(&path.join(".mobile-runner.lock"))?
-                .context("prebuilt WebDriverAgent directory already in use")?;
-            if env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1") {
+            let install_only = env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1");
+            // When installing a read-only prebuilt .app bundle on iOS 17+, sibling
+            // simulators can share the same bundle in parallel without an exclusive lock.
+            let lease = if install_only {
+                None
+            } else {
+                Some(
+                    lock(&path.join(".mobile-runner.lock"))?
+                        .context("prebuilt WebDriverAgent directory already in use")?,
+                )
+            };
+            if install_only {
                 // XCUITest can install a simulator runner directly on iOS 17+
                 // without a second xcodebuild during the cold boot.
                 caps["appium:usePreinstalledWDA"] = json!(true);
@@ -344,7 +353,7 @@ impl Appium {
                 caps["appium:usePrebuiltWDA"] = json!(true);
             }
             caps["appium:derivedDataPath"] = json!(path);
-            Some(lease)
+            lease
         } else {
             caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
             None

@@ -273,32 +273,49 @@ fn route(
         };
     }
     if req.method() == &Method::Post && req.url() == "/preview" {
-        let result = (|| -> Result<_> {
-            let preview: Preview = serde_json::from_slice(&read_limited(req.as_reader(), 2048)?)?;
-            anyhow::ensure!(
-                preview.max_width.is_none_or(|w| (1..=8192).contains(&w)),
-                "max_width must be between 1 and 8192"
-            );
-            let Some(frame) = f.preview(&preview.target, preview.live)? else {
-                return Ok(None);
-            };
-            frame.preview(preview.max_width, preview.previous.as_deref())
-        })();
-        return match result {
-            Ok(Some((tag, bytes, native))) => {
-                let mut res = Response::from_data(bytes)
-                    .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
-                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
-                    .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
-                if let Some((w, h)) = native {
-                    res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
-                    res.add_header(Header::from_bytes("X-Mobile-Height", h.to_string()).unwrap());
-                }
-                let _ = req.respond(res);
-            }
-            Ok(None) => send(req, 204, "text/plain", vec![]),
-            Err(e) => send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
+        let preview = match read_limited(req.as_reader(), 2048)
+            .and_then(|bytes| Ok(serde_json::from_slice::<Preview>(&bytes)?))
+            .and_then(|preview| {
+                anyhow::ensure!(
+                    preview.max_width.is_none_or(|w| (1..=8192).contains(&w)),
+                    "max_width must be between 1 and 8192"
+                );
+                Ok(preview)
+            }) {
+            Ok(preview) => preview,
+            Err(e) => return send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
         };
+        let Some(slot) = CallSlot::take(desk) else {
+            return send(req, 503, TEXT, b"Studio is busy, retry later".to_vec());
+        };
+        let fleet = f.clone();
+        // Detach live preview capture so slow screenshots never pin HTTP_WORKERS
+        // and starve /control, /activity, /sessions, or /call.
+        let _ = thread::Builder::new().name("studio-preview".into()).spawn(move || {
+            let _slot = slot;
+            let result = (|| -> Result<_> {
+                let Some(frame) = fleet.preview(&preview.target, preview.live)? else {
+                    return Ok(None);
+                };
+                frame.preview(preview.max_width, preview.previous.as_deref())
+            })();
+            match result {
+                Ok(Some((tag, bytes, native))) => {
+                    let mut res = Response::from_data(bytes)
+                        .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
+                        .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+                        .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
+                    if let Some((w, h)) = native {
+                        res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
+                        res.add_header(Header::from_bytes("X-Mobile-Height", h.to_string()).unwrap());
+                    }
+                    let _ = req.respond(res);
+                }
+                Ok(None) => send(req, 204, "text/plain", vec![]),
+                Err(e) => send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
+            }
+        });
+        return;
     }
     if req.method() != &Method::Post || req.url() != "/call" {
         if req.method() == &Method::Get && req.url() == "/mcp-config" {

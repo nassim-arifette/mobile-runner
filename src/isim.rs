@@ -249,13 +249,23 @@ impl Isim {
         self.act(format!("tap {x} {y}"))
     }
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
-        let tree = self.tree()?;
-        let scale = self.scale(&tree)?;
+        let scale = match self.scale {
+            Some(scale) => scale,
+            None => {
+                let tree = self.tree()?;
+                self.scale(&tree)?
+            }
+        };
         self.act(format!("tap {} {}", x as f64 / scale, y as f64 / scale))
     }
     pub fn swipe(&mut self, x: i32, y: i32, tx: i32, ty: i32, ms: u32) -> Result<()> {
-        let tree = self.tree()?;
-        let scale = self.scale(&tree)?;
+        let scale = match self.scale {
+            Some(scale) => scale,
+            None => {
+                let tree = self.tree()?;
+                self.scale(&tree)?
+            }
+        };
         let point = |v: i32| v as f64 / scale;
         self.act(format!(
             "drag {} {} {} {} {}",

@@ -191,7 +191,10 @@ impl Mcp {
     }
 
     fn phones(&mut self, timeout: Duration) -> Result<Value> {
-        let mut result = self.call("phones_list", json!({}), timeout)?;
+        let mut result = match self.call("phones_list", json!({"sample_cpu": false}), timeout) {
+            Ok(r) => r,
+            Err(_) => self.call("phones_list", json!({}), timeout)?,
+        };
         let data = result["structuredContent"].take();
         ensure!(
             data["phones"].is_array(),
@@ -201,10 +204,26 @@ impl Mcp {
     }
 }
 
+fn with_shared_mcp<T>(f: impl Fn(&mut Mcp) -> Result<T>) -> Result<T> {
+    use std::sync::{LazyLock, Mutex};
+    static SHARED: LazyLock<Mutex<Option<Mcp>>> = LazyLock::new(Default::default);
+    let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(client) = slot.as_mut() {
+        if let Ok(val) = f(client) {
+            return Ok(val);
+        }
+        *slot = None;
+    }
+    let mut fresh = Mcp::open()?;
+    let val = f(&mut fresh)?;
+    *slot = Some(fresh);
+    Ok(val)
+}
+
 // Explicit check only. Starting WSL and probing Vulkan on each Studio refresh
 // would be expensive. A missing runtime is a useful report, not an RPC error.
 pub fn check_host() -> Result<Value> {
-    let response = Mcp::open()?.call("host_check", json!({"aot":false}), RPC_TIMEOUT)?;
+    let response = with_shared_mcp(|mcp| mcp.call("host_check", json!({"aot":false}), RPC_TIMEOUT))?;
     host_report(&response["structuredContent"])
 }
 
@@ -267,10 +286,10 @@ fn host_report(data: &Value) -> Result<Value> {
 }
 
 pub fn list_phones() -> Result<Value> {
-    // phones_list deliberately spends one second sampling CPU, even with no
-    // devices. The picker only needs names and installed runtimes. Keep the
-    // live state query for start(), where ownership depends on that state.
-    let response = Mcp::open()?.call("sim_devices", json!({}), RPC_TIMEOUT)?;
+    // phones_list deliberately spends one second sampling CPU on older x86Sim.
+    // The picker only needs names and installed runtimes. Reuse one persistent
+    // MCP connection to avoid paying a cold WSL/x86sim startup per call.
+    let response = with_shared_mcp(|mcp| mcp.call("sim_devices", json!({}), RPC_TIMEOUT))?;
     let devices = response["structuredContent"]["devices"]
         .as_array()
         .context("x86Sim sim_devices did not return a devices array")?;
@@ -442,7 +461,7 @@ impl X86Sim {
             }
             first = false;
             thread::sleep(
-                Duration::from_millis(400).min(deadline.saturating_duration_since(Instant::now())),
+                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
             );
         }
     }

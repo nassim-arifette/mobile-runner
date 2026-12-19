@@ -202,6 +202,47 @@ fn avd_home_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join(".android").join("avd"))
 }
 
+fn avd_has_quickboot(avd: &str) -> bool {
+    avd_home_dir().is_some_and(|d| {
+        d.join(format!("{avd}.avd"))
+            .join("snapshots")
+            .join("default_boot")
+            .join("ram.img")
+            .is_file()
+    })
+}
+
+fn resolve_quickboot(avd: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("1") => true,
+        Some("0") => false,
+        _ => avd_has_quickboot(avd),
+    }
+}
+
+fn default_display_scale(window: bool, env_val: Option<String>) -> Option<String> {
+    match env_val {
+        Some(v) if v == "1" || v == "1.0" || v.eq_ignore_ascii_case("native") => None,
+        Some(v) => Some(v),
+        // Headless test workers default to 0.5x display scale (4x smaller framebuffer/GL memory).
+        // Pass MOBILE_ANDROID_LCD_SCALE=1 or native for full-resolution captures.
+        None if !window => Some("0.5".to_string()),
+        None => None,
+    }
+}
+
+fn validate_snapshot_tag(tag: &str) -> Result<()> {
+    ensure!(
+        !tag.is_empty()
+            && tag.len() <= 64
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        "snapshot tag must be 1..64 ASCII letters, digits, '_' or '-'"
+    );
+    Ok(())
+}
+
 pub fn avd_info(avd: &str) -> DeviceInfo {
     let mut info = DeviceInfo {
         avd: Some(avd.to_string()),
@@ -1042,6 +1083,7 @@ struct UiReader {
     data: Option<AdbSocket>,
     fast_poll: bool,
     taps: bool,
+    extended: bool,
     // Keep 'am instrument -w' alive until after closing its UI socket.
     _instrument: AdbSocket,
 }
@@ -1282,9 +1324,10 @@ impl UiReader {
                 let mut hello = [0; 4];
                 data.receive_watched(&mut hello, &mut Some(&mut check))
                     .context("read Android UI reader greeting")?;
-                let fast_poll = match (&hello, taps) {
-                    (b"MUI1", false) => false,
-                    (b"MUI2", false) | (b"MUT2", true) => true,
+                let (fast_poll, extended) = match (&hello, taps) {
+                    (b"MUI1", false) => (false, false),
+                    (b"MUI2", false) | (b"MUT2", true) => (true, false),
+                    (b"MUT3", true) => (true, true),
                     (_, true) => {
                         bail!("instrumented taps require API 35+ and a compatible UI APK")
                     }
@@ -1294,6 +1337,7 @@ impl UiReader {
                     data: Some(data),
                     fast_poll,
                     taps,
+                    extended,
                     _instrument: instrument,
                 });
             }
@@ -1332,6 +1376,64 @@ impl UiReader {
         ensure!(reply == [1], "instrumented tap not acknowledged");
         self.data = Some(data);
         Ok(())
+    }
+
+    fn swipe(
+        &mut self,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        ms: u32,
+        timeout: Duration,
+    ) -> Result<()> {
+        ensure!(self.extended, "UI reader does not support instrumented swipe");
+        let mut data = self.begin(timeout.max(Duration::from_millis(ms as u64 + 5000)))?;
+        let mut request = [4u8; 21];
+        request[1..5].copy_from_slice(&x1.to_be_bytes());
+        request[5..9].copy_from_slice(&y1.to_be_bytes());
+        request[9..13].copy_from_slice(&x2.to_be_bytes());
+        request[13..17].copy_from_slice(&y2.to_be_bytes());
+        request[17..21].copy_from_slice(&(ms as i32).to_be_bytes());
+        data.socket.write_all(&request)?;
+        let mut reply = [0];
+        data.receive(&mut reply)
+            .context("instrumented swipe delivery unknown")?;
+        ensure!(reply == [1], "instrumented swipe not acknowledged");
+        self.data = Some(data);
+        Ok(())
+    }
+
+    fn key(&mut self, keycode: i32, timeout: Duration) -> Result<()> {
+        ensure!(self.extended, "UI reader does not support instrumented keys");
+        let mut data = self.begin(timeout)?;
+        let mut request = [5u8; 5];
+        request[1..5].copy_from_slice(&keycode.to_be_bytes());
+        data.socket.write_all(&request)?;
+        let mut reply = [0];
+        data.receive(&mut reply)
+            .context("instrumented key delivery unknown")?;
+        ensure!(reply == [1], "instrumented key not acknowledged");
+        self.data = Some(data);
+        Ok(())
+    }
+
+    fn type_text(&mut self, text: &str, timeout: Duration) -> Result<bool> {
+        ensure!(self.extended, "UI reader does not support instrumented text");
+        let raw = text.as_bytes();
+        if raw.len() > 4096 {
+            return Ok(false);
+        }
+        let mut data = self.begin(timeout)?;
+        let mut header = [6u8; 5];
+        header[1..5].copy_from_slice(&(raw.len() as i32).to_be_bytes());
+        data.socket.write_all(&header)?;
+        data.socket.write_all(raw)?;
+        let mut reply = [0];
+        data.receive(&mut reply)
+            .context("instrumented text delivery unknown")?;
+        self.data = Some(data);
+        Ok(reply == [1])
     }
 
     fn read(&mut self, timeout: Duration, poll: bool) -> Result<Option<String>> {
@@ -1670,7 +1772,7 @@ impl Android {
         } else {
             None
         };
-        let scale = std::env::var("MOBILE_ANDROID_LCD_SCALE").ok();
+        let scale = default_display_scale(window, std::env::var("MOBILE_ANDROID_LCD_SCALE").ok());
         configure_display(&mut cmd, scale.as_deref(), profile.screen.as_deref())?;
         configure_vulkan(
             &mut cmd,
@@ -1683,7 +1785,7 @@ impl Android {
                 .ok()
                 .as_deref(),
         )?;
-        let quickboot = std::env::var("MOBILE_ANDROID_QUICKBOOT").as_deref() == Ok("1");
+        let quickboot = resolve_quickboot(avd, std::env::var("MOBILE_ANDROID_QUICKBOOT").ok().as_deref());
         snapshot_args(&mut cmd, read_only, quickboot);
         if read_only && !quickboot {
             // Disposable cold workers do not need a persistent cache image or
@@ -1691,6 +1793,7 @@ impl Android {
             cmd.arg("-no-cache");
         }
         cmd.args(["-qemu", "-m", &ram_mb]);
+        crate::proc::enable_linux_ksm(&mut cmd);
         let started = Instant::now();
         let mut child = OwnedChild::spawn_logged(&mut cmd, std::env::var_os("MOBILE_ANDROID_LOG"))?;
         let until = Instant::now() + timeout;
@@ -1724,7 +1827,7 @@ impl Android {
             owned: Some(child),
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
-            adb_direct: None,
+            adb_direct: local_adb_port(),
             console: None,
             console_touch: false,
             console_capture: false,
@@ -1738,14 +1841,23 @@ impl Android {
                 "Android boot timed out after {}s",
                 timeout.as_secs()
             );
-            if output(
+            let boot_done = if device.adb_direct.is_some() {
                 device
-                    .cmd()
-                    .args(["shell", "getprop", "sys.boot_completed"]),
-                remaining.min(Duration::from_secs(15)),
-            )
-            .is_ok_and(|v| v.trim_ascii() == b"1")
-            {
+                    .execute(
+                        &["shell", "getprop sys.boot_completed"],
+                        remaining.min(Duration::from_secs(15)),
+                    )
+                    .is_ok_and(|v| v.trim_ascii() == b"1")
+            } else {
+                output(
+                    device
+                        .cmd()
+                        .args(["shell", "getprop", "sys.boot_completed"]),
+                    remaining.min(Duration::from_secs(15)),
+                )
+                .is_ok_and(|v| v.trim_ascii() == b"1")
+            };
+            if boot_done {
                 device.probe_info(Some(avd));
                 if device.info.api >= Some(37) {
                     let restored = quickboot
@@ -1778,7 +1890,11 @@ impl Android {
                     if !reuse {
                         device.install(&path).context("install Android UI reader")?;
                     }
-                    let taps = std::env::var("MOBILE_ANDROID_UI_TAP").as_deref() == Ok("1");
+                    let taps = match std::env::var("MOBILE_ANDROID_UI_TAP").ok().as_deref() {
+                        Some("0") => false,
+                        Some("1") => true,
+                        _ => device.info.api.is_some_and(|api| api >= 35),
+                    };
                     device.ui_reader = Some(
                         UiReader::connect(port, &device.serial, device.adb_timeout(), taps)
                             .context(
@@ -2056,8 +2172,14 @@ impl Android {
     // A missing root interrupts a sequence of stable observations, even if a
     // subsequent read succeeds in this call.
     pub fn source_until(&mut self, until: Option<Instant>, poll: bool) -> Result<(String, bool)> {
-        if self.ui_reader.is_some() {
-            self.settle_input();
+        if let Some(reader) = &self.ui_reader {
+            if poll && reader.taps {
+                // Synchronous instrumentation injection already completed inside the guest;
+                // fast polls do not need a blind 55 ms sleep before probing.
+                self.last_input = None;
+            } else {
+                self.settle_input();
+            }
         }
         // Starting UIAutomator on a cold guest under software translation can
         // already exhaust the normal 15-second ADB deadline.
@@ -2102,13 +2224,25 @@ impl Android {
     // for the remaining frames before reading the UI or typing.
     fn settle_input(&mut self) {
         if let Some(tap) = self.last_input.take() {
-            if let Some(delay) = Duration::from_millis(55).checked_sub(tap.elapsed()) {
+            let wait_ms = if self.ui_reader.as_ref().is_some_and(|r| r.taps) {
+                15
+            } else {
+                55
+            };
+            if let Some(delay) = Duration::from_millis(wait_ms).checked_sub(tap.elapsed()) {
                 thread::sleep(delay);
             }
         }
     }
-    pub fn input_text(&mut self, quoted: &str) -> Result<()> {
+    pub fn input_text(&mut self, raw: &str, quoted: &str) -> Result<()> {
         self.settle_input();
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            if reader.type_text(raw, timeout)? {
+                self.last_input = Some(Instant::now());
+                return Ok(());
+            }
+        }
         self.text(&["shell", "input", "text", quoted])?;
         self.last_input = Some(Instant::now());
         Ok(())
@@ -2147,6 +2281,12 @@ impl Android {
         Ok(())
     }
     pub fn swipe(&mut self, x: i32, y: i32, x2: i32, y2: i32, ms: u32) -> Result<()> {
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            reader.swipe(x, y, x2, y2, ms, timeout)?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
+        }
         if self.console_touch {
             self.touch(x, y, true)?;
             let mut last = (x, y);
@@ -2224,19 +2364,53 @@ impl Android {
         Ok(image)
     }
     pub fn key(&mut self, key: &str) -> Result<()> {
-        let code = match key {
-            "home" => "KEYCODE_HOME",
-            "back" => "KEYCODE_BACK",
-            "recents" => "KEYCODE_APP_SWITCH",
-            "power" => "KEYCODE_POWER",
-            "volume_up" => "KEYCODE_VOLUME_UP",
-            "volume_down" => "KEYCODE_VOLUME_DOWN",
-            "enter" => "KEYCODE_ENTER",
-            "backspace" => "KEYCODE_DEL",
+        let (code, keycode) = match key {
+            "home" => ("KEYCODE_HOME", 3),
+            "back" => ("KEYCODE_BACK", 4),
+            "recents" => ("KEYCODE_APP_SWITCH", 187),
+            "power" => ("KEYCODE_POWER", 26),
+            "volume_up" => ("KEYCODE_VOLUME_UP", 24),
+            "volume_down" => ("KEYCODE_VOLUME_DOWN", 25),
+            "enter" => ("KEYCODE_ENTER", 66),
+            "backspace" => ("KEYCODE_DEL", 67),
             _ => bail!("unsupported key: {key}"),
         };
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            reader.key(keycode, timeout)?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
+        }
         self.text(&["shell", "input", "keyevent", code])?;
         self.last_input = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Save an in-process Quick Boot snapshot over the already-authenticated emulator console.
+    #[allow(dead_code)]
+    pub fn snapshot_save(&mut self, tag: &str) -> Result<()> {
+        ensure!(
+            self.serial.starts_with("emulator-"),
+            "only emulators support snapshots"
+        );
+        validate_snapshot_tag(tag)?;
+        let reply = self.emu(&["avd", "snapshot", "save", tag])?;
+        ensure!(reply.trim().ends_with("OK"), "snapshot save failed: {reply}");
+        Ok(())
+    }
+
+    /// Restore an in-process Quick Boot snapshot in ~200-600 ms without restarting QEMU.
+    #[allow(dead_code)]
+    pub fn snapshot_load(&mut self, tag: &str) -> Result<()> {
+        ensure!(
+            self.serial.starts_with("emulator-"),
+            "only emulators support snapshots"
+        );
+        validate_snapshot_tag(tag)?;
+        let reply = self.emu(&["avd", "snapshot", "load", tag])?;
+        ensure!(reply.trim().ends_with("OK"), "snapshot load failed: {reply}");
+        self.paused = false;
+        self.last_input = None;
         Ok(())
     }
     pub fn pause(&mut self) -> Result<()> {
@@ -2268,7 +2442,11 @@ impl Android {
             }
         }
         if self.owned.is_some() {
-            self.text(&["emu", "kill"])?;
+            if self.console.is_some() {
+                let _ = self.emu(&["kill"]);
+            } else {
+                self.text(&["emu", "kill"])?;
+            }
             if let Some(c) = &mut self.owned {
                 let seconds = if self.save_snapshot { 60 } else { 8 };
                 let stopped = c.0.wait_timeout(Duration::from_secs(seconds))?.is_some();
@@ -3111,6 +3289,7 @@ mod tests {
             UiReader {
                 fast_poll: true,
                 taps: false,
+                extended: false,
                 _instrument: AdbSocket {
                     socket: socket.try_clone()?,
                     deadline,
@@ -3246,6 +3425,56 @@ mod tests {
         let mut commands = String::new();
         server.read_to_string(&mut commands)?;
         assert_eq!(commands, "event mouse 10 20 0 1\n");
+        Ok(())
+    }
+
+    #[test]
+    fn headless_display_scale_defaults_to_half_and_allows_native() {
+        assert_eq!(default_display_scale(false, None).as_deref(), Some("0.5"));
+        assert_eq!(default_display_scale(true, None), None);
+        assert_eq!(default_display_scale(false, Some("1".into())), None);
+        assert_eq!(default_display_scale(false, Some("native".into())), None);
+        assert_eq!(
+            default_display_scale(false, Some("0.75".into())).as_deref(),
+            Some("0.75")
+        );
+    }
+
+    #[test]
+    fn snapshot_tag_validation_and_mut3_roundtrips() -> Result<()> {
+        assert!(validate_snapshot_tag("ready_1-test").is_ok());
+        for bad in ["", "a b", "../x", "a;b", &"a".repeat(65)] {
+            assert!(validate_snapshot_tag(bad).is_err(), "{bad:?}");
+        }
+        let (mut reader, mut server) = reader_pair()?;
+        reader.taps = true;
+        reader.extended = true;
+        let timeout = Duration::from_secs(2);
+
+        server.write_all(&[1, 1, 1])?;
+        reader.swipe(10, 20, 30, 40, 200, timeout)?;
+        reader.key(66, timeout)?;
+        assert!(reader.type_text("hi", timeout)?);
+
+        let mut swipe_req = [0u8; 21];
+        server.read_exact(&mut swipe_req)?;
+        assert_eq!(swipe_req[0], 4);
+        assert_eq!(i32::from_be_bytes(swipe_req[1..5].try_into().unwrap()), 10);
+        assert_eq!(
+            i32::from_be_bytes(swipe_req[17..21].try_into().unwrap()),
+            200
+        );
+
+        let mut key_req = [0u8; 5];
+        server.read_exact(&mut key_req)?;
+        assert_eq!(key_req[0], 5);
+        assert_eq!(i32::from_be_bytes(key_req[1..5].try_into().unwrap()), 66);
+
+        let mut text_req = [0u8; 7];
+        server.read_exact(&mut text_req)?;
+        assert_eq!(text_req[0], 6);
+        assert_eq!(i32::from_be_bytes(text_req[1..5].try_into().unwrap()), 2);
+        assert_eq!(&text_req[5..7], b"hi");
         Ok(())
     }
 }

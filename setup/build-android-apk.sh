@@ -23,9 +23,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 mkdir classes generated
-resources=()
-if [[ -d "$src/res" ]]; then resources=(-S "$src/res" -J generated); fi
-"$tools/aapt" package -f -M "$src/AndroidManifest.xml" -I "$platform" "${resources[@]}" -F base.apk
+# macOS Bash 3.2 treats an empty array as unset under nounset. Keep the
+# required flags in the same array so a resource-free APK always builds.
+package=(package -f -M "$src/AndroidManifest.xml" -I "$platform" -F base.apk)
+if [[ -d "$src/res" ]]; then package+=(-S "$src/res" -J generated); fi
+"$tools/aapt" "${package[@]}"
 # javac needs the SDK's lambda bootstrap signatures before D8 desugars callbacks.
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tools/core-lambda-stubs.jar:$platform" \
     -sourcepath generated -d classes "$src"/*.java

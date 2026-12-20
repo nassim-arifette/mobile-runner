@@ -305,7 +305,7 @@ On Windows, the executable is `.\target\release\mobile-runner.exe`. The Windows 
 
 Studio's HTTP server is tiny_http 0.12.0 with local fixes, kept in `third_party/tiny_http` ([what changed](third_party/tiny_http/PATCHED.md)).
 
-See the [architecture guide](docs/ARCHITECTURE.md) for module boundaries, how to add a tool, how Studio is bundled and how to run tests without a phone.
+Run `python -B tests/preflight.py` to check a change without a phone. The [architecture guide](docs/ARCHITECTURE.md) covers the prerequisites, module boundaries, adding a tool and bundling Studio.
 
 ## Learn more
 

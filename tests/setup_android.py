@@ -1,4 +1,4 @@
-"""Exercise first-run Android SDK selection offline with fake command-line tools."""
+"""Exercise Android SDK selection and APK packaging with offline tools."""
 import os
 from pathlib import Path
 import subprocess
@@ -112,6 +112,42 @@ Set-Alias -Name 'curl.exe' -Value Stop-TestDownload
         (self.home / "Library/Android/sdk").mkdir(parents=True)
         self.tools("latest", 22)
         self.invoke("latest")
+
+    @unittest.skipIf(WINDOWS, "Bash APK builder")
+    def test_build_with_and_without_android_resources(self):
+        project = self.home / "sample project"
+        build = project / "setup/build-android-apk.sh"
+        build.parent.mkdir(parents=True)
+        build.write_text((SETUP / build.name).read_text())
+        self.env.update(COMPILE_SDK="35", BUILD_TOOLS="35.0.1")
+        platform = self.sdk / "platforms/android-35/android.jar"
+        platform.parent.mkdir(parents=True)
+        platform.touch()
+        tools = self.sdk / "build-tools/35.0.1"
+        script(tools / "aapt", 'printf "%s\\n" "$@" > "$USED"')
+        for tool in ("d8", "zipalign"):
+            script(tools / tool, "exit 0")
+        script(tools / "apksigner", 'if [ "$1" = sign ]; then echo fixture > signed.apk; fi')
+        for tool in ("javac", "jar", "keytool"):
+            script(Path(self.env["JAVA_HOME"]) / "bin" / tool, "exit 0")
+        for app in ("ui", "browser"):
+            with self.subTest(app=app):
+                source = project / f"android-{app}"
+                source.mkdir()
+                if app == "browser":
+                    (source / "res").mkdir()
+                subprocess.run(["bash", build, app], env=self.env, check=True, timeout=15)
+                output = project / f"artifacts/mobile-runner-{app}.apk"
+                self.assertTrue(output.is_file(), f"missing {output}")
+                args = self.record.read_text().splitlines()
+                self.assertEqual(args[0], "package")
+                self.assertEqual(args[args.index("-M") + 1], str(source / "AndroidManifest.xml"))
+                if app == "browser":
+                    self.assertEqual(args[args.index("-S") + 1], str(source / "res"))
+                    self.assertEqual(args[args.index("-J") + 1], "generated")
+                else:
+                    self.assertNotIn("-S", args)
+                    self.assertNotIn("-J", args)
 
 
 if __name__ == "__main__":

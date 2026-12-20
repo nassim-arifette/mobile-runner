@@ -13,7 +13,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '>=24.15.0 <25'
+      - name: Check formatting, lint, contracts and device-free tests
+        run: python -B tests/preflight.py
+
   native:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +53,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Check host SDK selection and APK packaging offline
+        run: python -B tests/setup_android.py
       - name: Build and verify the arm64 iPhoneOS counter for local vphone tests
         if: matrix.os == 'macos-15'
         env:
@@ -76,10 +96,8 @@ jobs:
           python -B tests/selector_flow.py "$bin"
           python -B tests/isim_output.py
           python -B tests/build_ios.py "$bin"
-          python -B tests/setup_android.py
           export MOBILE_TEST_SLOW_X86SIM=1
           if [[ "$RUNNER_OS" == Linux ]]; then
-            python -B -m unittest discover -s tests -p 'test_*.py'
             python tests/android.py "$bin"
           fi
           for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
@@ -163,13 +181,12 @@ jobs:
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          bash tests/counter/build.sh
+          bash tests/build_android_fixtures.sh
           bash android-browser/build.sh
           javac -encoding UTF-8 -d artifacts android-browser/BrowserUrl.java tests/BrowserUrlTest.java
           java -cp artifacts org.mobilerunner.browser.BrowserUrlTest
           # Exercise the optional on-device reader on two isolated copies.
           # The Android + isim job below still uses stock uiautomator dump.
-          bash android-ui/build.sh
           export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
           "$ANDROID_HOME/platform-tools/adb" start-server
           # Keep guest output out of stdout, which carries JSON results.
@@ -248,8 +265,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --name MobileRunner --package "$image" --device pixel
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
-          bash tests/counter/build.sh
-          bash android-ui/build.sh
+          bash tests/build_android_fixtures.sh
           "$ANDROID_HOME/platform-tools/adb" start-server
           df -h "$HOME"
       - name: Test MCP on a local Xcode iPhone Simulator

@@ -1,0 +1,176 @@
+//! Every fleet tool explicitly declares both its side effects and its output.
+//! Only stable result shapes are structured. Logs and external text stay raw.
+use serde_json::{json, Value};
+
+enum Access {
+    ReadOnly,
+    // Reading a session can wake a paused target.
+    Observe,
+    Create,
+    Write,
+}
+
+struct Definition {
+    access: Access,
+    output: Option<Value>,
+}
+
+impl Access {
+    fn raw(self) -> Definition {
+        Definition {
+            access: self,
+            output: None,
+        }
+    }
+
+    fn object(self, properties: Value, required: &[&str]) -> Definition {
+        self.variants(properties, &[required])
+    }
+
+    fn variants(self, mut properties: Value, alternatives: &[&[&str]]) -> Definition {
+        properties["error"] = json!({"type":"object",
+            "required":["code","phase","effect","retryable","target"],
+            "properties":{"code":{"type":"string"},"target":{"type":["string","null"]},
+                "retryable":{"type":"boolean"},"phase":{"enum":["preflight","observation","execution"]},
+                "effect":{"enum":["none","unknown"]}}});
+        let mut variants: Vec<_> = alternatives
+            .iter()
+            .map(|keys| json!({"required":keys}))
+            .collect();
+        variants.push(json!({"required":["error"]}));
+        let mut schema = json!({"type":"object"});
+        schema["properties"] = properties;
+        schema["anyOf"] = Value::Array(variants);
+        Definition {
+            access: self,
+            output: Some(schema),
+        }
+    }
+}
+
+pub(super) fn annotate(tool: &mut Value) {
+    let definition = for_tool(tool["name"].as_str().unwrap());
+    tool["annotations"] = match definition.access {
+        Access::ReadOnly => json!({"readOnlyHint":true,"openWorldHint":false}),
+        Access::Observe => {
+            json!({"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false})
+        }
+        Access::Create => {
+            json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false})
+        }
+        Access::Write => json!({"readOnlyHint":false}),
+    };
+    if let Some(schema) = definition.output {
+        tool["outputSchema"] = schema;
+    }
+}
+
+fn for_tool(name: &str) -> Definition {
+    use Access::*;
+    let string = json!({"type":"string"});
+    let boolean = json!({"type":"boolean"});
+    let integer = json!({"type":"integer","minimum":0});
+    let object = json!({"type":"object"});
+    let objects = json!({"type":"array","items":object});
+    let strings = json!({"type":"array","items":string});
+    match name {
+        "sessions" => ReadOnly.object(
+            json!({"sessions":{"type":"array","items":{
+                "type":"object","required":["target","engine","paused"],
+                "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
+                    "held_by_human":boolean,"capabilities":{"type":"object","properties":{
+                        "available":boolean,"tools":strings,"limits":strings}}}
+            }}}),
+            &["sessions"],
+        ),
+        "start_android" => Write.object(
+            json!({"serial":string,"owned":boolean,"info":object}),
+            &["serial", "owned"],
+        ),
+        "start_ios" | "connect_ios" | "boot_vphone" | "attach_vphone" => Write.object(
+            json!({"engine":string,"coordinates":string,"phone":string,"screen_ready":boolean}),
+            &["engine", "coordinates"],
+        ),
+        "attach_android" => Write.object(json!({"attached":boolean}), &["attached"]),
+        "create_android_avd" => Create.object(
+            json!({"created":boolean,"name":string}),
+            &["created", "name"],
+        ),
+        "clone_vphone" => Create.object(json!({"cloned":boolean,"vm":object}), &["cloned", "vm"]),
+        "android_images" => Write.variants(
+            json!({"abi":string,"images":objects,"package":string,"installed":boolean}),
+            &[&["abi", "images"], &["package", "installed"]],
+        ),
+        "pause_device" | "pause_vphone" => Write.object(json!({"paused":boolean}), &["paused"]),
+        "resume_device" | "resume_vphone" => Write.object(json!({"resumed":boolean}), &["resumed"]),
+        "delete_android_avd" | "install" | "launch" | "tap" | "tap_element" | "swipe"
+        | "type_text" | "press_key" | "stop" => Write.object(json!({"ok":boolean}), &["ok"]),
+        "wait_ready" => Observe.object(json!({"ok":boolean}), &["ok"]),
+        "snapshot" => Observe.object(
+            json!({"tag":string,"unchanged":boolean,"engine":string,"offset":integer,
+            "next_offset":integer,"truncated":boolean,"elements":objects}),
+            &["tag"],
+        ),
+        "run_matrix" | "start_pair" => Write.object(
+            json!({"ok":boolean,"results":{"type":"array","items":{
+                "type":"object","required":["target","ok"],"properties":{
+                    "target":string,"ok":boolean,"failed_step":integer,"completed":integer,
+                    "code":string,"tool":string,"error":string,"snapshot":object}
+            }}}),
+            &["ok", "results"],
+        ),
+        "tap_and_observe" => Write.object(
+            json!({"tapped":boolean,"changed":boolean,"snapshot":object,
+            "matched":boolean,"timed_out":boolean,"observation":object,"observation_error":string}),
+            &["tapped"],
+        ),
+        "wait_for" => Observe.object(
+            json!({"ok":boolean,"matched":boolean,"observation":object}),
+            &["ok"],
+        ),
+        "scroll_until" => Write.object(
+            json!({"found":boolean,"swipes":integer,"reason":string,"snapshot":object,
+                "observation":object,"observation_error":string}),
+            &["found", "swipes", "reason"],
+        ),
+        "check_x86sim" | "check_vphone" => ReadOnly.object(
+            json!({"ready":boolean,"checks":objects,"phones":objects,"diagnosis":object}),
+            &["ready"],
+        ),
+        "list_x86sim" => ReadOnly.object(
+            json!({"models":strings,"runtimes":strings,"phones":objects,"specs":object}),
+            &["models", "runtimes", "phones"],
+        ),
+        "create_x86sim" => Create.object(
+            json!({"name":string,"installed":boolean}),
+            &["name", "installed"],
+        ),
+        "inspect_x86sim" => ReadOnly.object(
+            json!({"scope":string,"kind":string,"binary_count":integer,"binaries":objects}),
+            &["scope", "binary_count", "binaries"],
+        ),
+        // Both dispatchers can mutate a device even though list only observes it.
+        "x86sim_action" => Write.variants(
+            json!({"tools":objects,"content":objects,"structuredContent":object}),
+            &[&["tools"], &["content"], &["structuredContent"]],
+        ),
+        "android_stats" => ReadOnly.object(json!({"paused":boolean}), &["paused"]),
+        "android_action" => Write.variants(
+            json!({"action":string,"actions":objects,"emulator":boolean}),
+            &[&["action"], &["actions"]],
+        ),
+        "devices" => ReadOnly.object(
+            json!({"host":object,"adb":object,"avds":object,"x86sim_configured":boolean}),
+            &["host"],
+        ),
+        "device_catalog" => {
+            ReadOnly.object(json!({"android":object,"vphone_vms":objects}), &["android"])
+        }
+        "screenshot" | "source" | "logcat" | "vphone_apps" | "vphone_top" | "vphone_logs" => {
+            Observe.raw()
+        }
+        "reload_app" | "vphone_unlock" | "vphone_trim_services" | "device_logs" => Write.raw(),
+        // Only the static fleet catalog reaches this point. Client names go through find.
+        _ => panic!("missing MCP contract for fleet tool {name}"),
+    }
+}

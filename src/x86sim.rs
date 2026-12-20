@@ -144,6 +144,7 @@ struct Mcp {
     rpc: Rpc,
     distro: Option<String>,
     exact_tap: bool,
+    wave2: bool,
 }
 impl Mcp {
     fn open() -> Result<Self> {
@@ -169,6 +170,7 @@ impl Mcp {
             rpc: client,
             distro: install.distro,
             exact_tap: hello["capabilities"]["experimental"]["mobileRunnerExactTap"] == true,
+            wave2: hello["capabilities"]["experimental"]["mobileRunnerWave2"] == true,
         })
     }
 
@@ -602,6 +604,28 @@ impl X86Sim {
         poll_ms: Option<u32>,
     ) -> Result<WaitScreen> {
         ensure!(!label.trim().is_empty(), "empty x86Sim label");
+        if self.client.wave2 {
+            // Wave 2 runs exact find_exact polling in-process inside x86Sim,
+            // avoiding repeated WSL2 pipe roundtrips and full tree serializations.
+            let mut args = json!({
+                "target": label,
+                "exact": true,
+                "json": true,
+                "timeout": timeout.as_secs_f64().max(0.1)
+            });
+            if let Some(ms) = poll_ms {
+                args["poll_ms"] = json!(ms.clamp(10, 5000));
+            }
+            let mut reply = self.call("wait_for", args, timeout + RPC_TIMEOUT)?;
+            let data = reply["structuredContent"].take();
+            if data["phone"] == self.phone && data["elements"].is_array() {
+                let elements = data["elements"].as_array().unwrap();
+                return Ok(WaitScreen {
+                    rows: elements.iter().filter_map(element).collect(),
+                    truncated: data["truncated"] == true,
+                });
+            }
+        }
         // x86Sim's wait_for accepts substrings (e.g. "Saved" in "Not Saved")
         // and returns only prose. Check the original, uncropped records.
         let deadline = Instant::now() + timeout;
@@ -657,7 +681,8 @@ impl X86Sim {
         if self.client.exact_tap {
             // The patched launcher resolves and presses on one fresh AX tree.
             // A lost response must never fall through to a second press.
-            return self.action("tap", json!({"exact_label":label, "hold_ms":40}));
+            let hold_ms = if self.client.wave2 { 16 } else { 40 };
+            return self.action("tap", json!({"exact_label":label, "hold_ms":hold_ms}));
         }
         // A text target can match a substring or OCR fallback upstream. Resolve
         // an exact label or identifier from this frame and send only its ref.

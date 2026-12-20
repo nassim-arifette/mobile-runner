@@ -128,6 +128,34 @@ public final class Reader extends Instrumentation {
                     out.flush();
                     continue;
                 }
+                if (allowTap && command == 7) {
+                    int timeoutMs = in.readInt();
+                    int len = in.readInt();
+                    if (timeoutMs < 0 || timeoutMs > 120000 || len <= 0 || len > 4096) return "done";
+                    byte[] raw = new byte[len];
+                    in.readFully(raw);
+                    byte[] xml = waitForExact(ui, new String(raw, StandardCharsets.UTF_8), timeoutMs);
+                    if (xml != null) {
+                        out.writeByte(1);
+                        out.writeInt(xml.length);
+                        out.write(xml);
+                    } else {
+                        out.writeByte(0);
+                    }
+                    out.flush();
+                    continue;
+                }
+                if (allowTap && command == 8) {
+                    int len = in.readInt();
+                    if (len <= 0 || len > 4096) return "done";
+                    byte[] raw = new byte[len];
+                    in.readFully(raw);
+                    int status = tapExact(ui, new String(raw, StandardCharsets.UTF_8));
+                    out.writeByte(status);
+                    out.flush();
+                    if (status == 2) return "done";
+                    continue;
+                }
                 if (command != 1 && !(fastPoll && command == 2)) return "done";
                 byte[] xml = snapshot(ui, command == 1);
                 out.writeInt(xml.length);
@@ -208,6 +236,126 @@ public final class Reader extends Instrumentation {
             if (!ui.injectInputEvent(event, true)) return false;
         }
         return true;
+    }
+
+    private boolean nodeMatchesExact(AccessibilityNodeInfo node, String label) {
+        if (!node.isPassword()) {
+            CharSequence text = node.getText();
+            if (text != null && label.equals(text.toString())) return true;
+            CharSequence desc = node.getContentDescription();
+            if (desc != null && label.equals(desc.toString())) return true;
+        }
+        String resId = node.getViewIdResourceName();
+        return resId != null && label.equals(resId);
+    }
+
+    private boolean findExactVisible(AccessibilityNodeInfo node, String label, Rect outBounds, int depth) {
+        if (node == null || depth > 96) return false;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        boolean visible = node.isVisibleToUser() && r.intersect(0, 0, screen.x, screen.y);
+        if (visible && nodeMatchesExact(node, label)) {
+            outBounds.set(r);
+            return true;
+        }
+        int count = node.getChildCount();
+        if (count > 10000) return false;
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            try {
+                if (child.isVisibleToUser() && findExactVisible(child, label, outBounds, depth + 1)) {
+                    return true;
+                }
+            } finally {
+                child.recycle();
+            }
+        }
+        return false;
+    }
+
+    private byte[] serializeRoot(AccessibilityNodeInfo root) throws IOException {
+        Display display = windowManager.getDefaultDisplay();
+        display.getRealSize(screen);
+        xmlOut.reset();
+        XmlSerializer xml = Xml.newSerializer();
+        xml.setOutput(xmlOut, "UTF-8");
+        xml.startDocument("UTF-8", true);
+        xml.startTag(null, "hierarchy");
+        xml.attribute(null, "rotation", Integer.toString(display.getRotation()));
+        nodes = characters = 0;
+        writeNode(xml, root, 0, 0);
+        xml.endTag(null, "hierarchy");
+        xml.endDocument();
+        return xmlOut.toByteArray();
+    }
+
+    // Event-driven wait inside the guest: wakes immediately on any AccessibilityEvent
+    // instead of serializing XML and sleeping across ADB on every poll.
+    private byte[] waitForExact(UiAutomation ui, String label, int timeoutMs) throws IOException {
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        final Object wakeLock = new Object();
+        final boolean[] eventPending = new boolean[] { false };
+        Rect hit = new Rect();
+        ui.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
+            @Override public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+                synchronized (wakeLock) {
+                    eventPending[0] = true;
+                    wakeLock.notifyAll();
+                }
+            }
+        });
+        try {
+            while (true) {
+                if (Build.VERSION.SDK_INT >= 35) ui.clearCache();
+                AccessibilityNodeInfo root = activeRoot(ui);
+                if (root == null && allowTap) root = focusedRoot(ui);
+                if (root != null) {
+                    try {
+                        windowManager.getDefaultDisplay().getRealSize(screen);
+                        if (findExactVisible(root, label, hit, 0)) {
+                            return serializeRoot(root);
+                        }
+                    } finally {
+                        root.recycle();
+                    }
+                }
+                long remaining = deadline - SystemClock.uptimeMillis();
+                if (remaining <= 0) return null;
+                synchronized (wakeLock) {
+                    if (!eventPending[0]) {
+                        try {
+                            wakeLock.wait(Math.min(remaining, 120));
+                        } catch (InterruptedException ignored) {
+                            return null;
+                        }
+                    }
+                    eventPending[0] = false;
+                }
+            }
+        } finally {
+            ui.setOnAccessibilityEventListener(null);
+        }
+    }
+
+    // 1 = found and tapped, 0 = not found (caller may fall back), 2 = tap injection failed.
+    private int tapExact(UiAutomation ui, String label) {
+        if (Build.VERSION.SDK_INT >= 35) ui.clearCache();
+        AccessibilityNodeInfo root = activeRoot(ui);
+        if (root == null && allowTap) root = focusedRoot(ui);
+        if (root == null) return 0;
+        Rect hit = new Rect();
+        boolean found;
+        try {
+            windowManager.getDefaultDisplay().getRealSize(screen);
+            found = findExactVisible(root, label, hit, 0);
+        } finally {
+            root.recycle();
+        }
+        if (!found || hit.isEmpty()) return 0;
+        int cx = Math.max(0, Math.min(screen.x - 1, hit.centerX()));
+        int cy = Math.max(0, Math.min(screen.y - 1, hit.centerY()));
+        return tap(ui, cx, cy) ? 1 : 2;
     }
 
     private AccessibilityNodeInfo activeRoot(UiAutomation ui) {

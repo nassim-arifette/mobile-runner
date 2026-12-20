@@ -473,6 +473,184 @@ impl Startup {
     }
 }
 
+/// Minimal zero-dependency RFC 6143 VNC/RFB 3.8 client for diskless dirty-rect
+/// framebuffer captures (eliminates QMP `screendump` PPM disk writes).
+struct VncClient {
+    stream: BufReader<TcpStream>,
+    w: u32,
+    h: u32,
+    rgb: Vec<u8>,
+    has_frame: bool,
+}
+
+impl VncClient {
+    fn connect(addr: SocketAddr, timeout: Duration) -> Result<Self> {
+        ensure!(addr.ip().is_loopback(), "VNC endpoint must be loopback");
+        let s = TcpStream::connect_timeout(&addr, timeout)?;
+        s.set_nodelay(true)?;
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        let mut stream = BufReader::new(s);
+        let mut ver = [0u8; 12];
+        stream.read_exact(&mut ver)?;
+        ensure!(
+            &ver[..7] == b"RFB 003",
+            "unexpected VNC greeting: {:?}",
+            String::from_utf8_lossy(&ver)
+        );
+        stream.get_mut().write_all(b"RFB 003.008\n")?;
+        stream.get_mut().flush()?;
+
+        // Negotiate SecurityType::None (1).
+        let mut count = [0u8; 1];
+        stream.read_exact(&mut count)?;
+        ensure!(count[0] > 0, "VNC server rejected handshake");
+        let mut types = vec![0u8; usize::from(count[0])];
+        stream.read_exact(&mut types)?;
+        ensure!(
+            types.contains(&1),
+            "VNC server requires unsupported authentication"
+        );
+        stream.get_mut().write_all(&[1u8])?;
+        stream.get_mut().flush()?;
+        let mut sec_res = [0u8; 4];
+        stream.read_exact(&mut sec_res)?;
+        ensure!(u32::from_be_bytes(sec_res) == 0, "VNC security failed");
+
+        // ClientInit (shared = 1) -> ServerInit.
+        stream.get_mut().write_all(&[1u8])?;
+        stream.get_mut().flush()?;
+        let mut init = [0u8; 24];
+        stream.read_exact(&mut init)?;
+        let w = u32::from(u16::from_be_bytes([init[0], init[1]]));
+        let h = u32::from(u16::from_be_bytes([init[2], init[3]]));
+        let name_len = u32::from_be_bytes([init[20], init[21], init[22], init[23]]) as usize;
+        ensure!(
+            w > 0 && h > 0 && w <= 8192 && h <= 8192 && name_len <= 4096,
+            "invalid VNC ServerInit geometry {w}x{h}"
+        );
+        let mut name = vec![0u8; name_len];
+        stream.read_exact(&mut name)?;
+
+        // SetPixelFormat: 32bpp true-color little-endian RGBX (R=0, G=8, B=16).
+        let mut spf = [0u8; 20];
+        spf[0] = 0; // SetPixelFormat
+        spf[4] = 32; // bits-per-pixel
+        spf[5] = 24; // depth
+        spf[6] = 0; // little-endian
+        spf[7] = 1; // true-colour
+        spf[8..10].copy_from_slice(&255u16.to_be_bytes());
+        spf[10..12].copy_from_slice(&255u16.to_be_bytes());
+        spf[12..14].copy_from_slice(&255u16.to_be_bytes());
+        spf[14] = 0; // red shift
+        spf[15] = 8; // green shift
+        spf[16] = 16; // blue shift
+        // SetEncodings: Raw (0) only.
+        let mut enc = [0u8; 8];
+        enc[0] = 2; // SetEncodings
+        enc[2..4].copy_from_slice(&1u16.to_be_bytes());
+        enc[4..8].copy_from_slice(&0i32.to_be_bytes());
+        stream.get_mut().write_all(&spf)?;
+        stream.get_mut().write_all(&enc)?;
+        stream.get_mut().flush()?;
+
+        Ok(Self {
+            stream,
+            w,
+            h,
+            rgb: vec![0u8; (w as usize) * (h as usize) * 3],
+            has_frame: false,
+        })
+    }
+
+    fn grab(&mut self) -> Result<(u32, u32, Vec<u8>)> {
+        let mut req = [0u8; 10];
+        req[0] = 3; // FramebufferUpdateRequest
+        req[1] = u8::from(self.has_frame); // incremental after initial full frame
+        req[6..8].copy_from_slice(&(self.w as u16).to_be_bytes());
+        req[8..10].copy_from_slice(&(self.h as u16).to_be_bytes());
+        self.stream.get_mut().write_all(&req)?;
+        self.stream.get_mut().flush()?;
+
+        let wait = if self.has_frame {
+            Duration::from_millis(30)
+        } else {
+            QMP_TIMEOUT
+        };
+        self.stream.get_ref().set_read_timeout(Some(wait))?;
+        loop {
+            let mut msg_type = [0u8; 1];
+            match self.stream.read_exact(&mut msg_type) {
+                Ok(()) => {}
+                Err(e)
+                    if self.has_frame
+                        && matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                {
+                    // No dirty rect arrived: framebuffer is unchanged.
+                    return Ok((self.w, self.h, self.rgb.clone()));
+                }
+                Err(e) => return Err(e.into()),
+            }
+            self.stream.get_ref().set_read_timeout(Some(QMP_TIMEOUT))?;
+            match msg_type[0] {
+                0 => {
+                    // FramebufferUpdate
+                    let mut hdr = [0u8; 3];
+                    self.stream.read_exact(&mut hdr)?;
+                    let rects = u16::from_be_bytes([hdr[1], hdr[2]]);
+                    let mut row_buf = Vec::new();
+                    for _ in 0..rects {
+                        let mut rh = [0u8; 12];
+                        self.stream.read_exact(&mut rh)?;
+                        let rx = u16::from_be_bytes([rh[0], rh[1]]) as usize;
+                        let ry = u16::from_be_bytes([rh[2], rh[3]]) as usize;
+                        let rw = u16::from_be_bytes([rh[4], rh[5]]) as usize;
+                        let rh_px = u16::from_be_bytes([rh[6], rh[7]]) as usize;
+                        let encoding = i32::from_be_bytes([rh[8], rh[9], rh[10], rh[11]]);
+                        ensure!(encoding == 0, "unexpected VNC encoding {encoding}");
+                        ensure!(
+                            rx + rw <= self.w as usize && ry + rh_px <= self.h as usize,
+                            "VNC dirty rect out of bounds"
+                        );
+                        row_buf.resize(rw * 4, 0);
+                        for row in 0..rh_px {
+                            self.stream.read_exact(&mut row_buf)?;
+                            let dst_off = ((ry + row) * (self.w as usize) + rx) * 3;
+                            for (i, px) in row_buf.chunks_exact(4).enumerate() {
+                                let o = dst_off + i * 3;
+                                self.rgb[o] = px[0];
+                                self.rgb[o + 1] = px[1];
+                                self.rgb[o + 2] = px[2];
+                            }
+                        }
+                    }
+                    self.has_frame = true;
+                    return Ok((self.w, self.h, self.rgb.clone()));
+                }
+                1 => {
+                    // SetColourMapEntries
+                    let mut hdr = [0u8; 5];
+                    self.stream.read_exact(&mut hdr)?;
+                    let n = usize::from(u16::from_be_bytes([hdr[3], hdr[4]]));
+                    std::io::copy(&mut self.stream.by_ref().take((n * 6) as u64), &mut std::io::sink())?;
+                }
+                2 => {} // Bell
+                3 => {
+                    // ServerCutText
+                    let mut hdr = [0u8; 7];
+                    self.stream.read_exact(&mut hdr)?;
+                    let len = u32::from_be_bytes([hdr[3], hdr[4], hdr[5], hdr[6]]) as u64;
+                    std::io::copy(&mut self.stream.by_ref().take(len), &mut std::io::sink())?;
+                }
+                other => bail!("unexpected VNC server message type {other}"),
+            }
+        }
+    }
+}
+
 pub struct Vphone {
     #[cfg(windows)]
     worker: Option<Box<crate::vphone_worker::Worker>>,
@@ -485,6 +663,7 @@ pub struct Vphone {
     pub vm: Option<Value>,
     startup: Startup,
     socket: BufReader<Box<dyn Stream>>,
+    vnc: Option<VncClient>,
     pending: bool,
     vphoned: Option<vphoned::Client>,
     size: (u32, u32),
@@ -785,6 +964,10 @@ impl Vphone {
             }
             _ => None,
         };
+        let vnc = std::env::var("MOBILE_VPHONE_VNC")
+            .ok()
+            .and_then(|s| s.trim().parse::<SocketAddr>().ok())
+            .and_then(|addr| VncClient::connect(addr, Duration::from_secs(2)).ok());
         let mut d = Self {
             #[cfg(any(windows, target_os = "linux"))]
             worker: None,
@@ -793,6 +976,7 @@ impl Vphone {
             vm: None,
             startup: Startup::Attached,
             socket: BufReader::new(stream),
+            vnc,
             pending: false,
             vphoned,
             size: (0, 0),
@@ -1047,6 +1231,23 @@ impl Vphone {
     }
 
     pub fn capture(&mut self) -> Result<capture::Frame> {
+        // Fast diskless path: VNC dirty-rect framebuffer transfer (0 tmpfs/disk writes).
+        if let Some(vnc) = self.vnc.as_mut() {
+            match vnc.grab() {
+                Ok((w, h, rgb)) => {
+                    self.size = (w, h);
+                    let frame = capture::Frame::Rgb { w, h, rgb };
+                    if self.startup.needs_display() {
+                        self.startup
+                            .observe(frame.vphone_installing()?, Instant::now());
+                    }
+                    return Ok(frame);
+                }
+                Err(_) => {
+                    self.vnc = None;
+                }
+            }
+        }
         // Move compression off QEMU's main loop. Large screens use the bounded PNG path.
         let (w, h) = self.size;
         if u64::from(w) * u64::from(h) < (crate::proc::LIMIT as u64 - 64) / 3 {
@@ -1319,6 +1520,7 @@ mod tests {
             vm: None,
             startup: Startup::Attached,
             socket: BufReader::new(Box::new(transport.clone())),
+            vnc: None,
             pending: false,
             vphoned: None,
             size: (100, 200),
@@ -1434,6 +1636,77 @@ mod tests {
         assert_eq!(fs::read_dir(phone.frames.path())?.count(), 0);
         assert!(phone.capture().is_err());
         assert_eq!(fs::read_dir(phone.frames.path())?.count(), 0);
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn vnc_dirty_rect_updates_framebuffer_without_disk() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let server = thread::spawn(move || -> Result<()> {
+            let (mut s, _) = listener.accept()?;
+            s.write_all(b"RFB 003.008\n")?;
+            let mut client_ver = [0u8; 12];
+            s.read_exact(&mut client_ver)?;
+            assert_eq!(&client_ver, b"RFB 003.008\n");
+            // Security types: [1 = None]
+            s.write_all(&[1, 1])?;
+            let mut chosen = [0u8; 1];
+            s.read_exact(&mut chosen)?;
+            assert_eq!(chosen, [1]);
+            s.write_all(&0u32.to_be_bytes())?; // OK
+            let mut client_init = [0u8; 1];
+            s.read_exact(&mut client_init)?;
+            // ServerInit: 2x2 screen, name "vp"
+            let mut init = [0u8; 26];
+            init[0..2].copy_from_slice(&2u16.to_be_bytes());
+            init[2..4].copy_from_slice(&2u16.to_be_bytes());
+            init[20..24].copy_from_slice(&2u32.to_be_bytes());
+            init[24..26].copy_from_slice(b"vp");
+            s.write_all(&init)?;
+            // Consume SetPixelFormat (20) + SetEncodings (8)
+            let mut setup = [0u8; 28];
+            s.read_exact(&mut setup)?;
+            // Frame 1 (full 2x2, red pixels)
+            let mut req = [0u8; 10];
+            s.read_exact(&mut req)?;
+            assert_eq!(req[1], 0); // non-incremental
+            let mut upd1 = vec![0, 0, 0, 1];
+            upd1.extend_from_slice(&0u16.to_be_bytes());
+            upd1.extend_from_slice(&0u16.to_be_bytes());
+            upd1.extend_from_slice(&2u16.to_be_bytes());
+            upd1.extend_from_slice(&2u16.to_be_bytes());
+            upd1.extend_from_slice(&0i32.to_be_bytes());
+            for _ in 0..4 {
+                upd1.extend_from_slice(&[200, 10, 20, 0]);
+            }
+            s.write_all(&upd1)?;
+            // Frame 2 (incremental dirty rect: only pixel (1,1) changes to green)
+            s.read_exact(&mut req)?;
+            assert_eq!(req[1], 1); // incremental
+            let mut upd2 = vec![0, 0, 0, 1];
+            upd2.extend_from_slice(&1u16.to_be_bytes());
+            upd2.extend_from_slice(&1u16.to_be_bytes());
+            upd2.extend_from_slice(&1u16.to_be_bytes());
+            upd2.extend_from_slice(&1u16.to_be_bytes());
+            upd2.extend_from_slice(&0i32.to_be_bytes());
+            upd2.extend_from_slice(&[0, 255, 0, 0]);
+            s.write_all(&upd2)?;
+            Ok(())
+        });
+
+        let mut vnc = VncClient::connect(addr, Duration::from_secs(2))?;
+        let (w, h, rgb1) = vnc.grab()?;
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&rgb1[0..3], &[200, 10, 20]);
+        assert_eq!(&rgb1[9..12], &[200, 10, 20]);
+        let (_, _, rgb2) = vnc.grab()?;
+        assert_eq!(&rgb2[0..3], &[200, 10, 20]);
+        assert_eq!(&rgb2[9..12], &[0, 255, 0]);
+        let frame = capture::Frame::Rgb { w, h, rgb: rgb2 };
+        let png = frame.png()?;
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         server.join().unwrap()?;
         Ok(())
     }

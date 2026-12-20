@@ -1436,6 +1436,56 @@ impl UiReader {
         Ok(reply == [1])
     }
 
+    fn wait_for_exact(&mut self, label: &str, timeout: Duration) -> Result<Option<String>> {
+        ensure!(self.extended, "UI reader does not support event-driven wait");
+        let raw = label.as_bytes();
+        ensure!(!raw.is_empty() && raw.len() <= 4096, "invalid wait label");
+        let ms = timeout.as_millis().min(120_000) as i32;
+        let mut data = self.begin(timeout + Duration::from_secs(5))?;
+        let mut header = [7u8; 9];
+        header[1..5].copy_from_slice(&ms.to_be_bytes());
+        header[5..9].copy_from_slice(&(raw.len() as i32).to_be_bytes());
+        data.socket.write_all(&header)?;
+        data.socket.write_all(raw)?;
+        let mut status = [0u8; 1];
+        data.receive(&mut status)
+            .context("event-driven wait_for response interrupted")?;
+        if status == [0] {
+            self.data = Some(data);
+            return Ok(None);
+        }
+        ensure!(status == [1], "unexpected event-driven wait_for status");
+        let mut len_buf = [0u8; 4];
+        data.receive(&mut len_buf)?;
+        let size = u32::from_be_bytes(len_buf) as usize;
+        ensure!(size <= crate::proc::LIMIT, "UI hierarchy too large");
+        let mut bytes = vec![0; size];
+        data.receive(&mut bytes)?;
+        self.data = Some(data);
+        Ok(Some(String::from_utf8(bytes)?))
+    }
+
+    fn tap_exact(&mut self, label: &str, timeout: Duration) -> Result<bool> {
+        ensure!(self.extended, "UI reader does not support in-guest tap_exact");
+        let raw = label.as_bytes();
+        ensure!(!raw.is_empty() && raw.len() <= 4096, "invalid tap label");
+        let mut data = self.begin(timeout)?;
+        let mut header = [8u8; 5];
+        header[1..5].copy_from_slice(&(raw.len() as i32).to_be_bytes());
+        data.socket.write_all(&header)?;
+        data.socket.write_all(raw)?;
+        let mut status = [0u8; 1];
+        data.receive(&mut status)
+            .context("instrumented tap_exact delivery unknown")?;
+        ensure!(status != [2], "instrumented tap_exact injection failed");
+        ensure!(
+            status == [0] || status == [1],
+            "unexpected instrumented tap_exact status"
+        );
+        self.data = Some(data);
+        Ok(status == [1])
+    }
+
     fn read(&mut self, timeout: Duration, poll: bool) -> Result<Option<String>> {
         let mut data = self.begin(timeout)?;
         // An exact wait can check the fresh tree while an animation is running.
@@ -2326,6 +2376,31 @@ impl Android {
         crate::android_png::validate(&image)?;
         Ok(image)
     }
+    pub fn tap_element(&mut self, label: &str) -> Result<()> {
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            if reader.tap_exact(label, timeout)? {
+                self.last_input = Some(Instant::now());
+                return Ok(());
+            }
+            bail!("element not found: {label}");
+        }
+        let (x, y) = center(&self.source()?, label)?;
+        self.tap(x, y)
+    }
+
+    pub fn wait_for_fast(&mut self, label: &str, timeout: Duration) -> Result<Option<Option<String>>> {
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            return Ok(Some(reader.wait_for_exact(label, timeout)?));
+        }
+        Ok(None)
+    }
+
+    fn raw_screencap_png(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+        let raw = self.execute(&["exec-out", "screencap"], timeout)?;
+        encode_raw_screencap(&raw)
+    }
+
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
         self.settle_input();
         if self.console_capture {
@@ -2334,12 +2409,20 @@ impl Android {
             }
             self.console_capture = false;
         }
+        // Prefer raw RGBA8888 screencap + fast host PNG encoding over guest-side
+        // zlib (`screencap -p`), avoiding 150-350 ms of single-threaded guest CPU work.
+        let timeout = self.adb_timeout();
+        let start = Instant::now();
+        if let Ok(image) = self.raw_screencap_png(timeout) {
+            return Ok(image);
+        }
         // A compositor transition can return a well-formed but transparent
         // frame. Retry the read once, never the action that preceded it.
         let args = ["exec-out", "screencap", "-p"];
-        let timeout = self.adb_timeout();
-        let start = Instant::now();
-        let image = self.execute(&args, timeout)?;
+        let remaining = timeout
+            .checked_sub(start.elapsed())
+            .context("screenshot timed out")?;
+        let image = self.execute(&args, remaining)?;
         let Err(first) = crate::android_png::validate(&image) else {
             return Ok(image);
         };
@@ -2482,6 +2565,42 @@ fn first_hit<'a>(doc: &'a roxmltree::Document<'_>, label: &str) -> Option<roxmlt
                 .iter()
                 .any(|k| node.attribute(*k) == Some(label))
     })
+}
+
+/// Decode Android's raw `screencap` (no `-p`) RGBA8888 output (12- or 16-byte header)
+/// and encode a lossless PNG on the host CPU using fast compression.
+fn encode_raw_screencap(raw: &[u8]) -> Result<Vec<u8>> {
+    ensure!(raw.len() >= 16, "raw screencap header too short");
+    let w = u32::from_le_bytes(raw[0..4].try_into().unwrap());
+    let h = u32::from_le_bytes(raw[4..8].try_into().unwrap());
+    let fmt = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+    ensure!(
+        w > 0 && h > 0 && w <= 8192 && h <= 8192 && fmt == 1,
+        "unsupported raw screencap format {fmt} ({w}x{h})"
+    );
+    let px_bytes = usize::try_from(u64::from(w) * u64::from(h) * 4)
+        .context("raw screencap dimensions overflow")?;
+    let header_len = if raw.len() == 16 + px_bytes {
+        16
+    } else if raw.len() == 12 + px_bytes {
+        12
+    } else {
+        bail!(
+            "unexpected raw screencap length {} for {w}x{h} RGBA8888",
+            raw.len()
+        );
+    };
+    let rgba = &raw[header_len..];
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    let mut any_opaque = false;
+    for px in rgba.chunks_exact(4) {
+        any_opaque |= px[3] != 0;
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    ensure!(any_opaque, "raw screencap frame is fully transparent");
+    crate::capture::encode(w, h, &rgb)
 }
 
 pub fn center(xml: &str, label: &str) -> Result<(i32, i32)> {
@@ -3475,6 +3594,51 @@ mod tests {
         assert_eq!(text_req[0], 6);
         assert_eq!(i32::from_be_bytes(text_req[1..5].try_into().unwrap()), 2);
         assert_eq!(&text_req[5..7], b"hi");
+
+        // Wave 2: event-driven wait_for (cmd=7) and in-guest tap_exact (cmd=8).
+        let xml = b"<hierarchy><node text=\"Go\"/></hierarchy>";
+        server.write_all(&[1])?;
+        server.write_all(&(xml.len() as u32).to_be_bytes())?;
+        server.write_all(xml)?;
+        server.write_all(&[1])?;
+        assert_eq!(
+            reader.wait_for_exact("Go", Duration::from_secs(1))?,
+            Some(String::from_utf8_lossy(xml).into_owned())
+        );
+        assert!(reader.tap_exact("Go", timeout)?);
+        let mut wait_req = [0u8; 11];
+        server.read_exact(&mut wait_req)?;
+        assert_eq!(wait_req[0], 7);
+        assert_eq!(&wait_req[9..11], b"Go");
+        let mut tap_exact_req = [0u8; 7];
+        server.read_exact(&mut tap_exact_req)?;
+        assert_eq!(tap_exact_req[0], 8);
+        assert_eq!(&tap_exact_req[5..7], b"Go");
+        Ok(())
+    }
+
+    #[test]
+    fn raw_screencap_encodes_valid_png_and_rejects_transparent() -> Result<()> {
+        for hdr in [12usize, 16] {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&2u32.to_le_bytes());
+            raw.extend_from_slice(&1u32.to_le_bytes());
+            raw.extend_from_slice(&1u32.to_le_bytes());
+            if hdr == 16 {
+                raw.extend_from_slice(&0u32.to_le_bytes());
+            }
+            raw.extend_from_slice(&[255, 0, 0, 255, 0, 255, 0, 255]);
+            let png = encode_raw_screencap(&raw)?;
+            crate::android_png::validate(&png)?;
+        }
+        // Fully transparent frame must be rejected (matches android_png::validate).
+        let mut empty = Vec::new();
+        empty.extend_from_slice(&2u32.to_le_bytes());
+        empty.extend_from_slice(&1u32.to_le_bytes());
+        empty.extend_from_slice(&1u32.to_le_bytes());
+        empty.extend_from_slice(&0u32.to_le_bytes());
+        empty.extend_from_slice(&[0u8; 8]);
+        assert!(encode_raw_screencap(&empty).is_err());
         Ok(())
     }
 }

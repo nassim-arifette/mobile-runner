@@ -5,6 +5,7 @@ use std::{fs::File, io::Read, path::Path};
 pub enum Frame {
     Png(Vec<u8>),
     Ppm(Vec<u8>),
+    Rgb { w: u32, h: u32, rgb: Vec<u8> },
 }
 
 pub type Preview = (String, Vec<u8>, Option<(u32, u32)>);
@@ -20,10 +21,11 @@ impl Frame {
     // vphoned can answer apps.list while the installation bar is still on
     // screen. Inspect the borrowed QEMU pixels only, without decoding PNGs.
     pub(crate) fn vphone_installing(&self) -> Result<bool> {
-        let Self::Ppm(bytes) = self else {
-            return Ok(false);
+        let (w, h, rgb) = match self {
+            Self::Ppm(bytes) => ppm(bytes)?,
+            Self::Rgb { w, h, rgb } => (*w, *h, rgb.as_slice()),
+            Self::Png(_) => return Ok(false),
         };
-        let (w, h, rgb) = ppm(bytes)?;
         let (w, h) = (u64::from(w), u64::from(h));
         if w < 300 || h < 600 || !(450 * h..=480 * h).contains(&(1000 * w)) {
             return Ok(false);
@@ -73,6 +75,7 @@ impl Frame {
                 let (w, h, rgb) = ppm(&bytes)?;
                 encode(w, h, rgb)
             }
+            Self::Rgb { w, h, rgb } => encode(w, h, &rgb),
         }
     }
 
@@ -83,14 +86,28 @@ impl Frame {
         max_width: Option<u32>,
         previous: Option<&str>,
     ) -> Result<Option<Preview>> {
-        let bytes = match self {
+        let (w, h, rgb_owned, ppm_owned) = match self {
             Self::Png(bytes) => {
                 let tag = format!("png-{:016x}", fingerprint(&bytes));
                 return Ok((previous != Some(&tag)).then_some((tag, bytes, None)));
             }
-            Self::Ppm(bytes) => bytes,
+            Self::Ppm(bytes) => {
+                let (w, h, _) = ppm(&bytes)?;
+                (w, h, None, Some(bytes))
+            }
+            Self::Rgb { w, h, rgb } => {
+                ensure!(
+                    w > 0 && h > 0 && u64::from(w) * u64::from(h) * 3 == rgb.len() as u64,
+                    "invalid RGB frame size"
+                );
+                (w, h, Some(rgb), None)
+            }
         };
-        let (w, h, rgb) = ppm(&bytes)?;
+        let rgb: &[u8] = match (&rgb_owned, &ppm_owned) {
+            (Some(rgb), _) => rgb.as_slice(),
+            (_, Some(bytes)) => ppm(bytes)?.2,
+            _ => unreachable!(),
+        };
         let width = max_width.filter(|&n| n > 0 && n < w).unwrap_or(w);
         let height =
             ((u64::from(h) * u64::from(width) + u64::from(w / 2)) / u64::from(w)).max(1) as u32;
@@ -109,7 +126,7 @@ impl Frame {
             return Ok(Some((tag, encode(w, h, rgb)?, None)));
         }
         let small = small.unwrap_or_else(|| resize_rgb(rgb, w, h, width, height));
-        drop(bytes);
+        drop((rgb_owned, ppm_owned));
         Ok(Some((tag, encode(width, height, &small)?, Some((w, h)))))
     }
 }

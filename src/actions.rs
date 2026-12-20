@@ -988,10 +988,7 @@ impl Runner {
     fn tap_element(&mut self, a: Element) -> Result<Reply> {
         ensure!(!a.label.is_empty(), "label cannot be empty");
         match self.current()? {
-            Device::Android(d) => {
-                let (x, y) = android::center(&d.source()?, &a.label)?;
-                d.tap(x, y)?;
-            }
+            Device::Android(d) => d.tap_element(&a.label)?,
             Device::Remote(d) => d.tap_label(&a.label)?,
             Device::Vphone(d) => d.tap_label(&a.label)?,
             Device::Isim(d) => d.tap_label(&a.label)?,
@@ -1109,6 +1106,16 @@ impl Runner {
             );
             d.wait_for(&a.label, timeout)?;
             return Ok(None);
+        }
+        if !check_target {
+            if let Device::Android(d) = self.current()? {
+                if let Some(found_xml) = d.wait_for_fast(&a.label, timeout)? {
+                    return match found_xml {
+                        Some(xml) => Ok(Some(WaitObservation::Xml(xml))),
+                        None => bail!("timed out waiting for {:?}", a.label),
+                    };
+                }
+            }
         }
         let until = Instant::now() + timeout;
         let mut interval = a.poll_ms.unwrap_or(100).clamp(50, 5000);

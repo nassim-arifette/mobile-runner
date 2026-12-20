@@ -5,10 +5,15 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
+    fmt,
     fs::File,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -36,8 +41,85 @@ fn launch_timeout(value: Option<&str>) -> Result<Duration> {
     }
 }
 
-trait Transport: Read + Write + Send {}
-impl<T: Read + Write + Send> Transport for T {}
+trait Transport: Read + Write + Send {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()>;
+    fn is_stale(&self) -> bool;
+}
+
+impl Transport for TcpStream {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+    fn is_stale(&self) -> bool {
+        if self.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let mut buf = [0u8; 1];
+        let stale = match self.peek(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+            _ => true,
+        };
+        let _ = self.set_nonblocking(false);
+        stale
+    }
+}
+
+#[cfg(unix)]
+impl Transport for std::os::unix::net::UnixStream {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+    fn is_stale(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut pfd = libc::pollfd {
+            fd: self.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: valid borrowed Unix socket fd for a 0 ms non-blocking check.
+        unsafe { libc::poll(&mut pfd, 1, 0) != 0 }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Transport for File {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let fd = self.as_raw_fd();
+        let tv = libc::timeval {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
+        };
+        for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+            // SAFETY: valid borrowed socket fd and stack-allocated timeval.
+            let rc = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    opt,
+                    (&tv as *const libc::timeval).cast(),
+                    std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+                )
+            };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+    fn is_stale(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut pfd = libc::pollfd {
+            fd: self.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: valid borrowed AF_VSOCK fd for a 0 ms non-blocking check.
+        unsafe { libc::poll(&mut pfd, 1, 0) != 0 }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Endpoint {
@@ -268,11 +350,33 @@ fn percent_encode(s: &str) -> String {
 }
 
 fn read_http_response(s: &mut dyn Read) -> Result<(u16, Vec<u8>)> {
-    read_http_response_bounded(s, MAX_BODY_BYTES)
+    let mut reader = BufReader::new(s);
+    let (status, body, _) = read_http_response_buf(&mut reader, MAX_BODY_BYTES)?;
+    Ok((status, body))
 }
 
-fn read_http_response_bounded(s: &mut dyn Read, limit: usize) -> Result<(u16, Vec<u8>)> {
-    let mut s = BufReader::new(s);
+#[derive(Debug)]
+struct EmptyKeepAliveEof;
+
+impl fmt::Display for EmptyKeepAliveEof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("incomplete HTTP response headers from vphoned")
+    }
+}
+
+impl std::error::Error for EmptyKeepAliveEof {}
+
+fn is_idempotent_rpc(method: &str) -> bool {
+    matches!(
+        method,
+        "apps.list" | "processes.list" | "logs.syslog" | "ui.tree" | "ui.wait" | "screen.unlock"
+    )
+}
+
+fn read_http_response_buf<R: Read>(
+    s: &mut BufReader<R>,
+    limit: usize,
+) -> Result<(u16, Vec<u8>, bool)> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         ensure!(
@@ -283,7 +387,12 @@ fn read_http_response_bounded(s: &mut dyn Read, limit: usize) -> Result<(u16, Ve
             .by_ref()
             .take((MAX_HEADER_BYTES - head.len()) as u64)
             .read_until(b'\n', &mut head)?;
-        ensure!(bytes != 0, "incomplete HTTP response headers from vphoned");
+        if bytes == 0 {
+            if head.is_empty() {
+                return Err(anyhow::Error::new(EmptyKeepAliveEof));
+            }
+            bail!("incomplete HTTP response headers from vphoned");
+        }
     }
     let header_str = std::str::from_utf8(&head).context("non-UTF8 HTTP headers from vphoned")?;
     let mut lines = header_str.split("\r\n");
@@ -295,6 +404,9 @@ fn read_http_response_bounded(s: &mut dyn Read, limit: usize) -> Result<(u16, Ve
         .parse()
         .context("invalid HTTP status code")?;
     let mut content_length: Option<usize> = None;
+    // Only pool connections when the server explicitly confirms keep-alive;
+    // one-shot bridges and older vphoned builds omit Connection and drop the socket.
+    let mut keep_alive = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
@@ -303,6 +415,13 @@ fn read_http_response_bounded(s: &mut dyn Read, limit: usize) -> Result<(u16, Ve
                     "duplicate Content-Length from vphoned"
                 );
                 content_length = Some(v.trim().parse().context("invalid Content-Length")?);
+            } else if k.eq_ignore_ascii_case("connection") {
+                let lower = v.to_ascii_lowercase();
+                if lower.contains("close") {
+                    keep_alive = false;
+                } else if lower.contains("keep-alive") {
+                    keep_alive = true;
+                }
             }
         }
     }
@@ -320,7 +439,7 @@ fn read_http_response_bounded(s: &mut dyn Read, limit: usize) -> Result<(u16, Ve
             String::from_utf8_lossy(&body[..body.len().min(1024)]).trim()
         );
     }
-    Ok((status, body))
+    Ok((status, body, keep_alive))
 }
 
 // The vphoned bridge needs Content-Length up front. Keep disk and socket I/O in
@@ -338,19 +457,32 @@ fn stream_upload(mut file: impl Read, mut socket: impl Write, mut left: u64) -> 
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Client {
     endpoint: Endpoint,
+    pool: Arc<Mutex<Option<BufReader<Box<dyn Transport>>>>>,
+    unlocked: Arc<AtomicBool>,
     #[cfg(windows)]
-    worker: Option<std::sync::Arc<std::os::windows::io::OwnedHandle>>,
+    worker: Option<Arc<std::os::windows::io::OwnedHandle>>,
     #[cfg(target_os = "linux")]
-    worker: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+    worker: Option<Arc<std::os::fd::OwnedFd>>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("endpoint", &self.endpoint)
+            .field("unlocked", &self.unlocked.load(Ordering::Relaxed))
+            .finish()
+    }
 }
 
 impl Client {
     pub fn new(endpoint: Endpoint) -> Self {
         Self {
             endpoint,
+            pool: Arc::new(Mutex::new(None)),
+            unlocked: Arc::new(AtomicBool::new(false)),
             #[cfg(any(windows, target_os = "linux"))]
             worker: None,
         }
@@ -439,6 +571,23 @@ impl Client {
         self.rpc_bounded(method, params, timeout, &mut budget)
     }
 
+    fn take_pooled(&self, timeout: Duration) -> Option<BufReader<Box<dyn Transport>>> {
+        let reader = self.pool.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        if !reader.buffer().is_empty()
+            || reader.get_ref().is_stale()
+            || reader.get_ref().set_io_timeout(timeout).is_err()
+        {
+            return None;
+        }
+        Some(reader)
+    }
+
+    fn return_pooled(&self, reader: BufReader<Box<dyn Transport>>) {
+        if reader.buffer().is_empty() {
+            *self.pool.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader);
+        }
+    }
+
     fn rpc_bounded(
         &self,
         method: &str,
@@ -451,17 +600,67 @@ impl Client {
             "params": params,
             "id": 1
         }))?;
-        let mut s = self.connect(timeout)?;
-        // Never half-close the write side: vphoned drops half-closed connections before replying.
+        // Reuse an idle keep-alive connection when verified live via non-blocking
+        // peek/poll. Never half-close the write side: vphoned drops half-closed sockets.
         let mut packet = format!(
-            "POST /v1/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             payload.len()
-        ).into_bytes();
+        )
+        .into_bytes();
         packet.extend_from_slice(&payload);
-        s.write_all(&packet)?;
-        s.flush()?;
-        let (_, body) = read_http_response_bounded(&mut *s, *budget)
-            .with_context(|| format!("waiting for vphoned response to {method}"))?;
+
+        let (mut reader, used_pooled) = match self.take_pooled(timeout) {
+            Some(mut pooled) => {
+                #[cfg(any(windows, target_os = "linux"))]
+                self.ensure_alive()?;
+                if pooled.get_mut().write_all(&packet).is_ok() && pooled.get_mut().flush().is_ok() {
+                    (pooled, true)
+                } else {
+                    let mut fresh = BufReader::new(self.connect(timeout)?);
+                    fresh.get_mut().write_all(&packet)?;
+                    fresh.get_mut().flush()?;
+                    (fresh, false)
+                }
+            }
+            None => {
+                let mut fresh = BufReader::new(self.connect(timeout)?);
+                fresh.get_mut().write_all(&packet)?;
+                fresh.get_mut().flush()?;
+                (fresh, false)
+            }
+        };
+
+        let (_, body, keep_alive) = match read_http_response_buf(&mut reader, *budget) {
+            Ok(resp) => resp,
+            Err(err)
+                if used_pooled
+                    && is_idempotent_rpc(method)
+                    && (err.is::<EmptyKeepAliveEof>()
+                        || err.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                            matches!(
+                                io.kind(),
+                                std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::UnexpectedEof
+                            )
+                        })) =>
+            {
+                let mut fresh = BufReader::new(self.connect(timeout)?);
+                fresh.get_mut().write_all(&packet)?;
+                fresh.get_mut().flush()?;
+                reader = fresh;
+                read_http_response_buf(&mut reader, *budget)
+                    .with_context(|| format!("waiting for vphoned response to {method}"))?
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("waiting for vphoned response to {method}"));
+            }
+        };
+        if keep_alive {
+            self.return_pooled(reader);
+        }
         *budget -= body.len();
         let mut reply: Value =
             serde_json::from_slice(&body).context("invalid JSON from vphoned")?;
@@ -522,7 +721,7 @@ impl Client {
                 .ok()
                 .as_deref(),
         )?;
-        if prepare_screen {
+        if prepare_screen && !self.unlocked.load(Ordering::Acquire) {
             // A working apps.list can precede a usable display. The official
             // screen.unlock checks the current state and never gets a passcode.
             let screen = self.unlock().context(
@@ -534,12 +733,20 @@ impl Client {
                 screen["locked"] == false && screen["screen_off"] == false,
                 "vphoned screen.unlock did not confirm an unlocked, active display"
             );
+            self.unlocked.store(true, Ordering::Release);
         }
-        let result = self.rpc("apps.launch", json!({"bundle_id": bundle_id}), timeout)?;
-        ensure!(
-            result["frontmost_verified"] != false,
-            "vphoned could not confirm that {bundle_id} reached the foreground"
-        );
+        let result = match self.rpc("apps.launch", json!({"bundle_id": bundle_id}), timeout) {
+            Ok(res) => res,
+            Err(err) => {
+                // Clear cached unlock state after a launch failure so the next launch re-verifies.
+                self.unlocked.store(false, Ordering::Release);
+                return Err(err);
+            }
+        };
+        if result["frontmost_verified"] == false {
+            self.unlocked.store(false, Ordering::Release);
+            bail!("vphoned could not confirm that {bundle_id} reached the foreground");
+        }
         Ok(result)
     }
 
@@ -843,6 +1050,9 @@ impl Client {
     }
 
     pub fn button(&self, name: &str) -> Result<Value> {
+        if matches!(name, "power" | "lock") {
+            self.unlocked.store(false, Ordering::Release);
+        }
         self.rpc(
             "input.button",
             json!({"name": name}),
@@ -1235,6 +1445,60 @@ mod tests {
         assert_eq!(logs["count"], 1);
         assert_eq!(logs["truncated"], true);
         assert_eq!(logs["lines"], json!(["11:12:13 info demo/user: hi"]));
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn keep_alive_reuses_one_connection_and_caches_unlock() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let server = thread::spawn(move || -> Result<()> {
+            // Only ONE accept() serves all three sequential RPCs over keep-alive.
+            let (mut s, _) = listener.accept()?;
+            let mut line = String::new();
+            let mut reader = BufReader::new(s.try_clone()?);
+            reader.read_line(&mut line)?;
+            assert_eq!(line, "CONNECT 1339\n");
+            s.write_all(b"OK 1339\n")?;
+            s.flush()?;
+            let replies = [
+                ("screen.unlock", json!({"id":1,"result":{"locked":false,"screen_off":false}})),
+                ("apps.launch", json!({"id":1,"result":{"frontmost_verified":true,"pid":101}})),
+                ("apps.launch", json!({"id":1,"result":{"frontmost_verified":true,"pid":102}})),
+            ];
+            for (expected, reply) in replies {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    reader.read_until(b'\n', &mut head)?;
+                }
+                let head_str = std::str::from_utf8(&head)?;
+                assert!(head_str.contains("Connection: keep-alive"));
+                let cl: usize = head_str
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .unwrap()
+                    .trim()
+                    .parse()?;
+                let mut body = vec![0u8; cl];
+                reader.read_exact(&mut body)?;
+                let req: Value = serde_json::from_slice(&body)?;
+                assert_eq!(req["method"], expected);
+                let resp = reply.to_string();
+                let wire = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                );
+                s.write_all(wire.as_bytes())?;
+                s.flush()?;
+            }
+            Ok(())
+        });
+        let client = Client::new(Endpoint::Tcp(addr));
+        assert_eq!(client.launch("dev.example.one", true)?["pid"], 101);
+        // Second launch skips screen.unlock and reuses the same TCP connection.
+        assert_eq!(client.launch("dev.example.two", true)?["pid"], 102);
         server.join().unwrap()?;
         Ok(())
     }

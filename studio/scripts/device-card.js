@@ -40,13 +40,6 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
   bezel.classList.add("framed");
   bezel.classList.toggle("android", isAndroid);
   img.alt = target + " screen";
-  // Files this device installs when dropped: an .apk on Android, an .ipa
-  // on an iPhone VM. A file drag over the page lights these cards up.
-  const accepts = isAndroid ? "apk" : engine === "vphone" ? "ipa" : "";
-  if (accepts) el.classList.add("accepts-" + accepts);
-  el.querySelector(".drop-veil").textContent = accepts ? "Drop an ." + accepts + " to install" : "";
-  let screenWidth = 0;
-  let screenHeight = 0;
   const menu = el.querySelector(".action-list");
   // Menu groups are separated by a rule on their first item (.sep);
   // the list itself only ever contains buttons.
@@ -98,7 +91,6 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     el,
     url: null,
     drag: null,
-    busy: false,
     framed: true,
     // Toolbar and menu buttons, also listed by the command palette.
     actions: [],
@@ -116,6 +108,10 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     const a = c.actions.find((x) => x.button === button);
     if (a) testLocked.push(a);
     return button;
+  };
+  // Input, inspector and presence use the latest guest dimensions.
+  const view = {
+    img, screenWrap, viewport, note, width: 0, height: 0, disposed: false,
   };
   const specs = c.detail.split(" · ");
   const resolutionSpec = specs.find((s) => /^\d+×\d+$/.test(s));
@@ -192,8 +188,8 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     el.classList.toggle("paused", c.paused);
     el.querySelector(".model").textContent = c.platform;
     el.querySelector(".model").title = c.platform;
-    const resolution = screenWidth
-      ? screenWidth + "×" + screenHeight
+    const resolution = view.width
+      ? view.width + "×" + view.height
       : resolutionSpec;
     el.querySelector(".spec-tag").textContent = resolution || "";
     el.querySelector(".card-head").title = [target, c.detail, serial, c.disposable ? "Temporary copy" : ""]
@@ -279,11 +275,10 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
   };
   updateHeading();
   c.updateName();
-  let disposed = false;
   // quiet (R2-12): a muted note that stays until the next frame; detail is
   // the runner's raw message, kept in the tooltip.
   const setNote = (msg, isErr, quiet, detail) => {
-    if (disposed) return;
+    if (view.disposed) return;
     clearTimeout(c.noteTimer);
     delete note.dataset.failedShot;
     if (msg && !quiet && (!isErr || c.url))
@@ -293,9 +288,16 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     note.className =
       "card-note" + (msg ? " show" : "") + (isErr ? " err" : "") + (quiet ? " quiet" : "");
   };
-  // R2-12: consecutive failed captures; the first few timeouts read calm.
-  let shotFails = 0;
   let commands = 0;
+  const preview = attachCardPreview(c, { view, setNote, updateHeading, hasCommands: () => commands > 0 });
+  const { redraw } = preview;
+  c.dispose = () => {
+    view.disposed = true;
+    preview.dispose();
+    clearTimeout(c.noteTimer);
+    clearTimeout(chip.copiedTimer);
+    el.remove();
+  };
   let commandTail = Promise.resolve();
   // C20: a running test owns the device. Commands that change it (keys,
   // taps, installs, reload, pause, stop, uploads) are refused here, for
@@ -312,10 +314,10 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     // Keep input ordered per target. Collapse redraws while typing or
     // waiting for an earlier command without blocking any other card.
     commands++;
-    previews.delete(capture);
+    c.schedule();
     const result = commandTail.then(async () => {
       try {
-        if (disposed) return null;
+        if (view.disposed) return null;
         return await call(name, { ...(args || {}), target });
       } catch (err) {
         setNote(err.message, true);
@@ -329,53 +331,6 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     commandTail = result.then(() => {});
     return result;
   };
-  let previous = null;
-  let feedback = false;
-  let visible = false;
-  let initial = true;
-  let manual = false;
-  let delay = 0;
-  let lastRequest = 0;
-  const observer = new IntersectionObserver((entries) => {
-    visible = entries[entries.length - 1].isIntersecting;
-    c.schedule();
-  });
-  observer.observe(viewport);
-  c.schedule = () => {
-    previews.delete(capture);
-    if (disposed || c.busy || commands || !c.screenReady || linkExpired) return;
-    const ms = Number($("fps").value);
-    if (
-      !manual &&
-      (!visible || document.hidden || c.paused || (!ms && !initial))
-    )
-      return;
-    const priority = manual || feedback;
-    const adaptive = !priority && ms < 0;
-    let interval = adaptive ? delay : ms;
-    if (adaptive && layout === "spotlight" && heroTarget !== target)
-      interval = Math.max(1000, interval);
-    if (note.dataset.failedShot) interval = Math.max(interval, 3000);
-    const due = manual || initial ? 0 : lastRequest + interval;
-    previews.set(capture, { due, adaptive, priority });
-    wakePreviews(due);
-  };
-  c.requestPreview = () => {
-    initial = true;
-    c.schedule();
-  };
-  // Commands already wake the guest. Keep the low-cost preview path
-  // and its frame tag, reserving native screenshots for camera buttons.
-  function redraw() {
-    if (disposed) return;
-    if (c.paused && c.setPaused) {
-      c.setPaused(false);
-      renderCatalog();
-    }
-    feedback = true;
-    delay = 0;
-    c.requestPreview();
-  }
   async function interact(name, args) {
     // A held device stays held while the person keeps using it.
     if (holds.has(target)) noteHumanInput(target);
@@ -385,188 +340,9 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
       c.onInteract?.();
     }
   }
-  c.shot = () => {
-    if (!c.screenReady) return refresh(false);
-    manual = true;
-    c.schedule();
-  };
-  c.dispose = () => {
-    disposed = true;
-    previews.delete(capture);
-    observer.disconnect();
-    clearTimeout(c.noteTimer);
-    img.onload = img.onerror = null;
-    img.removeAttribute("src");
-    if (c.url) URL.revokeObjectURL(c.url);
-    c.el.remove();
-  };
-  async function capture() {
-    const passive = !manual;
-    manual = feedback = initial = false;
-    c.busy = true;
-    lastRequest = performance.now();
-    try {
-      let blob, width, height;
-      if (passive) {
-        const pixels =
-          (img.clientWidth || viewport.clientWidth) * Math.min(devicePixelRatio, 2);
-        const max_width = Math.min(
-          8192,
-          Math.max(64, Math.ceil(pixels / 64) * 64),
-        );
-        const res = await authFetch("/preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            target,
-            previous,
-            // In a grid, live previews only keep the focused device awake.
-            live: Number($("fps").value) > 0 &&
-              (cards.size <= 1 || el === document.activeElement || !!el.contains?.(document.activeElement)),
-            max_width,
-          }),
-        });
-        if (!res.ok) throw new Error(await res.text());
-        if (res.status === 204) {
-          delay = Math.min(3200, Math.max(320, delay * 2));
-          shotFails = 0;
-          if (note.dataset.failedShot) setNote("");
-          return;
-        }
-        blob = await res.blob();
-        previous = res.headers.get("X-Mobile-Frame");
-        width = Number(res.headers.get("X-Mobile-Width"));
-        height = Number(res.headers.get("X-Mobile-Height"));
-      } else {
-        blob = await call("screenshot", { target });
-        previous = null;
-        if (!disposed && c.paused && c.setPaused) {
-          c.setPaused(false);
-          renderCatalog();
-        }
-      }
-      if (disposed || !c.screenReady) return;
-      delay = Math.max(
-        isAndroid ? 220 : 160,
-        performance.now() - lastRequest + 60,
-      );
-      // The thumbnail can be smaller than the guest screen. Touches
-      // and the resolution label always use the guest's pixel grid.
-      img.onload = () => {
-        const w = width || img.naturalWidth;
-        const h = height || img.naturalHeight;
-        if (w === screenWidth && h === screenHeight) return;
-        screenWidth = w;
-        screenHeight = h;
-        viewport.style.setProperty("--ratio", w / h);
-        updateHeading();
-        c.onInteract?.();
-      };
-      img.onerror = () => {
-        previous = null;
-        setNote("The last screenshot could not be shown", true);
-        note.dataset.failedShot = "true";
-        c.schedule();
-      };
-      if (c.url) URL.revokeObjectURL(c.url);
-      c.url = URL.createObjectURL(blob);
-      img.src = c.url;
-      img.hidden = false;
-      shotFails = 0;
-      if (note.dataset.failedShot) setNote("");
-    } catch (err) {
-      delay = 3200;
-      const shown = captureNote(err.message, ++shotFails);
-      setNote(shown.text, !shown.quiet, shown.quiet, err.message);
-      note.dataset.failedShot = "true";
-    } finally {
-      c.busy = false;
-      c.schedule();
-    }
-  }
-  // Controllers read the latest captured dimensions, even after a resize.
-  const view = {
-    img,
-    screenWrap,
-    get width() { return screenWidth; },
-    get height() { return screenHeight; },
-    get disposed() { return disposed; },
-  };
   const point = attachCardInput(c, {
     view, cmd, interact, isAndroid, isX86sim, androidTv, television, wear, watch, vision,
   });
-  el.ondragover = (e) => {
-    const kind = dragKind(e.dataTransfer);
-    // A file this device can't install is left to the page, which refuses it.
-    if (!accepts || !kind || (kind !== "any" && kind !== accepts)) return;
-    e.preventDefault();
-    el.classList.add("drop-hover");
-  };
-  el.ondragleave = () => el.classList.remove("drop-hover");
-  // verb: "Drop" or "Choose", for the message about a wrong file.
-  async function uploadFile(file, verb) {
-    if (testBlocked()) return;
-    const ext = (file.name.split(".").pop() || "").toLowerCase();
-    if (ext !== accepts) {
-      const other = ext === "apk" ? "An .apk installs on Android only. " : ext === "ipa" ? "An .ipa installs on an iPhone VM only. " : "";
-      setNote(other + verb + " an ." + accepts + " file to install it on this " + (isAndroid ? "Android device." : "iPhone VM."), true);
-      return;
-    }
-    setNote("Installing " + file.name + "…");
-    try {
-      const res = await authFetch("/upload", {
-        method: "POST",
-        // C26: X-Mobile-Target-Uri (BACKEND-API.md, review fixes 2, section 5)
-        // carries any target name exactly. X-Mobile-Target is for older
-        // runners: a header value holds printable ASCII only, and clients
-        // trim its ends, so a name like " pixel-1" never goes there (it
-        // could reach "pixel-1").
-        headers: {
-          "X-Mobile-Target-Uri": encodeURIComponent(target),
-          ...(/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(target) ? { "X-Mobile-Target": target } : {}),
-          "X-Mobile-Ext": ext,
-        },
-        body: file,
-      });
-      if (!res.ok) throw new Error(await res.text());
-      setNote(file.name + " installed.");
-      redraw();
-    } catch (err) {
-      setNote(err.message, true);
-    }
-  }
-  el.ondrop = async (e) => {
-    e.preventDefault();
-    el.classList.remove("drop-hover");
-    setDragKind("");
-    if (!accepts) {
-      setNote("Dropping a file installs it on Android and iPhone VM screens only.", true);
-      return;
-    }
-    const file =
-      e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!file) return;
-    await uploadFile(file, "Drop");
-  };
-  // Reload app installs and launches this device's last build again. The
-  // pair comes from an Install from path followed by Launch app, or from
-  // the Reload question; saved devices keep it in prefs ("lastApp").
-  // sure: false when a new build was installed but not launched yet.
-  c.app = null;
-  const lastApp = () => {
-    if (c.app) return c.app;
-    const apps = isRecord(prefs.data.lastApp) ? prefs.data.lastApp : {};
-    const saved = apps[c.nameKey];
-    if (saved) return { path: saved.path, id: saved.id, sure: true };
-    // C25: an entry saved under the VM's folder name alone may be another
-    // VM's: it only prefills the Reload question.
-    const legacy = engine === "vphone" && profile && !c.disposable ? apps["vphone:" + baseName(profile)] : null;
-    return legacy ? { path: legacy.path, id: legacy.id, sure: false } : { path: "", id: "", sure: false };
-  };
-  const rememberApp = (app) => {
-    c.app = app;
-    if (app.sure && app.path && app.id) storeLastApp(c.nameKey, app);
-  };
   // Toolbar: device navigation, then pause and refresh, then More.
   if (isAndroid) {
     tools.append(
@@ -621,7 +397,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     c.setPaused = (value) => {
       c.paused = value;
       if (!value) c.sleeping = false;
-      if (value) manual = feedback = false;
+      if (value) preview.cancelPriority();
       c.schedule();
       paintPause();
       updateHeading();
@@ -635,7 +411,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     c.wake = () => (c.paused ? pauseBtn.onclick() : null);
     // For "Pause other devices": true once the runner paused it.
     c.pauseNow = async () => {
-      if (c.paused || disposed) return false;
+      if (c.paused || view.disposed) return false;
       if (!(await cmd("pause_device"))) return false;
       c.sleeping = false;
       c.setPaused(true);
@@ -646,131 +422,29 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
   }
   // More menu, group 1: apps.
   menuGroup("App");
-  if (isAndroid || isModernIos || isIsim) {
-    if (isAndroid || engine === "vphone") {
-      const picker = document.createElement("input");
-      picker.type = "file";
-      picker.accept = isAndroid ? ".apk" : ".ipa";
-      picker.hidden = true;
-      picker.onchange = () => {
-        const file = picker.files && picker.files[0];
-        picker.value = "";
-        if (file) uploadFile(file, "Choose");
-      };
-      el.append(picker);
-      lockDuringTest(addAction("upload", "Install from file…", () => testBlocked() || picker.click()));
-    }
-    const installLabel = {
-      Android: "Local APK path",
-      vphone: "Local IPA path",
-      x86Sim: "Local .app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz path",
-      isim: "Local .app directory built with isim",
-      Appium: "Path on Appium server",
-    };
-    const install = addAction(
-      "install",
-      isAndroid || engine === "vphone" ? "Install from path…" : "Install app",
-      () =>
-        ask(
-          "Install app",
-          installLabel[engine],
-          async (path) => {
-            if (isIsim && !/\.app[\\/]*$/i.test(path)) {
-              setNote("Choose a local .app directory built with isim.", true);
-              return;
-            }
-            setNote("Installing…");
-            if (await cmd("install", { path })) {
-              if (isIsim) c.setScreenReady(false);
-              // A new build: the next Launch app says which app it is.
-              // Re-review F15: only this state (installed, not yet
-              // launched) pairs with a launch; a failed reload or an
-              // old folder-name entry (C25) never does.
-              else rememberApp({ path, id: lastApp().id, sure: false, installed: true });
-              setNote(isIsim ? "Installed. Launch by bundle ID." : "App installed.");
-            }
-          },
-          displayName(c) + " · " + target,
-        ),
-    );
-    const launch = addAction("launch", "Launch app", () =>
-      ask(
-        "Launch app",
-        isAndroid ? "Android package" : isIsim ? "isim app bundle ID" : "iOS bundle ID",
-        async (id) => {
-          if (!isIsim) {
-            if (await cmd("launch", { id })) {
-              const app = lastApp();
-              // Only a launch right after an install pairs with that build.
-              if (app.path && !app.sure && app.installed) rememberApp({ path: app.path, id, sure: true });
-              redraw();
-            }
-            return;
-          }
-          if (await cmd("launch", { id })) {
-            setNote("");
-            c.setScreenReady(true);
-            redraw();
-          }
-        },
-        displayName(c) + " · " + target,
-      ),
-    );
-    lockDuringTest(install);
-    lockDuringTest(launch);
-    if (!isIsim) {
-      const idLabel = isAndroid ? "Android package" : "iOS bundle ID";
-      // True once reload_app succeeded.
-      const reloadWith = async (app) => {
-        setNote("Reloading " + baseName(app.path) + " · " + app.id + "…");
-        if (await cmd("reload_app", { path: app.path, id: app.id })) {
-          setNote("Reloaded " + app.id + ".");
-          redraw();
-          return true;
-        }
-        return false;
-      };
-      // edit: ask even when the build is known.
-      // C24: a pair is kept (and saved in prefs) only once it reloaded;
-      // one that failed is asked for again, prefilled, on the next reload.
-      c.reload = async (edit) => {
-        if (testBlocked()) return;
-        const app = lastApp();
-        if (!edit && app.sure && app.path && app.id) {
-          if (!(await reloadWith(app))) c.app = { ...app, sure: false };
-          return;
-        }
-        ask(
-          "Reload app",
-          installLabel[engine],
-          async (path, id) => {
-            if (await reloadWith({ path, id })) rememberApp({ path, id, sure: true });
-            else c.app = { path, id, sure: false };
-          },
-          displayName(c) + " · " + target,
-          { value: app.path, second: { label: idLabel, value: app.id }, submit: "Reload" },
-        );
-      };
-      lockDuringTest(addAction("refresh", "Reload app", () => c.reload()));
-    }
-    if (engine === "vphone") {
-      addAction("apps", "Installed apps", async () => {
+  const apps = attachCardApps(c, { cmd, testBlocked, setNote, redraw, lockDuringTest, addAction });
+  if (apps) {
+    function drawerAction(icon, label, name) {
+      return addAction(icon, label, async () => {
         if (!drawer.hidden) {
           drawer.hidden = true;
           drawer.textContent = "";
           return;
         }
-        const response = await cmd("vphone_apps");
-        if (response) {
-          drawer.textContent = JSON.stringify(
-            JSON.parse(response),
-            null,
-            2,
-          );
-          drawer.hidden = false;
+        const data = await cmd(name);
+        if (!data || view.disposed) return;
+        const invalid = "The runner returned invalid JSON for " + label + ".";
+        try {
+          drawer.textContent = name === "source" ? data : JSON.stringify(JSON.parse(data), null, 2);
+        } catch {
+          setNote(invalid, true);
+          return;
         }
+        if (note.textContent === invalid) setNote("");
+        drawer.hidden = false;
       });
     }
+    if (engine === "vphone") drawerAction("apps", "Installed apps", "vphone_apps");
     // Group 2: inspect. I2-3: the on-screen inspector first (I), then the
     // element list as JSON.
     menuGroup("Inspect");
@@ -779,27 +453,14 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     hudAction.setAttribute("role", "menuitemcheckbox");
     hudAction.setAttribute("aria-checked", "false");
     c.actions.at(-1).current = () => c.inspecting;
-    // Review 2 (R2-05): named apart from "Inspect on screen"; it shows the
-    // snapshot as text in the card's drawer.
-    const inspect = addAction("tree", "Show element list", async () => {
-      if (!drawer.hidden) {
-        drawer.hidden = true;
-        drawer.textContent = "";
-        return;
-      }
-      const page = await cmd("snapshot");
-      if (page) {
-        drawer.textContent = JSON.stringify(JSON.parse(page), null, 2);
-        drawer.hidden = false;
-      }
-    });
+    const inspect = drawerAction("tree", "Show element list", "snapshot");
     if (isIsim) {
       const guide = document.createElement("div");
       guide.className = "isim-start";
       const help = document.createElement("p");
       help.textContent = "Install a local .app built with isim, then launch it by bundle ID to see the screen.";
       guide.append(help);
-      for (const action of [install, launch]) {
+      for (const action of [apps.install, apps.launch]) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn";
@@ -811,10 +472,9 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
       c.setScreenReady = (ready) => {
         guide.hidden = c.screenReady = ready;
         inspect.disabled = hudAction.disabled = !ready;
-        if (!ready) c.stopInspect?.();
         if (!ready) {
-          img.hidden = true;
-          previous = null;
+          c.stopInspect?.();
+          preview.clearFrame();
         }
         c.requestPreview();
       };
@@ -822,20 +482,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
       c.actions.find((a) => a.button === inspect).why = "Install and launch an app first";
       c.actions.find((a) => a.button === hudAction).why = "Install and launch an app first";
     }
-    if (isAndroid || engine === "Appium") {
-      addAction("tree", "UI tree", async () => {
-        if (!drawer.hidden) {
-          drawer.hidden = true;
-          drawer.textContent = "";
-          return;
-        }
-        const xml = await cmd("source");
-        if (xml) {
-          drawer.textContent = xml;
-          drawer.hidden = false;
-        }
-      });
-    }
+    if (isAndroid || engine === "Appium") drawerAction("tree", "UI tree", "source");
     addAction("logs", "Device logs", () => openLogs(target));
     // Read-only: host-side CPU and memory, never a call to the device.
     addAction("gauge", "Performance", () => openPerf(target));

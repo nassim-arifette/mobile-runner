@@ -4,40 +4,13 @@ use super::{
     tools::{Element, Empty, Key, Swipe, Tap, TapAndObserve, Text},
     Device, Reply, Runner,
 };
-use crate::{
-    android,
-    poll::PollInterval,
-    snapshot::{self, Snapshot},
-};
+use crate::snapshot::{self, Snapshot};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    thread,
-    time::{Duration, Instant},
-};
-
-enum Target {
-    Label(Element),
-    Coordinates(Tap),
-}
-
-impl Target {
-    fn parse(label: Option<String>, x: Option<u16>, y: Option<u16>) -> Result<Self> {
-        match (label, x, y) {
-            (Some(label), None, None) if !label.trim().is_empty() => {
-                Ok(Self::Label(Element { label }))
-            }
-            (None, Some(x), Some(y)) => Ok(Self::Coordinates(Tap { x, y })),
-            _ => bail!("supply either a non-empty label or both x and y"),
-        }
-    }
-}
+use std::time::Instant;
 
 fn android_input(text: &str) -> Result<String> {
-    ensure!(
-        text.bytes().all(|b| matches!(b, 32..=126)) && !text.contains("%s"),
-        "use printable ASCII without literal %s"
-    );
+    super::validate_android_text(text)?;
     Ok(format!(
         "'{}'",
         text.replace('\'', "'\\''").replace(' ', "%s")
@@ -47,7 +20,7 @@ fn android_input(text: &str) -> Result<String> {
 impl Runner {
     pub(super) fn type_text(&mut self, a: Text) -> Result<Reply> {
         match self.current()? {
-            Device::Android(d) => d.input_text(&android_input(&a.text)?)?,
+            Device::Android(d) => d.input_text(&a.text, &android_input(&a.text)?)?,
             Device::Remote(d) => d.type_text(&a.text)?,
             Device::Vphone(d) => d.paste(&a.text)?,
             Device::Isim(d) => d.type_text(&a.text)?,
@@ -75,8 +48,26 @@ impl Runner {
         Ok(done())
     }
 
-    pub fn preview(&mut self, live: bool) -> Result<crate::capture::Frame> {
-        let frame = self.frame()?;
+    pub fn preview_since(
+        &mut self,
+        live: bool,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<crate::capture::Frame> {
+        let frame = match self.current()? {
+            Device::Android(d) => d.preview_capture(max_width, previous)?,
+            Device::Vphone(d) => {
+                let booting = d.booting();
+                let frame = d.preview_capture(max_width, previous)?;
+                if booting && !d.booting() {
+                    self.last_active = Instant::now();
+                }
+                frame
+            }
+            Device::X86Sim(d) => d.preview_capture(max_width, previous)?,
+            Device::Remote(d) => crate::capture::Frame::Png(d.screenshot()?),
+            Device::Isim(d) => crate::capture::Frame::Png(d.screenshot()?),
+        };
         // Only explicit live monitoring keeps a visible device awake.
         if live {
             self.last_active = Instant::now();
@@ -85,20 +76,20 @@ impl Runner {
     }
 
     pub(crate) fn frame(&mut self) -> Result<crate::capture::Frame> {
-        Ok(crate::capture::Frame::Png(match self.current()? {
-            Device::Android(d) => d.screenshot()?,
+        match self.current()? {
+            Device::Android(d) => d.capture(),
             Device::Vphone(d) => {
                 let booting = d.booting();
                 let frame = d.capture()?;
                 if booting && !d.booting() {
                     self.last_active = Instant::now();
                 }
-                return Ok(frame);
+                Ok(frame)
             }
-            Device::Remote(d) => d.screenshot()?,
-            Device::Isim(d) => d.screenshot()?,
-            Device::X86Sim(d) => d.screenshot()?,
-        }))
+            Device::Remote(d) => Ok(crate::capture::Frame::Png(d.screenshot()?)),
+            Device::Isim(d) => Ok(crate::capture::Frame::Png(d.screenshot()?)),
+            Device::X86Sim(d) => Ok(crate::capture::Frame::Png(d.screenshot()?)),
+        }
     }
 
     pub(super) fn screenshot(&mut self, _: Empty) -> Result<Reply> {
@@ -179,83 +170,25 @@ impl Runner {
     }
 
     pub(super) fn tap_element(&mut self, a: Element) -> Result<Reply> {
-        ensure!(!a.label.is_empty(), "label cannot be empty");
+        a.validate()?;
+        self.resume_if_paused()?;
+        if let Some(selector) = a.selector {
+            let coords = self.resolve_selector(selector, &mut Snapshot::default())?;
+            return self.tap(coords);
+        }
+        let label = a.label.context("missing label")?;
         match self.current()? {
-            Device::Android(d) => {
-                let (x, y) = android::center(&d.source()?, &a.label)?;
-                d.tap(x, y)?;
-            }
-            Device::Remote(d) => d.tap_label(&a.label)?,
-            Device::Vphone(d) => d.tap_label(&a.label)?,
-            Device::Isim(d) => d.tap_label(&a.label)?,
-            Device::X86Sim(d) => d.tap_label(&a.label)?,
+            Device::Android(d) => d.tap_element(&label)?,
+            Device::Remote(d) => d.tap_label(&label)?,
+            Device::Vphone(d) => d.tap_label(&label)?,
+            Device::Isim(d) => d.tap_label(&label)?,
+            Device::X86Sim(d) => d.tap_label(&label)?,
         }
         Ok(done())
     }
 
     pub(super) fn tap_and_observe(&mut self, a: TapAndObserve) -> Result<Reply> {
-        let timeout = a.timeout_ms.unwrap_or(3000);
-        ensure!(timeout <= 15000, "timeout_ms must be 0–15000");
-        let mut page = a.snapshot.unwrap_or_default();
-        page.validate()?;
-        let target = Target::parse(a.label, a.x, a.y)?;
-        let target = self.baseline(&mut page, target)?;
-        match target {
-            Target::Label(element) => self.tap_element(element)?,
-            Target::Coordinates(coords) => self.tap(coords)?,
-        };
-        Ok(self.observe_tap(&page, Duration::from_millis(timeout.into())))
-    }
-
-    fn baseline(&mut self, page: &mut Snapshot, mut target: Target) -> Result<Target> {
-        if let Some(tag) = &page.previous {
-            ensure!(
-                tag.len() == 16
-                    && tag
-                        .bytes()
-                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-                "use the tag returned by snapshot as previous"
-            );
-            return Ok(target);
-        }
-
-        // Resolve an Android label on the same XML used for the baseline.
-        let before =
-            if let (Target::Label(element), Device::Android(d)) = (&target, self.current()?) {
-                let xml = d.source()?;
-                let (x, y) = android::center(&xml, &element.label)?;
-                target = Target::Coordinates(Tap {
-                    x: x.try_into()?,
-                    y: y.try_into()?,
-                });
-                snapshot::xml(&xml, None, page)?
-            } else {
-                self.inspect(page)?
-            };
-        page.previous = Some(before["tag"].as_str().context("missing UI tag")?.to_owned());
-        Ok(target)
-    }
-
-    // Only reads may repeat. Report a disconnect as an observation error so
-    // the caller knows the gesture was already sent.
-    fn observe_tap(&mut self, page: &Snapshot, timeout: Duration) -> Reply {
-        let deadline = Instant::now() + timeout;
-        let mut poll = PollInterval::new(None);
-        loop {
-            let result = match self.inspect(page) {
-                Ok(result) => result,
-                Err(e) => {
-                    return json!({"tapped":true,"observation_error":format!("{e:#}")}).into();
-                }
-            };
-            let changed = result["unchanged"] != true;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let interval = poll.next_delay();
-            if changed || remaining < interval {
-                return json!({"tapped":true,"changed":changed,"snapshot":result}).into();
-            }
-            thread::sleep(interval);
-        }
+        Ok(self.tap_result(a)?.into())
     }
 }
 
@@ -265,11 +198,12 @@ mod tests {
 
     #[test]
     fn tap_requires_one_complete_target() {
-        assert!(Target::parse(Some("Café".into()), None, None).is_ok());
-        assert!(Target::parse(None, Some(0), Some(0)).is_ok());
-        assert!(Target::parse(Some(" ".into()), None, None).is_err());
-        assert!(Target::parse(None, None, Some(1)).is_err());
-        assert!(Target::parse(Some("Next".into()), Some(1), Some(2)).is_err());
+        let validate = |args| super::super::validate_step("tap_and_observe", &args);
+        assert!(validate(json!({"label":"Café"})).is_ok());
+        assert!(validate(json!({"x":0,"y":0})).is_ok());
+        assert!(validate(json!({"label":" "})).is_err());
+        assert!(validate(json!({"y":1})).is_err());
+        assert!(validate(json!({"label":"Next","x":1,"y":2})).is_err());
     }
 
     #[test]

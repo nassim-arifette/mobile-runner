@@ -6,7 +6,7 @@ const SETUP_STATES = {
   unchecked: ["Not checked", "badge neutral"],
   unavailable: ["Unavailable", "badge off"],
 };
-const x86simGuideText = "Run mobile-runner setup x86sim in a terminal, or set MOBILE_X86SIM_BIN to your executable in Linux or WSL 2. Restart Studio. The engine needs a separately prepared phone.";
+const x86simGuideText = "Run mobile-runner setup x86sim in a terminal, or set MOBILE_X86SIM_BIN to your executable in Linux or WSL 2. Restart Studio. Open Apple simulators to install a runtime and create a device.";
 function setEngine(name, state, sub, cmd) {
   const [label, cls] = SETUP_STATES[state];
   $("row" + name).dataset.state = state;
@@ -47,7 +47,7 @@ function renderSetup() {
   else if (d.vphone) setEngine("Iphone", "attention", "Launcher installed. No VM found yet.", false);
   else if (winOrLinux) setEngine("Iphone", "attention", "The vphone launcher is not installed.", true);
   else setEngine("Iphone", "unavailable", "Not available on this computer.", false);
-  if (d.x86sim) setEngine("X86sim", "ready", d.x86simPhone ? "Prepared phone: " + d.x86simPhone : "Configured. Enter a prepared phone name to start.");
+  if (d.x86sim) setEngine("X86sim", "ready", d.x86simPhone ? "Saved device: " + d.x86simPhone : "Configured. Choose a model or start a saved device.");
   else setEngine("X86sim", "unavailable", "Not set up. Optional, for iOS Simulator builds.");
   $("setupX86sim").textContent = d.x86sim ? "Start" : "How to set up";
   $("x86simCheck").hidden = !d.x86sim;
@@ -153,7 +153,7 @@ $("addForm").onsubmit = async (e) => {
   }
   // Validation keeps the sheet open and explains in its status strip.
   if (backend === "start_ios" && !args.x86sim) {
-    notify("Enter a prepared x86Sim phone name.", true);
+    notify("Enter a saved x86Sim device name.", true);
     return;
   }
   if (backend === "connect_ios" && (args.platform_version || args.preinstalled_wda_bundle_id)

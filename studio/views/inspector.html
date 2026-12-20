@@ -1,4 +1,51 @@
       <aside class="inspector" id="inspector" aria-label="Inspector" hidden>
+        <dialog id="androidDialog" class="panel" aria-labelledby="androidTitle">
+          <header class="sheet-head">
+            <h2 tabindex="-1" id="androidTitle">Android emulators</h2>
+            <button type="button" class="icon-btn sm close" id="closeAndroid" title="Close" aria-label="Close Android emulators">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </header>
+          <div class="sheet-body" id="androidBody">
+            <div class="x86-row">
+              <span class="badge neutral" id="androidSummary">Android SDK</span>
+              <button type="button" class="btn sm" id="androidReload">Refresh</button>
+            </div>
+            <div class="x86-tabs" role="group" aria-label="Android views">
+              <button type="button" id="androidDevices">Devices</button>
+              <button type="button" id="androidImages">Images</button>
+              <button type="button" id="androidLaunch">Launch</button>
+              <button type="button" id="androidControls">Controls</button>
+            </div>
+            <div class="x86-copy" id="androidStatus" role="status"></div>
+            <div class="x86-copy" id="androidDownload" role="status"></div>
+            <div class="x86-stack" id="androidView"></div>
+          </div>
+        </dialog>
+        <dialog id="x86Dialog" class="panel" aria-labelledby="x86Title">
+          <header class="sheet-head">
+            <h2 tabindex="-1" id="x86Title">Apple simulators</h2>
+            <button type="button" class="icon-btn sm close" id="closeX86" title="Close" aria-label="Close Apple simulators">
+              <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </header>
+          <div class="sheet-body" id="x86Body">
+            <div class="x86-row">
+              <span class="badge neutral" id="x86Version">x86Sim</span>
+              <button type="button" class="btn sm" id="x86Hub">Open hub ↗</button>
+              <button type="button" class="btn sm" id="x86Reload">Refresh</button>
+            </div>
+            <div class="x86-tabs" role="group" aria-label="x86Sim views" id="x86Tabs">
+              <button type="button" id="x86Devices">Devices</button>
+              <button type="button" id="x86Versions">Versions</button>
+              <button type="button" id="x86Controls">Controls</button>
+              <button type="button" id="x86Tools">All tools</button>
+            </div>
+            <div class="x86-copy" id="x86Status" role="status"></div>
+            <div class="x86-copy" id="x86Download" role="status"></div>
+            <div class="x86-stack" id="x86View"></div>
+          </div>
+        </dialog>
         <dialog id="setupDialog" class="panel" aria-labelledby="setupTitle">
           <header class="sheet-head">
             <h2 id="setupTitle" tabindex="-1">Setup</h2>
@@ -56,16 +103,17 @@
                   <span class="engine-ico" data-icon="apple"></span>
                   <div class="engine-body">
                     <div class="engine-line">
-                      <span class="engine-title">iPhone simulator</span>
+                      <span class="engine-title">Apple simulators</span>
                       <span class="badge neutral" id="stX86sim">Not checked</span>
                     </div>
                     <p class="engine-sub"><span class="tech" id="techX86sim">x86Sim</span><span id="subX86sim">Checking this computer…</span></p>
                     <div class="engine-guide" id="x86simGuide" hidden>
                       <div class="cmd"><code>mobile-runner setup x86sim</code><button type="button" class="icon-btn sm copy" data-copy="mobile-runner setup x86sim" title="Copy command" aria-label="Copy command"></button></div>
-                      <p>Or set <code>MOBILE_X86SIM_BIN</code> to your x86Sim executable in Linux or WSL 2, then restart Studio. The engine needs a separately prepared phone.</p>
+                      <p>Or set <code>MOBILE_X86SIM_BIN</code> to your x86Sim executable in Linux or WSL 2, then restart Studio. Open Apple simulators to install a runtime and create a device.</p>
                     </div>
                     <div class="engine-actions">
                       <button type="button" class="btn sm engine-main" id="setupX86sim" aria-controls="x86simGuide">Start</button>
+                      <button type="button" class="btn sm" id="manageX86" hidden>Devices and tools</button>
                     </div>
                     <details class="disclosure engine-more" id="x86simMore" hidden>
                       <summary>More checks</summary>

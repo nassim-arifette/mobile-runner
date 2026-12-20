@@ -48,7 +48,7 @@
             </label>
             <label class="field" id="pairIsimField" hidden>Simulated iPhone model<select id="pairIsim"></select></label>
             <div id="pairPhoneField" hidden>
-              <label class="field">Prepared phone name <span class="muted">(x86Sim)</span>
+              <label class="field">Saved device name <span class="muted">(x86Sim)</span>
                 <input id="pairPhone" placeholder="qa" required disabled spellcheck="false" autocomplete="off" />
               </label>
               <div id="pairPhoneOptions"></div>
@@ -76,7 +76,7 @@
                 <optgroup label="Start on this computer">
                   <option value="start_android">Android emulator</option>
                   <option value="boot_vphone">iPhone VM from a folder (vphone)</option>
-                  <option value="start_ios" id="x86simBackend" hidden disabled>iPhone simulator · x86Sim</option>
+                  <option value="start_ios" id="x86simBackend" hidden disabled>Apple simulator · x86Sim</option>
                   <option value="isim" id="isimBackend" hidden disabled>iOS compatibility · isim</option>
                 </optgroup>
                 <optgroup label="Connect to a running device">
@@ -124,7 +124,8 @@
               <h3 id="createTitle">New Android emulator</h3>
               <p id="createLead">Pick a phone model and an Android version.</p>
             </div>
-            <label class="field">Phone model<select id="cDevice"></select></label>
+            <label class="field">Device profile<select id="cDevice"></select></label>
+            <button type="button" class="btn sm" id="browseAndroidProfiles">All devices, Wear OS, TV, Automotive and XR</button>
             <div class="field-row">
               <label class="field">Android version<select id="cApi"></select></label>
               <label class="field">System image<select id="cVariant" required></select></label>

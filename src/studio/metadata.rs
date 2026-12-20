@@ -12,7 +12,8 @@ mod tests;
 
 /// Polling and discovery tools. They are never recorded as events, but an
 /// agent that calls them still counts as seen.
-pub(super) const QUIET: [&str; 6] = [
+pub(super) const QUIET: [&str; 7] = [
+    "android_stats",
     "sessions",
     "devices",
     "device_catalog",
@@ -333,6 +334,7 @@ fn describe(tool: &str, args: &Value) -> (String, Coords) {
             }
             _ => "Swipe".into(),
         },
+        "scroll_until" => "Scroll to find an element".into(),
         "tap_element" => quoted("label").map_or("Tap an element".into(), |l| format!("Tap {l}")),
         "tap_and_observe" => match (quoted("label"), point("x", "y")) {
             (Some(label), _) => format!("Tap {label} and watch the screen"),
@@ -414,7 +416,11 @@ fn describe(tool: &str, args: &Value) -> (String, Coords) {
         "sessions" => "List sessions".into(),
         "devices" => "Discover devices".into(),
         "device_catalog" => "Read the device catalog".into(),
-        "list_x86sim" => "List x86Sim phones".into(),
+        "android_action" => "Use Android controls".into(),
+        "android_images" => "Manage Android system images".into(),
+        "list_x86sim" => "List x86Sim devices".into(),
+        "create_x86sim" => "Create an x86Sim device".into(),
+        "x86sim_action" => "Use x86Sim controls".into(),
         "check_x86sim" | "check_vphone" => "Check the host".into(),
         other => format!("Call {other}"),
     };

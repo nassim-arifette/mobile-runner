@@ -65,13 +65,13 @@ async function scanDevices() {
       if (card.copyButton) card.copyButton.hidden = !discovered.disposableVphone;
     }
     $("setupX86sim").hidden = $("setupIsim").hidden = !linuxOrWindows;
-    $("inspectBuildBtn").hidden = !discovered.x86sim;
+    $("x86Library").hidden = $("manageX86").hidden = $("inspectBuildBtn").hidden = !discovered.x86sim;
     $("isimBackend").hidden = $("isimBackend").disabled = !discovered.isim;
     $("isimBackend").textContent = d.host?.os === "windows"
       ? "iOS compatibility · isim (WSL 2)" : "iOS compatibility · isim";
     $("x86simBackend").hidden = $("x86simBackend").disabled = !discovered.x86sim;
     $("x86simBackend").textContent = d.host?.os === "windows"
-      ? "iPhone simulator · x86Sim (WSL 2)" : "iPhone simulator · x86Sim";
+      ? "Apple simulator · x86Sim (WSL 2)" : "Apple simulator · x86Sim";
     // VM names can change the default name of running iPhones.
     refreshNames();
   } catch (err) {

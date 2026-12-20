@@ -12,6 +12,7 @@ Mobile Runner lets an agent drive Android and iOS apps side by side on one compu
 - [Compile a trusted iOS project](#compile-a-trusted-ios-project)
 - [Run the same test on Android and iPhone](#run-the-same-test-on-android-and-iphone)
 - [Test from source without an Apple image](#test-from-source-without-an-apple-image)
+- [Android emulators and controls](#android-emulators-and-controls)
 - [Pick an Android release](#pick-an-android-release)
 - [Reuse a clean Android startup](#reuse-a-clean-android-startup)
 - [Speed up UI reads on disposable Android emulators](#speed-up-ui-reads-on-disposable-android-emulators)
@@ -80,10 +81,10 @@ Call `stop` per target. An owned Android emulator stops. A vphone session detach
 
 `mobile-runner studio` opens Studio in your browser. Studio runs on this computer and loads nothing from the internet. These are the parts this guide refers to.
 
-- **Sidebar.** **New device** (<kbd>N</kbd>) and a search field. **Running** lists the active devices. **Ready to start** lists saved AVDs, iPhone VMs and x86Sim phones, each with a **Start** button. **Connected devices** lists ADB devices that are not attached yet. The footer holds **Setup**, **Connect an AI agent**, the theme switch (system, light, dark), **Rescan this computer** and the shortcuts sheet (<kbd>?</kbd>).
+- **Sidebar.** **New device** (<kbd>N</kbd>) and a search field. **Running** lists the active devices. **Ready to start** lists saved AVDs, iPhone VMs and x86Sim devices discovered through **Apple simulators**, each with a **Start** button. **Connected devices** lists ADB devices that are not attached yet. The footer holds **Setup**, **Connect an AI agent**, the theme switch (system, light, dark), **Rescan this computer** and the shortcuts sheet (<kbd>?</kbd>).
 - **Top bar.** The layouts **Grid**, **Compact** and **Focus**, the **View** menu (**Screen refresh**, **Spacing**, **Refresh all screens**), **Search or run…** (<kbd>Ctrl</kbd>+<kbd>K</kbd>, or <kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac), **Run test** (<kbd>T</kbd>) and **New device**.
 - **New device sheet.** The tabs **Android**, **iPhone**, **Android + iPhone** and **Connect**. The **Android** and **iPhone** tabs list the devices that are ready to start, then **Create a virtual device** and **More ways to start**, which holds the engine-specific options. **Android + iPhone** starts one of each. **Connect** attaches a device that is already running. A memory meter shows the free memory. When it runs low, the sheet offers **Pause other devices**.
-- **Setup.** A checklist with one row per engine: Android emulator, Android over USB, iPhone VM (or iPhone Simulator on a Mac), iPhone simulator (x86Sim), iOS compatibility check (isim) and iPhone via Appium. The x86Sim and isim rows appear on Windows and Linux. Each row shows Ready, Needs attention, Not checked or Unavailable. Commands have a **Copy** button. Checks run only when you click them.
+- **Setup.** A checklist with one row per engine: Android emulator, Android over USB, iPhone VM (or iPhone Simulator on a Mac), Apple simulators (x86Sim), iOS compatibility check (isim) and iPhone via Appium. The x86Sim and isim rows appear on Windows and Linux. Each row shows Ready, Needs attention, Not checked or Unavailable. Commands have a **Copy** button. Checks run only when you click them.
 - **Device cards.** Each card shows the display name, the agent ID that agents and scenarios use (for example `pixel-1`) and the screen. Click the screen to tap it. The toolbar has the hardware keys, pause and a screenshot button. The **More actions** menu groups the app actions (install, launch, reload), the inspection tools (**Inspect on screen** (<kbd>I</kbd>), **Show element list**, **Device logs**), **Take over** and **Hand back**, **Pause other devices**, **Keep awake**, **Rename** (<kbd>F2</kbd>) and the stop action. The stop action is named after what it does, for example **Stop emulator**, **Disconnect device**, **Stop simulator** or **Stop and discard copy**. On Android and on an iPhone VM, **Install from file…** in that menu, or dropping an `.apk` or `.ipa` on the card, installs a build.
 - **Test panel.** Opened by **Run test**. The **Test** tab builds and runs one test on several devices. The **Runs** tab keeps the last 10 runs of this window. See [Test your own builds in Studio](#test-your-own-builds-in-studio).
 - **Connect an AI agent.** Opened from the sidebar footer. The **Connect** tab gives the MCP configuration for Claude Code, Codex, Cursor or another client, and a prompt to check that it works. Once an agent is connected, the footer row reads **AI agent** and the **Activity** tab lists its calls. See [Run several phones on one PC](#run-several-phones-on-one-pc).
@@ -123,7 +124,7 @@ Run `mobile-runner build-ios ENGINE PROJECT [--scheme NAME]` in a terminal. The 
 | --- | --- | --- |
 | isim | `mobile-runner build-ios isim tests/counter-ios/counter.xcodeproj` | Linux or WSL2, isim 0.36.0 and LLVM 21 including clang, ld64.lld and llvm-nm. This uses the independent SDK. |
 | xcode | `mobile-runner build-ios xcode tests/counter-ios/counter.xcodeproj --scheme counter` | macOS with Xcode selected. Produces a Debug app for the iOS Simulator. |
-| x86sim | `mobile-runner build-ios x86sim tests/counter-ios --scheme counter` | Linux or WSL2 with a separately configured [x86Sim development toolchain](https://github.com/x86sim/x86sim/blob/v0.13.2/docs/BUILDING-APPS.md), SDK and permission to use them. This calls `x86sim dev build` on a project **directory**. |
+| x86sim | `mobile-runner build-ios x86sim tests/counter-ios --scheme counter` | Linux or WSL2 with a separately configured [x86Sim development toolchain](https://github.com/x86sim/x86sim/blob/v0.18.0/docs/BUILDING-APPS.md), SDK and permission to use them. This calls `x86sim dev build` on a project **directory**. |
 
 For isim or Xcode pass a `.xcodeproj` or `.xcworkspace` directory. The scheme defaults to its stem. Use `--scheme` if the names differ. Mobile Runner reuses per-project, per-scheme build directories under `MOBILE_RUNNER_HOME/builds`. For Xcode the expected output is a single app under `Build/Products/Debug-iphonesimulator`. x86Sim manages its own output. On Windows, keep sources and products on a drive mounted into the selected WSL distribution. The command reports a Windows path. To use the prepared user-local LLVM installation in WSL, the isim build helper also looks under `~/.local/opt/isim-llvm21/usr`.
 
@@ -225,6 +226,40 @@ python3 -B tests/isim.py target/release/mobile-runner artifacts/isim/counter.app
 
 Omit `--pair --apk artifacts/counter.apk` to exercise just the isim app. The same UIKit source builds with Xcode for the separate Apple Simulator test.
 
+## Android emulators and controls
+
+Open **Android emulators** in the sidebar. The panel uses the SDK installed on this computer.
+
+1. **Devices** lists local hardware profiles by family, including phones, tablets, foldables, resizable displays, Wear OS, TV, Automotive, desktop, XR and AI glasses when available. Choose an installed system image, enter a unique name and click **Create emulator**. The SDK checks whether the profile and image can be combined. A profile alone does not establish support for boot, graphics or sensors.
+2. **Images** queries [SDK Manager](https://developer.android.com/tools/sdkmanager) on demand. Filter by family and architecture. The picker defaults to the host ABI. Preview and canary builds can be included explicitly. Review the exact SDK package before confirming a download. Downloads may use several gigabytes and require accepted SDK licenses. Installed images remain available through **Devices** when offline.
+3. **Launch** selects a saved virtual device or attaches to a connected ADB serial. Configure the GPU, Vulkan, cores, RAM, display scale, virtual camera, sound and Quick Boot for this launch. **Disposable copy** keeps changes off the original virtual device. Turn it off to persist changes. Choose **Open native emulator window** for the Android Emulator's Extended Controls. The default headless launch keeps audio off.
+4. **Controls** or the wrench on a running card opens controls for one session. Studio shows guest memory, CPU, uptime, processes, resolution and battery while the panel is visible. Values depend on guest permissions. Stop or pause ends sampling for that device. Use the directional keys for TV, the wheel for Wear OS rotary input on supported images and the fold buttons for folding hardware.
+
+**Inspect** includes logcat, network conditions, accessibility, WebView diagnostics and performance. To inspect web content interactively, open `chrome://inspect/#devices` in Chrome with a debuggable WebView. **Device** includes hardware keys, features, GPU, simulated battery, calls, SMS, fingerprint, sensors, GPS, resource limits, snapshots and pairing. Use **reset** to remove a display size, density or posture override. Controls that change settings can persist on a physical device or a writable emulator.
+
+Use **Pair → Show both in Studio** to bring up a second emulator. Complete Wear OS pairing in the [Android Studio pairing assistant](https://developer.android.com/training/wearables/get-started/connect-phone). It requires a phone with Google Play and Android 11 or later. Use writable instances when pairing needs to survive a restart.
+
+**This browser** offers PNG download, sharing a single screenshot through the browser's share sheet where supported, keyboard and pointer settings and silent preview recording. Recording uses the visible preview resolution for up to two minutes. Leaving the view stops and saves it. For native recording, open the emulator window or use the SDK tools.
+
+### Android automation
+
+`device_catalog` lists local profiles and exact installed packages. `android_images` with no arguments queries the online catalog. To install, supply `install` with a single exact SDK system image package. Use `create_android_avd` with `name`, `device` and an installed `package`, or use the existing API and variant form below.
+
+The following scenario assumes an existing AVD named `MobileRunner`. Call `android_action` with `action` set to `list` to get each supported control's `inputSchema` without resuming a paused emulator. Pass the fields for one control in `arguments`. The older `value` string still works by itself. The emulator console is unavailable on physical devices.
+
+```json
+[
+  {"name":"start_android","arguments":{"target":"demo","avd":"MobileRunner","read_only":true,"options":{"gpu":"auto","cores":2,"memory_mb":4096,"scale":0.75}}},
+  {"name":"android_stats","arguments":{"target":"demo"}},
+  {"name":"android_action","arguments":{"target":"demo","action":"list"}},
+  {"name":"android_action","arguments":{"target":"demo","action":"battery","arguments":{"percent":35}}},
+  {"name":"android_action","arguments":{"target":"demo","action":"gps","arguments":{"latitude":48.85,"longitude":2.35}}},
+  {"name":"stop","arguments":{"target":"demo"}}
+]
+```
+
+For direct SDK access in the local terminal, use `mobile-runner android adb devices -l`, `mobile-runner android emulator -help-all`, `mobile-runner android avdmanager list device` or `mobile-runner android sdkmanager --list`. These commands run independently of Studio's session locks. When multiple devices are connected, specify the exact serial with `adb -s SERIAL`.
+
 ## Pick an Android release
 
 Studio's **New Android emulator** form (**New device → Android → Create a virtual device**) and `create_android_avd` distinguish major releases, quarterly updates and explicit previews. Use `device_catalog` to see the variants and installed packages for your CPU. Availability depends on the local SDK. [Android 17 QPR2](https://developer.android.com/about/versions/17/qpr2/get) uses a separate package from the original 17 image. The [Android 18 Beta 1](https://developer.android.com/blog/posts/the-first-beta-of-android-18) profile requires explicit selection and may report an earlier base API at runtime. Use the image version to identify the build.
@@ -309,7 +344,7 @@ In the Windows ZIP, use `python` and `--runner .\mobile-runner.exe`. The second 
 
 ## Using x86Sim
 
-Install the [x86Sim 0.13.2](https://github.com/x86sim/x86sim/releases/tag/v0.13.2) engine on Linux x86-64 or in WSL2. Run as a regular Linux user with Bash, glibc 2.39+, libstdc++6, GNU coreutils, findutils, ldd, flock and curl. Allow about 2 GiB for the tools and caches. A prepared phone and any required runtime or SDK are separate. Setup neither installs Apple software nor launches a phone.
+Install the [x86Sim 0.18.0](https://github.com/x86sim/x86sim/releases/tag/v0.18.0) engine on Linux x86-64 or in WSL2. Run as a regular Linux user with Bash, glibc 2.39+, libstdc++6, GNU coreutils, findutils, ldd, flock and curl. Allow about 2 GiB for the tools and caches. Runtimes and SDKs are separate downloads. Setup installs only the engine. Check the [Apple software terms](../README.md#what-runs-where) that apply to you before downloading runtimes or SDKs.
 
 ```powershell
 # Optional on Windows. The default WSL2 distribution is used if omitted.
@@ -322,17 +357,72 @@ mobile-runner studio
 
 Setup verifies the pinned SHA-256, extracts the AppImage under the Linux user's home without FUSE, verifies the extracted files and records the executable and distribution in `x86sim.json` in the runner home. For offline installation pass a local release AppImage after `setup x86sim`. To register a trusted existing Linux launcher, run `mobile-runner setup x86sim --use /absolute/path/to/x86sim`. This checks the file and execute permission only. The same option works for `setup isim`. Explicit `MOBILE_X86SIM_BIN` and `MOBILE_X86SIM_DISTRO` settings take precedence for sessions. On Linux an executable on PATH is also supported.
 
-Before boot, open **Setup**, expand **More checks** on the **iPhone simulator** (x86Sim) row and click **Inspect an iOS build** (also **Inspect an iOS build…** in the command palette), run `mobile-runner inspect-x86sim "Build.ipa"`, or call MCP `inspect_x86sim` with a local `path`. The real [x86Sim archive reader](https://github.com/x86sim/x86sim/blob/v0.13.2/docs/USAGE.md#L126-L157) checks a trusted build without starting an iPhone. Use `target_platform` for the detected platform of the binaries (`ios_simulator`, `ios_device` or `mixed_or_other`), and `format` for the local container. The upstream `kind` can say `ipa` even for a simulator ZIP with a Payload directory. Each row lists the platform, encryption status and any extra architecture slices. A successful inspection only establishes that x86Sim could parse the metadata. It cannot verify signing, installation, launch or behavior on iOS. An archive may be unpacked in temporary storage. Install Info-ZIP `unzip`, `tar` and `gzip` in Linux or in the selected WSL distribution. Keep the extraction directory on the Linux filesystem for lower latency when reading Windows builds.
+Before boot, open **Setup**, expand **More checks** on the **Apple simulators** (x86Sim) row and click **Inspect an iOS build** (also **Inspect an iOS build…** in the command palette), run `mobile-runner inspect-x86sim "Build.ipa"`, or call MCP `inspect_x86sim` with a local `path`. The real [x86Sim archive reader](https://github.com/x86sim/x86sim/blob/v0.18.0/docs/USAGE.md) checks a trusted build without starting an iPhone. Use `target_platform` for the detected platform of the binaries (the OS prefix `ios`, `tvos`, `watchos` or `visionos` with `_simulator` or `_device`, or `mixed_or_other`), and `format` for the local container. The upstream `kind` can say `ipa` even for a simulator ZIP with a Payload directory. Each row lists the platform, encryption status and any extra architecture slices. A successful inspection only establishes that x86Sim could parse the metadata. It cannot verify signing, installation, launch or behavior on iOS. An archive may be unpacked in temporary storage. Install Info-ZIP `unzip`, `tar` and `gzip` in Linux or in the selected WSL distribution. Keep the extraction directory on the Linux filesystem for lower latency when reading Windows builds.
 
-Supported local inputs for inspection and installation are an `.app` or `.xcarchive` directory, an `.ipa`, or a `.zip`, `.tar`, `.tar.gz` or `.tgz` containing a single compatible app. Mobile Runner accepts local paths only. The optional command `python3 -I -B tests/inspect_x86sim.py --runner /path/to/mobile-runner` exercises all seven containers, a universal simulator ZIP and two expected errors using synthetic metadata, with no Apple software.
+Supported local inputs for inspection and installation are an `.app` or `.xcarchive` directory, an `.ipa`, or a `.zip`, `.tar`, `.tar.gz` or `.tgz` containing a single compatible app. Mobile Runner accepts local paths only. The optional command `python3 -I -B tests/inspect_x86sim.py --runner /path/to/mobile-runner` exercises all seven containers, device and simulator builds for all four platforms, a universal simulator ZIP and two expected errors using synthetic metadata, with no Apple software.
 
-In Studio, click **New device**, open the **Android + iPhone** tab and choose **iPhone simulator · x86Sim** in the **iPhone** list. The same options are in the **iPhone** tab under **More ways to start → Start an iPhone simulator**. Use **Check x86Sim requirements** to inspect the GPU, missing runtimes and resource limits. MCP clients call `check_x86sim` and inspect `ready` and the individual checks. A successful diagnostic can report `ready: false`. It does not boot a phone. Click **Find x86Sim phones** or call `list_x86sim` and pass the exact name in `start_ios` or `start_pair`. For example:
+### Use the optimized x86Sim fork
 
-```json
-{"avd":"MobileRunner","ios":{"x86sim":"qa"}}
+Mobile Runner recognizes the [mobile-runner branch of the x86Sim fork](https://github.com/nassim-arifette/x86sim/tree/mobile-runner). It negotiates direct label taps, faster waits and lightweight status checks with the launcher. Stock x86Sim continues to use its supported commands. Watch, TV and Vision sessions use the standard snapshot path when the iOS shortcut is unavailable.
+
+If you already built the fork, register its Linux executable or AppRun and enable its memory profile with the following command. The path is a Linux path on both Linux and Windows with WSL2.
+
+```sh
+mobile-runner setup x86sim --use /absolute/path/to/AppRun --optimized
+mobile-runner check-x86sim
 ```
 
-Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Rescanning in Studio never starts WSL automatically. Use an unpaired phone for independent tests because x86Sim can start paired watches together. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. The runner checks for a working input service when the engine reports its status. A locked phone needs your attention in x86Sim before launch. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point. For `wait_for` the adapter checks exact visible labels or identifiers in accessibility snapshots. This avoids substring matches such as “Not Saved” when testing for “Saved”. A cold app launch can take up to 300 seconds before a transport timeout. Never reissue a launch on a lost reply without checking the guest first.
+The setting passes `X86SIM_MOBILE_RUNNER=1` to the selected launcher. The profile can change display scale, cache behavior and background services. Use a test device and check the [fork's profile settings](https://github.com/nassim-arifette/x86sim/blob/f5ef0bf335da260430e3d0ede79c392f52883949/MOBILE-RUNNER.md) before measuring performance. Run the same setup command without `--optimized` to clear the saved setting. Set `X86SIM_MOBILE_RUNNER=0` to disable it for one process. Restart Studio after changing the launcher. The standard installer still installs the official release. See the [benchmark and memory guide](../setup/x86sim/README.md) for controlled comparisons.
+
+### Create and run an Apple simulator
+
+1. On **Start a device**, choose **Apple simulators · x86Sim**. This opens the **Devices** panel in Studio. You can also open **Apple simulators** in the sidebar, including while another device is running. An **iPhone VM · vphone** uses a separate system image. Studio reads the x86Sim catalog on request, so opening the home screen does not start WSL. Choose **Refresh** to scan again. **Check x86Sim requirements** reports graphics, missing runtimes, memory and other limits. For agents, `check_x86sim` can succeed with `ready: false`. Read the individual checks.
+2. In **Devices**, choose a family and model. The configured engine supplies the list, resolution and scale. The standard 0.18.0 catalog has 85 variants across iPhone, iPad, Apple Watch, Apple TV and Apple Vision Pro. The compatible OS family is iOS, watchOS, tvOS or visionOS. A listed model still needs a compatible runtime.
+3. Choose **Get runtimes** or **Versions**. Select a platform and build. Review the download size and confirm **Download** to fetch that build from Apple. Downloads can take several gigabytes and need additional space for extraction. Use **Manage versions** to follow native progress, manage caches or delete a runtime.
+4. Choose **Back to devices**, leave the runtime on **Automatic** or select an installed build, then enter a unique name and choose **Create device**. Choose **Start in Studio** under **Saved devices** to put its screen on the grid. **Open in hub ↗** opens a separate tab for the native interface. Studio remembers the name of the last simulator you created or started and offers **Start** on the home screen alongside Android and vphone. If a simulator was removed outside Studio, refresh the panel to update the shortcut. A device with a missing runtime stays visible in the panel.
+5. For Android alongside a simulator, choose **New device → Android + iPhone → Apple simulator · x86Sim**. Use **Find x86Sim devices** or **Browse models and runtimes**. The second option returns a chosen device to the start form. Existing scenarios still use the key `ios.x86sim` for all five families.
+
+### Inspect, control and pair devices
+
+Open the wrench on a running card or select a device under **Controls**. While visible, the panel samples memory, CPU, uptime, processes and GPU information. Missing counters appear as a dash. Hardware controls follow the model. Use the wheel for the Digital Crown, arrow keys and Enter for Apple TV, and click or drag for Vision Pro gaze and pinch. The iPhone Duo has hinge presets.
+
+| Section | What to use it for |
+| --- | --- |
+| Inspect | App logs, network capture and mocks, accessibility inspection and audits, web content, profiling and processes |
+| Device | Feature presets and toggles, GPU, simulated conditions, resource limits, apps, saved states, lifecycle and pairing |
+| This browser | Sharing, recording, sound, streaming, keyboard and pointer controls |
+
+In **Pair**, choose an iPhone and an Apple Watch. **Pair devices** applies the pairing on their next boot and starts them together. **Show both in Studio** opens the two Studio sessions in order. The other pairing actions can list, activate, reconfigure or remove pairs. Some changes restart running devices. Use an unpaired device for independent tests.
+
+**Full screen and tools** opens the selected device in the official local hub, which requires its own tab. Use it for live audio and stream quality, interactive Web Inspector, the 3D view, device sharing and full browser input. **Open hub** starts or reuses the local server on `127.0.0.1:7380`. It never starts a tunnel. Keep the hub's control URL private. The hub and Studio have independent session lifetimes. To stop the hub explicitly, run `mobile-runner x86sim serve stop`.
+
+### Managed and native automation
+
+Use `list_x86sim` to read `models`, `specs`, `runtimes` and saved devices in the backward-compatible `phones` field. The managed `create_x86sim` tool accepts `model`, `name` and an optional `runtime` build or version. These example steps assume a compatible watchOS runtime is installed.
+
+```json
+[
+  {"name":"create_x86sim","arguments":{"model":"Apple Watch Ultra 3 (49mm)","name":"QA Watch"}},
+  {"name":"start_ios","arguments":{"x86sim":"QA Watch","target":"watch"}},
+  {"name":"x86sim_action","arguments":{"target":"watch","tool":"sim_crown","arguments":{"delta":120,"steps":1}}},
+  {"name":"stop","arguments":{"target":"watch"}}
+]
+```
+
+With a managed target, use `x86sim_action` with `tool: "list"` to see the available session operations. Studio binds the device name. Omit `phone` from the nested arguments. Use `pause_device` and `resume_device` for managed pause state.
+
+**All tools** lists the engine's full native MCP catalog, including extensions. Search by name or description, use the generated fields or **Edit JSON**, then choose **Run**. Native tools use Linux paths even on Windows. The panel keeps one native connection for operations that share state, such as profiling. **Copy MCP configuration** adds a separate native server to an agent configuration. This mode has the full privileges of the installed engine. Studio's target locks, agent holds and activity feed apply only to managed calls. Avoid simultaneous commands from the hub, a native client and a managed session on the same device.
+
+The local CLI forwards the command and its arguments directly to the configured Linux executable, including inside the selected WSL distribution. It preserves the native streams and exit status. Use this path for interactive prompts, long-running operations, large payloads and commands without an MCP equivalent.
+
+```sh
+mobile-runner x86sim help
+mobile-runner x86sim device models
+mobile-runner x86sim runtime list all --json
+mobile-runner x86sim mcp
+```
+
+Set `MOBILE_X86SIM_PHONE` for a default phone. Explicit vphone or Xcode selectors take precedence over this default. Rescanning in Studio never starts WSL automatically. A session keeps one local MCP child open. It starts a stopped phone and stops it on close. A phone already running stays up. The runner checks for a working input service when the engine reports its status. A locked phone needs your attention in x86Sim before launch. Windows drive paths are translated with wslpath. Screenshots use x86Sim's default one pixel per point. For `wait_for` the adapter checks exact visible labels or identifiers in accessibility snapshots. This avoids substring matches such as “Not Saved” when testing for “Saved”. A cold app launch can take up to 300 seconds before a transport timeout. Never reissue a launch on a lost reply without checking the guest first.
 
 ## Use an existing vphone-linux engine
 
@@ -407,6 +497,10 @@ The file check reads launcher and bundle metadata, including the disk, NVRAM, EC
 
 On Linux, check `shared_memory_sufficient` separately from file readiness. A value of `false` means the standard launcher's current `/dev/shm` space falls short for one guest. The corresponding check gives the available and required bytes. A value of `true` confirms only the mount capacity at that moment. A value of `null` means this check did not apply or could not determine the size. It does not estimate available physical RAM.
 
+## MCP device control
+
+Start with `sessions` and `{"capabilities":true}`. Keep the returned numeric `session` with its `target` to prevent queued commands from reaching a replacement device. Refresh both after reconnecting to Studio. The [MCP examples](MCP-IMPROVEMENTS.md#using-the-managed-server) cover selectors, bounded scrolling, confirming a tap, validating a matrix and handling interrupted calls.
+
 ## Commands
 
 - `mobile-runner studio` — opens Studio in your browser: Grid, Compact and Focus layouts, device frames, hardware keys, drag-and-drop `.apk`/`.ipa` install, the New device sheet, the Setup checklist, the Test panel and the agent Activity feed. Add `--no-browser` to print or save the link without opening a browser.
@@ -447,7 +541,7 @@ Start with two devices and measure before adding more. On a Windows PC with 16 G
 
 ## Resource Optimization (Eco Defaults)
 
-- **Studio** refreshes screens automatically by default (**View → Screen refresh → Automatic**). Each tab shares eight automatic captures per second across visible cards. Captures slow down when frames repeat. Idle local emulators pause after 20 seconds and resume on interaction. Studio marks them **Sleeping**, and a device you pause yourself **Paused**. To keep one device running, check **Keep awake** in its **More actions** menu. A fixed **Live** rate (1, 2 or 4 fps) keeps every visible session awake. Set `MOBILE_IDLE_PAUSE_SECS=0` for long-running background tests.
+- **Studio** refreshes screens automatically by default (**View → Screen refresh → Automatic**). Each tab shares eight automatic captures per second across visible cards. Captures slow down when frames repeat. Idle local emulators pause after 20 seconds and resume on interaction. Studio marks them **Sleeping**, and a device you pause yourself **Paused**. To keep one device running, check **Keep awake** in its **More actions** menu. A fixed **Live** rate (1, 2 or 4 fps) keeps a single device awake. In a grid with several devices, the fixed rate applies to the focused card. Set `MOBILE_IDLE_PAUSE_SECS=0` for long-running background tests.
 - **Android** defaults to two cores and 1024 MiB of guest RAM, with a 4096 MiB minimum for API 37 and newer. Snapshots, audio and virtual cameras are off by default. Set `MOBILE_ANDROID_RAM_MB` and `MOBILE_ANDROID_CORES` to adjust. The GPU defaults to `auto`. Set `MOBILE_ANDROID_GPU=host` before startup to request hardware rendering. Set `MOBILE_ANDROID_CONSOLE=0` to use ADB shell input and capture on local emulators. If graphics fail after changing apps, try a cold boot with `MOBILE_ANDROID_QUICKBOOT=0` and `MOBILE_ANDROID_GPU=swiftshader`. For apps that do not require Vulkan, `MOBILE_ANDROID_VULKAN=0` passes the [Android Emulator option](https://developer.android.com/studio/run/emulator-troubleshooting#cannot-create-snapshot) `-feature -Vulkan` and can be used with host OpenGL. Use a cold boot when changing Vulkan support. A Quick Boot state created with Vulkan may be rejected with Vulkan disabled. Leave the variable unset for normal SDK behavior.
 - **iOS (vphone)** uses 4 GiB of guest RAM, two vCPUs, a 30 Hz display and the upstream translation cache size. Override with `MOBILE_VPHONE_MEM`, `MOBILE_VPHONE_SMP`, `MOBILE_VPHONE_TB_SIZE` (MiB) and `MOBILE_VPHONE_FPS`. On Windows, `MOBILE_VPHONE_SMP=auto` delegates CPU selection to the installed launcher. Shut down existing VMs and rerun `mobile-runner setup ios` on Linux or Windows to install the updated launchers and disk locks. Increasing the cache can reduce recompilation at the cost of host memory. The GPU handles graphics while QEMU translates ARM64 code on x64 CPUs.
 - Guest RAM excludes the emulator, translation cache and graphics buffers. Pausing saves CPU and retains memory for a quick resume. Studio streams APK and IPA uploads up to 256 MiB to temporary storage.

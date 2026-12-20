@@ -17,6 +17,9 @@ use std::{
 };
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+mod preview;
+pub(super) use preview::PreviewPool;
+
 #[cfg(test)]
 mod tests;
 
@@ -24,7 +27,7 @@ mod tests;
 /// thread once admitted, so these only ever serve short routes and stay free
 /// for `/control`, `/activity` and the status routes.
 const HTTP_WORKERS: usize = 4;
-/// Admitted `/call` and `/upload` requests running at once, the fleet's
+/// Admitted long requests running at once, the fleet's
 /// session limit. Beyond it Studio answers 503.
 const CALLS_MAX: usize = 64;
 
@@ -191,9 +194,10 @@ impl Router<'_> {
             "/prefs" => prefs_response(&method, req.as_reader(), self.prefs, self.token),
             "/host" => host_response(&method, self.desk),
             "/profile" => return self.profile(req),
+            "/x86sim" => return self.x86sim(req),
             "/matrix-status" => matrix_status(&method, self.fleet),
             "/keep-awake" => keep_awake_response(&method, req.as_reader(), self.fleet),
-            "/preview" if method == Method::Post => return self.preview(req),
+            "/preview" if method == Method::Post => return self.desk.previews.submit(req, self),
             "/upload" if method == Method::Post => return self.upload(req),
             "/call" if method == Method::Post => return self.call(req),
             "/mcp-config" if method == Method::Get => self.mcp_config(),
@@ -262,33 +266,32 @@ impl Router<'_> {
             });
     }
 
-    fn preview(&self, mut req: Request) {
-        let result = (|| -> Result<_> {
-            let preview: Preview = serde_json::from_slice(&read_limited(req.as_reader(), 2048)?)?;
-            anyhow::ensure!(
-                preview.max_width.is_none_or(|w| (1..=8192).contains(&w)),
-                "max_width must be between 1 and 8192"
+    /// The local panel can access native operations outside the managed MCP
+    /// tool set. Keep joined agents on the managed route.
+    fn x86sim(&self, mut req: Request) {
+        if req.method() != &Method::Post
+            || header(&req, "X-Mobile-Actor").is_some()
+            || header(&req, "Origin") != Some(format!("http://{}", self.host).as_str())
+            || header(&req, "Content-Type") != Some("application/json")
+        {
+            return send(
+                req,
+                403,
+                TEXT,
+                b"Use the local Studio x86Sim panel".to_vec(),
             );
-            let Some(frame) = self.fleet.preview(&preview.target, preview.live)? else {
-                return Ok(None);
-            };
-            frame.preview(preview.max_width, preview.previous.as_deref())
-        })();
-        match result {
-            Ok(Some((tag, bytes, native))) => {
-                let mut res = Response::from_data(bytes)
-                    .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
-                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
-                    .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
-                if let Some((w, h)) = native {
-                    res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
-                    res.add_header(Header::from_bytes("X-Mobile-Height", h.to_string()).unwrap());
-                }
-                let _ = req.respond(res);
-            }
-            Ok(None) => send(req, 204, "text/plain", vec![]),
-            Err(e) => send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
         }
+        let Some(slot) = CallSlot::take(self.desk) else {
+            return send(req, 503, TEXT, b"Studio is busy, retry later".to_vec());
+        };
+        let _ = thread::Builder::new()
+            .name("studio-x86sim".into())
+            .spawn(move || {
+                let result = read_limited(req.as_reader(), 128 * 1024)
+                    .and_then(|bytes| slot.0.x86sim.request(&bytes))
+                    .map(Reply::from);
+                respond(req, result);
+            });
     }
 
     /// Both uploads and tool calls honor manual control before entering a queue.
@@ -509,17 +512,25 @@ fn respond(req: Request, result: Result<Reply>) {
         Ok(Reply::Image(png)) => send(req, 200, "image/png", png),
         Ok(Reply::Text(s)) => send(req, 200, "text/plain; charset=utf-8", s.into_bytes()),
         Err(e) if e.is::<Refusal>() => send(req, 409, TEXT, e.to_string().into_bytes()),
-        Err(e) => send(
+        Err(e) => send_with_code(
             req,
             400,
             "text/plain; charset=utf-8",
             format!("{e:#}").into_bytes(),
+            crate::tool_error::code(&e),
         ),
     }
 }
 
 fn send(req: Request, status: u16, mime: &str, bytes: Vec<u8>) {
+    send_with_code(req, status, mime, bytes, None);
+}
+
+fn send_with_code(req: Request, status: u16, mime: &str, bytes: Vec<u8>, code: Option<&str>) {
     let mut res = Response::from_data(bytes).with_status_code(StatusCode(status));
+    if let Some(code) = code {
+        res.add_header(Header::from_bytes("X-Mobile-Error-Code", code).unwrap());
+    }
     for (k, v) in [
         ("Content-Type", mime),
         ("Cache-Control", "no-store"),

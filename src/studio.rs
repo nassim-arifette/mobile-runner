@@ -349,9 +349,11 @@ fn held_message(target: &str, holder: &str, paused: bool) -> String {
 struct Desk {
     fleet: Box<dyn Sessions>,
     profiler: crate::profile::Profiler,
+    x86sim: crate::x86sim::Bridge,
+    previews: http::PreviewPool,
     board: Mutex<Board>,
     line: Mutex<BootLine>,
-    /// `/call` and `/upload` requests running on their own threads.
+    /// Admitted background requests, including preview and profiling jobs.
     calls: AtomicUsize,
 }
 
@@ -400,6 +402,8 @@ impl Desk {
         Self {
             fleet,
             profiler: Default::default(),
+            x86sim: Default::default(),
+            previews: Default::default(),
             board: Mutex::default(),
             line: Mutex::default(),
             calls: AtomicUsize::new(0),
@@ -762,6 +766,10 @@ pub fn observe(
             let gate = ticket.gate();
             ticket.finish(crate::fleet::gated(gate, || call(name, args)))
         }
-        Err(refusal) => Err(anyhow::anyhow!(refusal)),
+        Err(refusal) => Err(Refusal(refusal).into()),
     }
+}
+
+pub(crate) fn refused(error: &anyhow::Error) -> bool {
+    error.is::<Refusal>()
 }

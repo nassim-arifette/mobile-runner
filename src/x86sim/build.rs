@@ -1,9 +1,5 @@
 //! Validate and inspect the same local build formats accepted by installation.
-use crate::{
-    linux_engine::{self, Engine as LinuxEngine},
-    local_rpc::diagnostic,
-    proc,
-};
+use crate::{linux_engine::Engine as LinuxEngine, local_rpc::diagnostic, proc};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
@@ -53,7 +49,7 @@ pub(super) fn app_path(path: &Path, distro: Option<&str>) -> Result<String> {
 pub fn inspect_build(path: &Path) -> Result<Value> {
     let install = LinuxEngine::X86Sim.resolve()?;
     let artifact = app_path(path, install.distro.as_deref())?;
-    let mut cmd = linux_engine::command(install.distro.as_deref(), &install.bin)?;
+    let mut cmd = install.x86sim_command()?;
     cmd.args(["devapp", "inspect", &artifact, "--json"]);
     let output = proc::output(&mut cmd, Duration::from_secs(120))
         .context("x86Sim could not inspect the build. Check the build format and Linux unzip, tar and gzip tools")?;
@@ -78,12 +74,23 @@ fn build_report(path: &Path, data: &Value) -> Result<Value> {
     // A simulator ZIP can use Payload/ and include a second x86_64 slice.
     // x86Sim labels such archives "ipa" and can emit the same conversion
     // notice as for device builds. Classify using all Mach-O platforms.
-    let target = if binaries.iter().all(|b| b["platform"] == 7) {
-        "ios_simulator"
-    } else if binaries.iter().all(|b| b["platform"] == 2) {
-        "ios_device"
-    } else {
-        "mixed_or_other"
+    // LC_BUILD_VERSION platform IDs (llvm/BinaryFormat/MachO.def).
+    let target = match binaries[0]["platform"].as_u64() {
+        _ if binaries
+            .iter()
+            .any(|b| b["platform"] != binaries[0]["platform"]) =>
+        {
+            "mixed_or_other"
+        }
+        Some(2) => "ios_device",
+        Some(3) => "tvos_device",
+        Some(4) => "watchos_device",
+        Some(7) => "ios_simulator",
+        Some(8) => "tvos_simulator",
+        Some(9) => "watchos_simulator",
+        Some(11) => "visionos_device",
+        Some(12) => "visionos_simulator",
+        _ => "mixed_or_other",
     };
     let ext = extension(path);
     let format = if ext == "gz" { "tar.gz" } else { &ext };
@@ -109,7 +116,7 @@ fn build_report(path: &Path, data: &Value) -> Result<Value> {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let messages: Vec<_> = notes.iter().take(16).map(|note| {
-        if target != "ios_device" && note == "a device build: install converts it for the simulator" {
+        if !target.ends_with("_device") && note == "a device build: install converts it for the simulator" {
             "x86Sim reports that installation needs a conversion. Inspection left the build unchanged.".to_owned()
         } else {
             diagnostic(note)
@@ -183,6 +190,27 @@ mod tests {
         assert_eq!(report["target_platform"], "mixed_or_other");
         assert_eq!(report["truncated"], true);
         assert_eq!(report["binaries"].as_array().unwrap().len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn recognize_the_other_apple_build_platforms() -> Result<()> {
+        for (platform, expected) in [
+            (3, "tvos_device"),
+            (4, "watchos_device"),
+            (8, "tvos_simulator"),
+            (9, "watchos_simulator"),
+            (11, "visionos_device"),
+            (12, "visionos_simulator"),
+        ] {
+            let data = json!({"schema":1,"converted":false,"kind":"app","binaries":[
+                {"path":"Demo","changed":false,"platform":platform}
+            ]});
+            assert_eq!(
+                build_report(Path::new("Demo.app"), &data)?["target_platform"],
+                expected
+            );
+        }
         Ok(())
     }
 }

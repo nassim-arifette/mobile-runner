@@ -184,6 +184,12 @@ impl Worker {
         self.launcher = Some(child);
     }
 
+    pub fn trim_memory(&self) {
+        if let Some(job) = &self.job {
+            crate::proc::trim_windows_job(job);
+        }
+    }
+
     pub fn wait(&mut self) -> Result<()> {
         if let Some(child) = self.launcher.as_mut() {
             if child.wait_timeout(Duration::from_secs(8))?.is_none() {

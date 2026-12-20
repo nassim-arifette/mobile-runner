@@ -15,10 +15,10 @@ struct Job {
 }
 
 impl Job {
-    fn boots_android(&self) -> bool {
+    fn boots_vm(&self) -> bool {
         matches!(
             self.request["params"]["name"].as_str(),
-            Some("start_android" | "start_pair")
+            Some("start_android" | "start_pair" | "start_ios" | "boot_vphone")
         )
     }
 
@@ -56,7 +56,7 @@ impl Queue {
         let index = self.pending.iter().position(|job| {
             // Waiting boots must not consume the workers needed to interact
             // with phones that are already running.
-            if (job.boots_android() && self.booting >= self.boot_limit)
+            if (job.boots_vm() && self.booting >= self.boot_limit)
                 || job
                     .targets
                     .iter()
@@ -69,7 +69,7 @@ impl Queue {
             }
         })?;
         let job = self.pending.remove(index)?;
-        self.booting += usize::from(job.boots_android());
+        self.booting += usize::from(job.boots_vm());
         self.busy.extend(job.targets.iter().cloned());
         Some(job)
     }
@@ -99,7 +99,7 @@ impl Pool {
                 self.changed.notify_all();
             }
             drop(queue);
-            let boot = job.boots_android();
+            let boot = job.boots_vm();
             let result = handle(Some(call), job.request)
                 .map(Response::send)
                 .transpose();
@@ -161,7 +161,7 @@ pub fn serve(call: &Dispatch<'_>) -> Result<()> {
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(4)
-        .clamp(1, 8);
+        .clamp(1, 32);
     let pool = Arc::new(Pool::default());
     pool.queue.lock().unwrap().boot_limit = crate::android::boot_parallelism().unwrap_or(1);
     // A client can close stdout while keeping stdin open. Let the worker
@@ -238,7 +238,7 @@ mod tests {
         };
         for (name, target) in [
             ("start_android", "a"),
-            ("start_android", "b"),
+            ("start_ios", "b"),
             ("screenshot", "b"),
             ("tap", "c"),
         ] {
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(q.next_ready().unwrap().targets, ["c"]);
         assert!(q.next_ready().is_none());
         q.booting = 0;
-        assert!(q.next_ready().unwrap().boots_android());
+        assert!(q.next_ready().unwrap().boots_vm());
         assert!(q.next_ready().is_none());
     }
 

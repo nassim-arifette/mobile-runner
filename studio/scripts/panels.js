@@ -1,11 +1,14 @@
 
 // ------------------------------------------------------------ inspector panels
-// Setup, the iPhone VM guide, Inspect build and Agent dock on the right,
-// non-modal and one at a time. The fake DOM in the tests only has showModal.
-const PANELS = ["setupDialog", "vphoneDialog", "inspectBuildDialog", "mcpDialog", "matrixDialog", "logsDialog", "perfDialog"];
+// Inspector panels dock on the right, one at a time. The test DOM only has showModal.
+const PANELS = [
+  "setupDialog", "vphoneDialog", "inspectBuildDialog", "mcpDialog", "matrixDialog",
+  "logsDialog", "perfDialog", "x86Dialog", "androidDialog",
+];
 const PANEL_TITLES = {
   setupDialog: "setupTitle", vphoneDialog: "vphoneTitle", inspectBuildDialog: "inspectTitle", mcpDialog: "mcpTitle",
   matrixDialog: "testTab", logsDialog: "logsTitle", perfDialog: "perfTitle",
+  x86Dialog: "x86Title", androidDialog: "androidTitle",
 };
 let panelReturn = null;
 function openPanel(id, opener) {
@@ -26,6 +29,8 @@ function syncInspector() {
   syncModality();
 }
 function panelClosed(id) {
+  if (id === "x86Dialog") closeX86Panel();
+  if (id === "androidDialog") closeAndroidPanel();
   // SEC-05: a revealed token never outlives the agent panel.
   if (id === "mcpDialog") hideMcpSecret();
   // Performance reads stop with the panel, and its history goes with them.

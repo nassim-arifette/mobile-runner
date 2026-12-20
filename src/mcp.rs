@@ -1,8 +1,10 @@
 //! JSON-RPC framing, initialization and tool dispatch over stdio.
+mod contract;
 mod scheduler;
+pub(crate) use contract::catalog;
 pub use scheduler::serve;
 
-use crate::{actions::Reply, fleet::catalog};
+use crate::actions::Reply;
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use serde_json::{json, Value};
@@ -16,6 +18,13 @@ type Dispatch<'a> = dyn Fn(&str, Value) -> Result<Reply> + Sync + 'a;
 /// How this MCP server identifies itself to Studio, set by the first
 /// `initialize`. One process serves one MCP client.
 static ACTOR: OnceLock<String> = OnceLock::new();
+
+// A stdio server has one peer. Keep pre-structured clients on text and PNG.
+static LEGACY: OnceLock<bool> = OnceLock::new();
+
+fn legacy() -> bool {
+    LEGACY.get() == Some(&true)
+}
 
 /// Longest client name kept in the actor.
 const CLIENT_NAME_MAX: usize = 40;
@@ -116,18 +125,22 @@ fn handle(call: Option<&Dispatch<'_>>, mut r: Value) -> Option<Response> {
                 Some("2024-11-05") => "2024-11-05",
                 _ => "2025-06-18",
             };
+            let _ = LEGACY.set(version == "2024-11-05");
             json!({
                 "protocolVersion": version,
                 "serverInfo": {"name": "mobile-runner", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {"tools": {}},
                 "instructions": concat!(
-                    "Start or attach each device with its own target name. ",
-                    "Calls to different targets can run concurrently. ",
-                    "Reuse the same target for ordered actions. Screenshots are returned inline."
+                    "Call sessions with capabilities=true to discover active devices and supported tools. ",
+                    "Use the returned target and session together to guard actions. ",
+                    "Calls on one target are ordered. Different targets can run concurrently. ",
+                    "Check tapped and matched before repeating an action. ",
+                    "Never replay a mutation with unknown effect. Screenshots are inline PNGs."
                 )
             })
         }
         "ping" => json!({}),
+        "tools/list" if legacy() => json!({"tools":crate::fleet::catalog()}),
         "tools/list" => json!({"tools":catalog()}),
         "tools/call" => {
             let args = p
@@ -137,19 +150,20 @@ fn handle(call: Option<&Dispatch<'_>>, mut r: Value) -> Option<Response> {
             let Some(name) = p["name"].as_str() else {
                 return Some(err(&id, -32602, "Missing tool name"));
             };
+            let Some(tool) = contract::find(name) else {
+                return Some(err(&id, -32602, "Unknown tool name"));
+            };
+            if !args.is_object() {
+                return Some(err(&id, -32602, "Tool arguments must be an object"));
+            }
             let call = call?;
+            let target = contract::target(tool, &args);
             // With mcp --studio, Studio in this process records the call and
             // applies its manual-control holds. Otherwise this calls through.
             match crate::studio::observe(name, args, |name, args| call(name, args)) {
-                Ok(Reply::Text(text)) => {
-                    let mut response = json!({"content":[{"type":"text"}]});
-                    response["content"][0]["text"] = Value::String(text);
-                    response
-                }
+                Ok(Reply::Text(text)) => contract::success(tool, text, legacy()),
                 Ok(Reply::Image(bytes)) => return Some(Response::Image(id, bytes)),
-                Err(e) => {
-                    json!({"isError":true,"content":[{"type":"text","text":format!("{e:#}")}]})
-                }
+                Err(e) => contract::failure(&e, target, legacy()),
             }
         }
         _ => return Some(err(&id, -32601, "Method not found")),

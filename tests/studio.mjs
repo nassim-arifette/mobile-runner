@@ -160,6 +160,12 @@ async function studio(rate, reply, devices = {}, sessions = [], prefs = {}, extr
       }
       if (url === "/mcp-config")
         return extra.mcp ? Response.json(extra.mcp) : new Response("Not found", { status: 404 });
+      if (url === "/x86sim" && extra.x86sim) {
+        assert.equal(init.method, "POST");
+        assert.equal(init.headers["X-Mobile-Token"], TOKEN);
+        assert.equal(init.headers["Content-Type"], "application/json");
+        return Response.json(extra.x86sim(JSON.parse(init.body)));
+      }
       // I2-2: GET /activity and GET|POST /control answer 404 by default, like a
       // runner from before the activity feed. `extra.activity(url)` and
       // `extra.control(method, body)` emulate the new runner; every request is
@@ -587,6 +593,106 @@ test("Advanced steps remain editable and opt out of evidence by default, with no
   assert.equal(ui.requests.length, 1);
 });
 
+test("Android library groups profiles, keeps an exact image ID and only queries SDK Manager on demand", async () => {
+  const pkg="system-images;android-37.2;android-wear-signed;x86_64";
+  const android={abi:"x86_64",profiles:[
+    {name:"Pixel 7 Pro",id:"pixel_7_pro",family:"Phone"},
+    {name:"Wear OS Square",id:"wearos_square",family:"Wear OS",tag:"android-wear"},
+    {name:"XR Headset",id:"xr_headset_device",family:"Android XR"},
+  ],installed_images:[{family:"Wear OS",abi:"x86_64",variant:"android-wear-signed",api:37,package:pkg}]};
+  const ui=await studio(0,(req)=>Response.json(req.name==="device_catalog"?{android}:
+    req.name==="android_images"?{images:android.installed_images.map((i)=>({...i,installed:true}))}:{}),prepared);
+  const $=ui.document.getElementById;
+  await $("androidLibrary").onclick();
+  const view=$("androidView");
+  const field=(title)=>findNode(view,(e)=>e.tag==="label" && e.textContent===title).children[0];
+  const family=field("Device family");
+  const create=findNode(view,(e)=>e.textContent==="Create emulator");
+  assert.equal(create.disabled,true);
+  family.value="Wear OS";
+  family.onchange();
+  assert.equal(field("Hardware profile").value,"wearos_square");
+  assert.equal(field("Installed system image").value,pkg);
+  assert.equal(create.disabled,false);
+  assert.deepEqual(ui.requests.map((req)=>req.name),["device_catalog"]);
+  await $("androidImages").onclick();
+  assert.equal(field("Image family").value,"Wear OS");
+  assert.equal(field("Version and variant").value,pkg);
+  assert.deepEqual(ui.requests.map((req)=>req.name),["device_catalog","android_images"]);
+  await $("androidDevices").onclick();
+  field("Emulator name").value="Wear_Test";
+  await findNode(view,(e)=>e.textContent==="Create emulator").onclick();
+  assert.deepEqual(ui.requests.find((r)=>r.name==="create_android_avd").arguments,{name:"Wear_Test",device:"wearos_square",package:pkg});
+});
+
+test("Android launch settings apply to the selected emulator only", async () => {
+  const ui=await studio(0,()=>Response.json({}),prepared);
+  const $=ui.document.getElementById;
+  await $("androidLaunch").onclick();
+  const view=$("androidView");
+  const field=(title)=>findNode(view,(e)=>e.tag==="label" && e.textContent===title).children[0];
+  field("Graphics").value="software";
+  field("CPU cores").value="4";
+  field("Memory").value="4096";
+  field("Display scale").value="0.5";
+  field("Startup").value="cold";
+  const check=findNode(view,(e)=>e.tag==="label" && deepText(e)==="Open native emulator window");
+  check.children[0].checked=true;
+  await findNode(view,(e)=>e.textContent==="Start emulator").onclick();
+  const request=ui.requests.find((r)=>r.name==="start_android");
+  assert.deepEqual(request.arguments,{avd:"Pixel",target:"pixel-1",window:true,read_only:true,options:{
+    gpu:"software",cores:4,memory_mb:4096,scale:0.5,quick_boot:false,camera:"none",audio:false,
+  }});
+});
+
+test("Wear OS rotary input and Android TV keys stay on their selected cards", async () => {
+  const devices = {...prepared, avds:{ok:true,output:"TV\nWatch\n"},
+    avd_details:[{name:"TV",family:"TV"},{name:"Watch",family:"Wear OS"}]};
+  const ui=await studio(0,()=>Response.json({}),devices);
+  const tv=ui.createCard({target:"tv",engine:"Android",profile:"TV"});
+  const watch=ui.createCard({target:"watch",engine:"Android",profile:"Watch"});
+  ui.cards.set("tv",tv);
+  ui.cards.set("watch",watch);
+  await tv.el.onkeydown({key:"Enter",target:tv.el,preventDefault() {}});
+  await watch.el.img.onwheel({deltaY:10,preventDefault() {}});
+  assert.deepEqual(ui.requests.map((req)=>[req.name,req.arguments]),[
+    ["android_action",{target:"tv",action:"key",value:"DPAD_CENTER"}],
+    ["android_action",{target:"watch",action:"rotary",value:"-1"}],
+  ]);
+});
+
+test("Android controls preserve the selected target, show guest stats and stop polling on close", async () => {
+  const sessions=["one","two"].map((target,index)=>({target,engine:"Android",profile:"Watch "+index,serial:"emulator-"+(5554+2*index)}));
+  const ui=await studio(0,(req)=>Response.json(req.name==="device_catalog"?{android:{profiles:[],installed_images:[]}}:
+    req.name==="android_stats"?{memory_mb:2048,cpu_pct:53,uptime:75,screen:"400x400",battery:76}:
+    req.arguments.action==="list"?{emulator:true,actions:[{action:"battery",title:"Battery",input:"Percent (0–100)",section:"Simulate"}]}:
+    {output:"Done ✓"}),prepared,sessions);
+  const $=ui.document.getElementById;
+  await $("androidLibrary").onclick();
+  await $("androidControls").onclick();
+  await ui.tick();
+  const view=$("androidView");
+  assert.match(deepText(view),/2.0 GB.*53%.*1 min.*400x400.*76%/);
+  const picker=findNode(view,(el)=>el.tag==="select");
+  picker.value="two";
+  await picker.onchange();
+  await ui.tick();
+  const fold=findNode(view,(e)=>e.tag==="details" && e.children[0].textContent==="Simulate");
+  fold.open=true;
+  fold.ontoggle();
+  findNode(fold,(e)=>e.tag==="input").value="67";
+  await findNode(fold,(e)=>e.textContent==="Run").onclick();
+  assert.deepEqual(ui.requests.at(-1).arguments,{target:"two",action:"battery",value:"67"});
+  assert.match(deepText(fold),/Done ✓/);
+  ui.cards.get("two").testing=true;
+  const before=ui.requests.length;
+  await findNode(view,(e)=>e.textContent==="Rotate").onclick();
+  $("androidDialog").close();
+  $("androidDialog").onclose();
+  await ui.tick(10000);
+  assert.equal(ui.requests.length,before);
+});
+
 async function openAndroidCatalog(images, variant = "default") {
   const android = {
     profiles: [{ id: "pixel_7_pro", name: "Pixel 7 Pro" }],
@@ -822,6 +928,38 @@ test("A saved WSL phone starts locally once and shows the x86Sim actions", async
   await el.onkeydown({ key: "λ", target: el, preventDefault() {} });
   assert.equal(ui.requests[1].name, "type_text");
   assert.deepEqual(ui.requests[1].arguments, { target: "iphone-1", text: "λ" });
+});
+
+test("x86Sim cards route TV keys, watch scrolling and Vision Pro gaze to their own session", async () => {
+  const screens = [["tv","tvOS 27.1","Apple TV 4K"],["watch","watchOS 27.1","Apple Watch Ultra"],
+    ["vision","visionOS 27.1","Apple Vision Pro"]].map(([target,os,model]) => ({
+    engine:"x86Sim",target,profile:target,detail:os + " · x86Sim · " + model,
+  }));
+  const ui = await studio(0, (req) => req.name ? Response.json({}) : thumbnail(), prepared, screens);
+  const tv = ui.cards.get("tv").el;
+  for (const key of ["ArrowRight", "Enter", "Backspace", " "])
+    await tv.onkeydown({key, target:tv, preventDefault() {}});
+  await ui.cards.get("watch").el.img.onwheel({deltaY:-15, preventDefault() {}});
+  const vision = ui.cards.get("vision").el;
+  vision[".viewport"].show(true);
+  await ui.tick();
+  vision.img.onload();
+  const point = {clientX:150,clientY:300};
+  vision.img.onpointerdown(point);
+  await vision.img.onpointerup(point);
+  const calls = ui.requests.filter((r) => r.name).map((r) => {
+    assert.equal(r.name,"x86sim_action");
+    return [r.arguments.target,r.arguments.tool,r.arguments.arguments];
+  });
+  assert.deepEqual(calls, [
+    ["tv","key",{key:"right",after:"none"}],
+    ["tv","sim_button",{name:"select"}],
+    ["tv","sim_button",{name:"menu"}],
+    ["tv","sim_button",{name:"playpause"}],
+    ["watch","sim_crown",{delta:-120,steps:1}],
+    ["vision","sim_pointer",{action:"at",x:0.5,y:0.5}],
+    ["vision","sim_pointer",{action:"click"}],
+  ]);
 });
 
 test("Add device uses a prepared Linux x86Sim phone and rejects blank names", async () => {
@@ -1133,6 +1271,152 @@ test("x86Sim guided testing keeps local archives intact and refuses URLs", async
   assert.equal(ui.requests.length, 0);
 });
 
+test("Apple simulators use the live model catalog, choose a matching build and create without starting", async () => {
+  const model = "Apple Watch Ultra 3 (49mm)";
+  const catalog = {version:"0.18.0", models:["iPhone 17","iPad mini","Apple TV 4K", model,"Apple Vision Pro"],
+    phones:[], runtimes:["iOS 27.1 (24A701)","watchOS 27.1 (24R101)"],
+    specs:{[model]:{width:422,height:514,scale:"@2x",platform:"watchOS"}}};
+  const ui = await studio(0, (req) => {
+    if (req.name === "list_x86sim") return Response.json(catalog);
+    const row = { ...req.arguments, installed:true, id:"watch-1" };
+    catalog.phones.push(row);
+    return Response.json(row);
+  }, prepared);
+  const $ = ui.document.getElementById;
+  assert.equal(ui.requests.length, 0);
+  await $("x86Library").onclick();
+  const field = (text) => findNode($("x86View"), (e) => e.tag === "label" && e.textContent === text).children[0];
+  const family = field("Device family");
+  assert.equal(family.children.length, 5);
+  family.value = "Apple Vision Pro";
+  family.onchange();
+  const create = findNode($("x86View"), (e) => e.textContent === "Create device");
+  assert.equal(create.disabled, true);
+  family.value = "Apple Watch";
+  family.onchange();
+  assert.equal(field("Model").value, model);
+  assert.match(deepText($("x86View")), /422 × 514 @2x/);
+  assert.deepEqual(field("Runtime").children.map((option) => option.value), ["","24R101"]);
+  field("Runtime").value = "24R101";
+  field("Name").value = "QA λ";
+  assert.equal(create.disabled, false);
+  await create.onclick();
+  assert.deepEqual(ui.requests.map((req) => req.name), ["list_x86sim","create_x86sim","list_x86sim"]);
+  assert.deepEqual(ui.requests[1].arguments, {name:"QA λ", model, runtime:"24R101"});
+  assert.ok(findNode($("catalog"), (e) => e[".dev-name"]?.textContent === "QA λ"));
+});
+
+test("x86Sim Controls address the selected device and cancel live samples when closed", async () => {
+  const native = [];
+  const phones = [{name:"Watch λ",model:"Apple Watch Ultra",id:"watch",installed:true},
+    {name:"TV",model:"Apple TV 4K",id:"tv",installed:true},{name:"Vision",model:"Apple Vision Pro",id:"vision",installed:true}];
+  const ui = await studio(0, () => Response.json({phones}), prepared, [], {}, {
+    x86sim: (req) => {
+      native.push(req);
+      if (req.op === "tools") return {tools:["sim_crown","sim_button","key","sim_pointer"].map((name) => ({name}))};
+      if (req.op === "stats") return {phones:phones.map((p) => ({...p, memory_mb:3584, uptime_ms:42000, cpu_pct:60, state:"running"}))};
+      return {structuredContent:{ok:true}};
+    },
+  });
+  const $ = ui.document.getElementById;
+  await $("x86Library").onclick();
+  await $("x86Controls").onclick();
+  await ui.tick();
+  const view = $("x86View");
+  assert.match(deepText(view), /3.5 GB.*60%.*42 s/);
+  for (const title of ["Logs","Network","Accessibility","Web Inspector","Performance","Features","GPU",
+    "Simulate","Limits","Advanced","Pair","Share","Sound and stream","Keyboard and mouse"])
+    assert.ok(findNode(view, (e) => e.tag === "summary" && e.textContent === title), title);
+  const press = (label) => findNode(view,(e) => e.textContent === label).onclick();
+  await press("Turn down");
+  assert.deepEqual(native.at(-1),{op:"call",name:"sim_crown",arguments:{phone:"Watch λ",delta:120,steps:1}});
+  for (const [device, label, expected] of [["TV","Select","sim_button"],["Vision","Pinch","sim_pointer"]]) {
+    const select = findNode(view,(e) => e.tag === "select");
+    select.value = device;
+    await select.onchange();
+    await press(label);
+    assert.equal(native.at(-1).name, expected);
+    assert.equal(native.at(-1).arguments.phone,device);
+  }
+  $("closeX86").onclick();
+  $("x86Dialog").onclose();
+  const count = native.length;
+  await ui.tick(5000);
+  assert.equal(native.length,count);
+});
+
+test("x86Sim feature switches and renderer choices use the selected device and live engine IDs", async () => {
+  const native = [];
+  const phones = [{name:"Test iPad",id:"tablet",model:"iPad mini",installed:true}];
+  const ui = await studio(0, () => Response.json({phones}), prepared, [], {}, {
+    x86sim: (req) => {
+      native.push(req);
+      if (req.op === "tools") return {tools:["features_list","feature_set","sim_gpu"].map((name) => ({name}))};
+      if (req.op === "stats") return {phones};
+      if (req.name === "features_list") return {structuredContent:{features:[
+        {id:"test-flag",title:"Test feature",enabled:false,cost_mb:10},
+      ]}};
+      if (req.name === "sim_gpu") return {structuredContent:{gpu:"auto",gpus:[
+        {id:"gpu-7",name:"Test renderer",usable:true},{id:"bad",name:"Unavailable renderer",usable:false},
+      ]}};
+      return {structuredContent:{ok:true}};
+    },
+  });
+  const $ = ui.document.getElementById;
+  await $("x86Library").onclick();
+  await $("x86Controls").onclick();
+  const section = async (label) => {
+    const fold = findNode($("x86View"), (e) => e.tag === "details" && e.children[0].textContent === label);
+    fold.open = true;
+    fold.ontoggle();
+    await ui.tick();
+    return fold;
+  };
+  const checkbox = findNode(await section("Features"), (e) => e.type === "checkbox");
+  assert.equal(checkbox.checked,false);
+  checkbox.checked = true;
+  await checkbox.onchange();
+  assert.deepEqual(native.at(-1),{op:"call",name:"feature_set",arguments:{phone:"Test iPad",id:"test-flag",enabled:true}});
+  const gpu = findNode(await section("GPU"), (e) => e.tag === "select");
+  assert.deepEqual(gpu.children.map((o) => o.value),["auto","cpu","gpu-7"]);
+  gpu.value = "gpu-7";
+  await gpu.onchange();
+  assert.deepEqual(native.at(-1),{op:"call",name:"sim_gpu",arguments:{phone:"Test iPad",gpu:"gpu-7"}});
+});
+
+test("x86Sim builds a typed form for new engine tools and preserves Unicode input", async () => {
+  const native = [];
+  const ui = await studio(0, () => Response.json({phones:[]}), prepared, [], {}, {
+    x86sim: (req) => {
+      native.push(req);
+      return req.op === "tools" ? { tools:[{name:"future_tool", inputSchema:{
+        properties:{label:{type:"string"},count:{type:"integer"},enabled:{type:"boolean"},extra:{type:"object"}},
+        required:["label"],
+      }}] } : {content:[{type:"text", text:"Hello ✓"}]};
+    },
+  });
+  const $ = ui.document.getElementById;
+  await $("x86Library").onclick();
+  await $("x86Tools").onclick();
+  const form = findNode($("x86View"), (e) => e.tag === "form");
+  const mode = findNode(form,(e) => e.textContent === "Edit JSON");
+  const raw = findNode(form,(e) => e.tag === "textarea" && !e.name);
+  findNode(form,(e) => e.name === "count").value = "2";
+  mode.onclick();
+  assert.deepEqual(JSON.parse(raw.value),{count:2});
+  raw.value = JSON.stringify({label:"User λ",enabled:false,extra:{key:"value"}});
+  mode.onclick();
+  assert.equal(findNode(form,(e) => e.name === "label").value,"User λ");
+  assert.equal(findNode(form,(e) => e.name === "enabled").value,"false");
+  assert.equal(findNode(form,(e) => e.name === "extra").value,'{"key":"value"}');
+  for (const [k,v] of Object.entries({label:"☃ ✓",count:"3",enabled:"false",extra:'{"id":"λ"}'}))
+    findNode(form,(e) => e.name === k).value = v;
+  await form.onsubmit(submit);
+  assert.deepEqual(native.at(-1),{op:"call",name:"future_tool",arguments:{label:"☃ ✓",count:3,enabled:false,extra:{id:"λ"}}});
+  assert.match(deepText(form),/Hello ✓/);
+  assert.equal(JSON.stringify(ui.prefsWrites).includes("☃"),false);
+});
+
 test("x86Sim host diagnostics require a click and do not start a phone", async () => {
   const ui = await studio(0, () => Response.json({
     ready: false, phones: [], checks: [
@@ -1291,14 +1575,16 @@ test("Adaptive shares an 8 fps budget, skips hidden/paused cards and releases fr
   assert.equal(ui.urls.size, 0);
 });
 
-test("Live limits background captures, coalesces manual shots and drops stale jobs", async () => {
+test("Live keeps only the focused device awake in a grid, coalesces manual shots and drops stale jobs", async () => {
   const releases = [];
   const ui = await studio(250, () => new Promise((resolve) => releases.push(resolve)));
   const cards = [0, 1, 2, 3].map(ui.add);
+  ui.document.activeElement = cards[0].el.img;
+  cards[0].el.contains = (node) => node === cards[0].el.img;
   for (const c of cards) c.el[".viewport"].show(true);
   await ui.tick(500);
   assert.equal(ui.requests.length, 2);
-  assert.ok(ui.requests.every((r) => r.live === true));
+  assert.deepEqual(ui.requests.map((r) => [r.target, r.live]), [[0, true], [1, false]]);
   cards[2].el[".viewport"].show(false);
   cards[3].shot();
   cards[3].shot();
@@ -1310,6 +1596,14 @@ test("Live limits background captures, coalesces manual shots and drops stale jo
   await ui.tick(2000);
   assert.equal(ui.requests.length, 3);
   assert.equal(ui.urls.size, 0);
+});
+
+test("Live keeps a single device awake even when the keyboard focus is elsewhere", async () => {
+  const ui = await studio(250, thumbnail);
+  const card = ui.add("single");
+  card.el[".viewport"].show(true);
+  await ui.tick();
+  assert.equal(ui.requests[0].live, true);
 });
 
 test("Identical previews back off and send the new width after resizing", async () => {
@@ -1572,11 +1866,11 @@ test("More ways to start opens the engine form in the same sheet, or Setup when 
   const more = $("newList").children.find((c) => c.className?.includes("more-ways"));
   const rows = more.children[1].children;
   assert.deepEqual(rows.map(rowTitle), [
-    "Start an iPhone VM from a folder", "Attach to a running iPhone VM", "Start an iPhone simulator",
+    "Start an iPhone VM from a folder", "Attach to a running iPhone VM", "Start an Apple simulator",
     "Run an iOS compatibility check", "Connect an iPhone with Appium",
   ]);
   // Engine names appear only as secondary text.
-  assert.equal(rows[2][".pick-sub"].textContent, "iPhone simulator · x86Sim (WSL 2)");
+  assert.equal(rows[2][".pick-sub"].textContent, "Apple simulator · x86Sim (WSL 2)");
   rows[2].onclick();
   assert.equal($("newDialog").open, true);
   assert.equal($("addDialog").open, true);
@@ -1655,7 +1949,7 @@ test("Setup shows a state per engine from the last scan and runs no check until 
   assert.deepEqual(state("Adb"), ["attention", "Needs attention", "ADB not found. It is part of the Android SDK."]);
   assert.equal($("cmdAdb").hidden, false);
   assert.deepEqual(state("Iphone"), ["attention", "Needs attention", "The vphone launcher is not installed."]);
-  assert.deepEqual(state("X86sim"), ["ready", "Ready", "Prepared phone: qa"]);
+  assert.deepEqual(state("X86sim"), ["ready", "Ready", "Saved device: qa"]);
   assert.deepEqual(state("Isim"), ["unavailable", "Unavailable", "Not set up. Optional."]);
   assert.deepEqual(state("Appium"), ["unchecked", "Not checked", "Optional. Connect to a local or remote Appium server."]);
   assert.equal(ui.requests.length, 0);
@@ -1956,18 +2250,85 @@ test("Start both shows each side as a Starting… row under Running, with its St
   assert.deepEqual(ui.requests.map((r) => r.name), ["start_pair"]);
 });
 
-test("The empty stage offers the first Android, the first iPhone and both together", async () => {
+test("The empty stage offers Android, vphone and x86Sim separately as well as a pair", async () => {
   const ui = await studio(0, () => Response.json({}), {
     ...prepared, avds: { ok: true, output: "Pixel\nPixel_2\nPixel_3\n" },
     vphone_launcher: true, vphone_vms: [{ name: "Main", path: "C:/phones/main" }],
   });
   const $ = ui.document.getElementById;
   await ui.tick();
-  assert.deepEqual($("emptyQuick").children.map(rowTitle), ["Pixel", "Main", "Android and iPhone together"]);
-  await $("emptyQuick").children[2].onclick();
+  assert.deepEqual($("emptyQuick").children.map(rowTitle), ["Pixel", "Main", "qa", "Android and iPhone together"]);
+  assert.match($("emptyQuick").children[1][".pick-sub"].textContent, /vphone/);
+  assert.match($("emptyQuick").children[2][".pick-sub"].textContent, /x86Sim/);
+  await $("emptyQuick").children[3].onclick();
   assert.equal($("newDialog").open, true);
   assert.equal($("pairDialog").open, true);
   assert.equal(ui.requests.length, 0);
+});
+
+test("Home opens the in-page x86Sim library before the first runtime, without a hub or automatic WSL scan", async () => {
+  const devices = { ...prepared, x86sim_phone: null, vphone_launcher: true, vphone_vms: [{ name: "phone" }] };
+  const ui = await studio(0, () => Response.json({ phones: [], runtimes: [], models: ["iPhone 17"] }), devices);
+  const $ = ui.document.getElementById;
+  assert.deepEqual($("emptyQuick").children.map(rowTitle),
+    ["Pixel", "phone", "Apple simulators · x86Sim", "Android and iPhone together"]);
+  assert.equal(ui.requests.length, 0);
+  await $("emptyQuick").children[2].onclick();
+  assert.equal($("x86Dialog").open, true);
+  assert.equal(findNode($("x86View"), (e) => e.textContent === "Create device").disabled, true);
+  assert.match(deepText($("x86View")), /Get runtimes/);
+  assert.deepEqual(ui.requests.map((req) => req.name), ["list_x86sim"]);
+  assert.equal(ui.fetches.some((req) => req.url === "/x86sim"), false);
+  const other = await studio(0, pairResult, { ...devices, x86sim_configured: false });
+  assert.deepEqual(other.document.getElementById("emptyQuick").children.map(rowTitle),
+    ["Pixel", "phone", "Android and iPhone together"]);
+});
+
+test("Create an x86Sim from Home, reopen Studio and start that simulator next to a saved VM", async () => {
+  const devices = { ...prepared, x86sim_phone: null, vphone_launcher: true, vphone_vms: [{ name: "phone" }] };
+  const prefs = { stored: {}, patch: true };
+  const catalog = { phones: [{ name: "Older", installed: true }], runtimes: ["iOS 27.1 (24A701)"], models: ["iPhone 17"] };
+  const name = "iPhone 東京";
+  const ui = await studio(0, (req) => {
+    if (req.name === "list_x86sim") return Response.json(catalog);
+    assert.equal(req.name, "create_x86sim");
+    const row = { ...req.arguments, installed: true };
+    catalog.phones.push(row);
+    return Response.json(row);
+  }, devices, [], prefs);
+  const $ = ui.document.getElementById;
+  await $("emptyQuick").children[2].onclick();
+  findNode($("x86View"), (e) => e.tag === "label" && e.textContent === "Name").children[0].value = name;
+  await findNode($("x86View"), (e) => e.textContent === "Create device").onclick();
+  assert.equal(rowTitle($("emptyQuick").children[2]), name);
+  assert.match(deepText($("x86View")), /Start in Studio/);
+  await ui.tick(500);
+  assert.deepEqual(prefs.stored, { lastX86Sim: name });
+  const sessions = [];
+  const reopened = await studio(0, (req) => {
+    sessions.push({ target: req.arguments.target, engine: "x86Sim", profile: req.arguments.x86sim });
+    return Response.json({});
+  }, devices, sessions, prefs);
+  const rows = reopened.document.getElementById("emptyQuick").children;
+  assert.deepEqual(rows.map(rowTitle), ["Pixel", "phone", name, "Android and iPhone together"]);
+  assert.equal(reopened.requests.length, 0);
+  await rows[2].onclick();
+  assert.deepEqual(reopened.requests.map((req) => req.name), ["start_ios"]);
+  assert.deepEqual(reopened.requests[0].arguments, { target: "iphone-1", x86sim: name });
+  assert.equal(reopened.cards.get("iphone-1").engine, "x86Sim");
+});
+
+test("A manual scan retires a remembered x86Sim if it has been deleted or lost its runtime", async () => {
+  for (const phones of [[], [{ name: "Old", installed: false }]]) {
+    const prefs = { stored: { lastX86Sim: "Old" }, patch: true };
+    const ui = await studio(0, () => Response.json({ phones }), { ...prepared, x86sim_phone: null }, [], prefs);
+    const $ = ui.document.getElementById;
+    assert.equal(rowTitle($("emptyQuick").children[1]), "Old");
+    await $("x86Library").onclick();
+    assert.equal(rowTitle($("emptyQuick").children[1]), "Apple simulators · x86Sim");
+    await ui.tick(500);
+    assert.deepEqual(prefs.stored, {});
+  }
 });
 
 test("Number keys select a typing device without typing the next keys into it", async () => {
@@ -3058,11 +3419,11 @@ test("New device shows memory headroom and the boot queue from /host, warns when
   assert.equal($("hostLow").hidden, false);
   assert.equal($("hostBar").dataset.headroom, "low");
   assert.equal($("hostFree").textContent, "2.1 of 16.0 GiB free");
-  // Pause other devices: every running device that can pause (the x86Sim phone can't).
+  // Pause other devices: both Android and x86Sim now support manual pause.
   assert.equal($("hostPause").disabled, false);
   await $("hostPause").onclick();
-  assert.deepEqual(ui.requests.filter((r) => r.name === "pause_device").map((r) => r.arguments), [{ target: "pixel-1" }]);
-  assert.equal($("toast").textContent, "Paused Google Pixel 9.");
+  assert.deepEqual(ui.requests.filter((r) => r.name === "pause_device").map((r) => r.arguments), [{ target: "pixel-1" }, { target: "iphone-1" }]);
+  assert.equal($("toast").textContent, "Paused 2 devices.");
   // Closed: no more reads.
   $("newDialog").close();
   $("newDialog").onclose();

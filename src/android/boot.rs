@@ -1,7 +1,9 @@
 //! Emulator configuration, boot admission and startup deadlines.
 
-use super::{adb, avd_info, emulator, reserve_emulator, Android};
-use crate::proc::{output, OwnedChild};
+use super::{
+    adb, avd::avd_has_quickboot, avd_info, emulator, reserve_emulator, Android, BootOptions,
+};
+use crate::proc::OwnedChild;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     io::{ErrorKind, Read},
@@ -41,12 +43,33 @@ impl Drop for BootPermit<'_> {
     }
 }
 
+fn resolve_quickboot(avd: &str, setting: Option<&str>) -> bool {
+    match setting {
+        Some("1") => true,
+        Some("0") => false,
+        _ => avd_has_quickboot(avd),
+    }
+}
+
+fn default_display_scale(window: bool, setting: Option<String>) -> Option<String> {
+    match setting {
+        Some(v) if v == "1" || v == "1.0" || v.eq_ignore_ascii_case("native") => None,
+        Some(v) => Some(v),
+        // Halving both dimensions cuts a headless guest's framebuffer to a quarter of its size.
+        None if !window => Some("0.5".to_string()),
+        None => None,
+    }
+}
+
 fn snapshot_args(cmd: &mut Command, read_only: bool, quickboot: bool) {
     if read_only {
         cmd.arg("-read-only");
     }
     if !quickboot {
         cmd.arg("-no-snapshot");
+        if read_only {
+            cmd.arg("-no-cache");
+        }
     } else if read_only {
         // A prepared Quick Boot image can share file-backed guest RAM across
         // instances. Never write a worker's state back to the template.
@@ -179,29 +202,40 @@ fn prepare_emulator(
     read_only: bool,
     gpu: &str,
     report: &str,
+    options: &BootOptions,
 ) -> Result<EmulatorLaunch> {
     let mut cmd = emulator();
     let profile = avd_info(avd);
-    let ram_mb = guest_memory(
-        profile.api,
-        std::env::var("MOBILE_ANDROID_RAM_MB").ok().as_deref(),
-    )?;
-    if profile.api >= Some(37) {
-        cmd.args(["-memory", &ram_mb]);
+    let ram = options
+        .memory_mb
+        .map(|v| v.to_string())
+        .or_else(|| std::env::var("MOBILE_ANDROID_RAM_MB").ok());
+    let ram_mb = guest_memory(profile.api, ram.as_deref())?;
+    // Keep host GL and shared memory pools in sync with the guest's -qemu -m value.
+    cmd.args(["-memory", &ram_mb]);
+    let cores = options
+        .cores
+        .map(|v| v.to_string())
+        .or_else(|| std::env::var("MOBILE_ANDROID_CORES").ok())
+        .unwrap_or_else(|| "2".to_string());
+    if !options.audio.unwrap_or(false) {
+        cmd.arg("-no-audio");
     }
-    let cores = std::env::var("MOBILE_ANDROID_CORES").unwrap_or_else(|_| "2".to_string());
     cmd.args([
         "-avd",
         avd,
         "-report-console",
         report,
-        "-no-audio",
         "-no-boot-anim",
         "-no-metrics",
         "-camera-back",
-        "none",
+        options.camera.as_deref().unwrap_or("none"),
         "-camera-front",
-        "none",
+        if options.camera.as_deref() == Some("emulated") {
+            "emulated"
+        } else {
+            "none"
+        },
         "-cores",
         &cores,
         "-gpu",
@@ -211,11 +245,20 @@ fn prepare_emulator(
         cmd.arg("-no-window");
     }
     let sdk_tmp = sdk_temp_dir(&mut cmd, read_only)?;
-    let scale = std::env::var("MOBILE_ANDROID_LCD_SCALE").ok();
+    let scale = default_display_scale(
+        window,
+        options
+            .scale
+            .map(|v| v.to_string())
+            .or_else(|| std::env::var("MOBILE_ANDROID_LCD_SCALE").ok()),
+    );
     configure_display(&mut cmd, scale.as_deref(), profile.screen.as_deref())?;
     configure_vulkan(
         &mut cmd,
-        std::env::var("MOBILE_ANDROID_VULKAN").ok().as_deref(),
+        options
+            .vulkan
+            .as_deref()
+            .or(std::env::var("MOBILE_ANDROID_VULKAN").ok().as_deref()),
     )?;
     let timeout = configure_acceleration(
         &mut cmd,
@@ -224,9 +267,15 @@ fn prepare_emulator(
             .ok()
             .as_deref(),
     )?;
-    let quickboot = std::env::var("MOBILE_ANDROID_QUICKBOOT").as_deref() == Ok("1");
+    let quickboot = options.quick_boot.unwrap_or_else(|| {
+        resolve_quickboot(
+            avd,
+            std::env::var("MOBILE_ANDROID_QUICKBOOT").ok().as_deref(),
+        )
+    });
     snapshot_args(&mut cmd, read_only, quickboot);
     cmd.args(["-qemu", "-m", &ram_mb]);
+    crate::proc::enable_linux_ksm(&mut cmd);
     Ok(EmulatorLaunch {
         command: cmd,
         sdk_tmp,
@@ -258,9 +307,14 @@ fn reported_port(listener: TcpListener, child: &mut OwnedChild, until: Instant) 
 }
 
 impl Android {
-    pub fn start(avd: &str, window: bool, read_only: bool) -> Result<Self> {
+    pub fn start(avd: &str, window: bool, read_only: bool, options: BootOptions) -> Result<Self> {
+        options.validate()?;
         let reader = adb::configured_apk(read_only)?;
-        let gpu = std::env::var("MOBILE_ANDROID_GPU").unwrap_or_else(|_| "auto".into());
+        let gpu = options
+            .gpu
+            .clone()
+            .or_else(|| std::env::var("MOBILE_ANDROID_GPU").ok())
+            .unwrap_or_else(|| "auto".into());
         ensure!(
             matches!(
                 gpu.as_str(),
@@ -279,7 +333,7 @@ impl Android {
             sdk_tmp,
             quickboot,
             timeout,
-        } = prepare_emulator(avd, window, read_only, &gpu, &report)?;
+        } = prepare_emulator(avd, window, read_only, &gpu, &report, &options)?;
         let started = Instant::now();
         let mut child =
             OwnedChild::spawn_logged(&mut command, std::env::var_os("MOBILE_ANDROID_LOG"))?;
@@ -291,9 +345,12 @@ impl Android {
             owned: Some(child),
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
+            adb_direct: adb::local_adb_port(),
             ..Self::new(serial)
         };
         device.wait_for_boot(until, timeout)?;
+        // Probe the guest's shell support before issuing any mutating commands.
+        device.adb_direct = None;
         device.probe_info(Some(avd));
         if device.info.api >= Some(37) {
             let restored = quickboot
@@ -325,11 +382,12 @@ impl Android {
                 "Android boot timed out after {}s",
                 timeout.as_secs()
             );
-            if output(
-                self.cmd().args(["shell", "getprop", "sys.boot_completed"]),
-                remaining.min(Duration::from_secs(15)),
-            )
-            .is_ok_and(|v| v.trim_ascii() == b"1")
+            if self
+                .execute(
+                    &["shell", "getprop", "sys.boot_completed"],
+                    remaining.min(Duration::from_secs(15)),
+                )
+                .is_ok_and(|v| v.trim_ascii() == b"1")
             {
                 return Ok(());
             }
@@ -392,7 +450,19 @@ mod tests {
     }
 
     #[test]
-    fn display_scaling_is_opt_in() -> Result<()> {
+    fn headless_display_defaults_can_be_overridden() {
+        assert_eq!(default_display_scale(false, None).as_deref(), Some("0.5"));
+        assert_eq!(default_display_scale(true, None), None);
+        assert_eq!(default_display_scale(false, Some("1".into())), None);
+        assert_eq!(default_display_scale(false, Some("native".into())), None);
+        assert_eq!(
+            default_display_scale(false, Some("0.75".into())).as_deref(),
+            Some("0.75")
+        );
+    }
+
+    #[test]
+    fn display_scaling_preserves_the_skin_dimensions() -> Result<()> {
         let mut cmd = Command::new("emulator");
         configure_display(&mut cmd, None, Some("360×640"))?;
         assert_eq!(cmd.get_args().len(), 0);
@@ -412,13 +482,55 @@ mod tests {
         for (read_only, quickboot, expected) in [
             (false, false, vec!["-no-snapshot"]),
             (false, true, vec![]),
-            (true, false, vec!["-read-only", "-no-snapshot"]),
+            (true, false, vec!["-read-only", "-no-snapshot", "-no-cache"]),
             (true, true, vec!["-read-only", "-no-snapshot-save"]),
         ] {
             let mut cmd = Command::new("emulator");
             snapshot_args(&mut cmd, read_only, quickboot);
             assert!(cmd.get_args().eq(expected));
         }
+    }
+
+    #[test]
+    fn explicit_boot_options_override_worker_defaults() -> Result<()> {
+        let options = BootOptions {
+            memory_mb: Some(1536),
+            cores: Some(3),
+            scale: Some(1.0),
+            quick_boot: Some(false),
+            audio: Some(true),
+            camera: Some("emulated".into()),
+            vulkan: Some("0".into()),
+            ..BootOptions::default()
+        };
+        let launch = prepare_emulator(
+            "RunnerBootOptionsFixture",
+            false,
+            true,
+            "auto",
+            "tcp:12345",
+            &options,
+        )?;
+        let args: Vec<_> = launch
+            .command
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .collect();
+        for pair in [
+            ["-memory", "1536"],
+            ["-m", "1536"],
+            ["-cores", "3"],
+            ["-camera-back", "emulated"],
+            ["-camera-front", "emulated"],
+            ["-feature", "-Vulkan"],
+        ] {
+            assert!(args.windows(2).any(|window| window == pair), "{pair:?}");
+        }
+        assert!(args.contains(&"-no-cache"));
+        assert!(!args.contains(&"-no-audio"));
+        assert!(!args.contains(&"-lcd-scaling-factor"));
+        assert!(!launch.quickboot);
+        Ok(())
     }
 
     #[test]

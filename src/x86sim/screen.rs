@@ -1,6 +1,7 @@
 //! Read and validate a frame once before matching or exposing any UI data.
 use super::{X86Sim, RPC_TIMEOUT};
 use crate::{
+    capture::Frame,
     poll::PollInterval,
     snapshot::{self, Snapshot},
 };
@@ -19,6 +20,20 @@ struct Screen {
     truncated: bool,
 }
 
+/// Keep only sanitized snapshot rows for the final page of a matrix. Device
+/// references and secure fields must not survive the wait that observed them.
+pub(crate) struct WaitScreen {
+    rows: Vec<Value>,
+    truncated: bool,
+}
+
+impl WaitScreen {
+    pub(crate) fn snapshot(self, options: &Snapshot) -> Result<Value> {
+        options.validate()?;
+        Ok(options.page("x86sim", self.rows.into_iter(), self.truncated))
+    }
+}
+
 impl Screen {
     fn parse(mut data: Value, phone: &str) -> Result<Self> {
         ensure!(data["phone"] == phone, "invalid x86Sim snapshot");
@@ -30,6 +45,16 @@ impl Screen {
             elements: std::mem::take(elements),
             truncated: data["truncated"] == true,
         })
+    }
+
+    fn matched(self, label: &str) -> Option<WaitScreen> {
+        self.elements
+            .iter()
+            .any(|row| matches_label(row, label))
+            .then(|| WaitScreen {
+                rows: self.elements.iter().filter_map(element).collect(),
+                truncated: self.truncated,
+            })
     }
 }
 
@@ -47,6 +72,12 @@ impl X86Sim {
     }
 
     pub fn tap_label(&mut self, label: &str) -> Result<()> {
+        ensure!(!label.trim().is_empty(), "empty x86Sim label");
+        if self.client.exact_tap && self.ios_input() {
+            // Resolve and tap on one native tree. Never replay a lost reply.
+            let hold_ms = if self.client.wave2 { 35 } else { 40 };
+            return self.action("tap", json!({"exact_label":label, "hold_ms":hold_ms}));
+        }
         // A text target can match a substring or OCR fallback upstream. Resolve
         // an exact label or identifier from this frame and send only its ref.
         let screen = self.screen()?;
@@ -54,20 +85,35 @@ impl X86Sim {
         self.action("tap", json!({"target":target}))
     }
 
-    pub fn wait_for(&mut self, label: &str, timeout: Duration, poll_ms: Option<u32>) -> Result<()> {
+    pub(crate) fn wait_for(
+        &mut self,
+        label: &str,
+        timeout: Duration,
+        poll_ms: Option<u32>,
+    ) -> Result<WaitScreen> {
         ensure!(!label.trim().is_empty(), "empty x86Sim label");
+        // Wave 2 can poll in the launcher, avoiding repeated WSL round trips.
+        // Verify its final frame with the same exact, visible match rule.
+        if self.client.wave2 && self.ios_input() && !timeout.is_zero() {
+            let mut args = json!({
+                "target":label, "exact":true, "json":true,
+                "timeout":timeout.as_secs_f64().max(0.1)
+            });
+            if let Some(ms) = poll_ms {
+                args["poll_ms"] = json!(ms.clamp(10, 1000));
+            }
+            let mut reply = self.call("wait_for", args, timeout + RPC_TIMEOUT)?;
+            return Screen::parse(reply["structuredContent"].take(), &self.phone)?
+                .matched(label)
+                .context("x86Sim wait did not return an exact visible match");
+        }
         // x86Sim's wait_for accepts substrings (e.g. "Saved" in "Not Saved")
         // and returns only prose. Check the original, uncropped records.
         let deadline = Instant::now() + timeout;
         let mut interval = PollInterval::new(poll_ms);
         loop {
-            if self
-                .screen()?
-                .elements
-                .iter()
-                .any(|row| matches_label(row, label))
-            {
-                return Ok(());
+            if let Some(screen) = self.screen()?.matched(label) {
+                return Ok(screen);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(!remaining.is_zero(), "timed out waiting for {label:?}");
@@ -76,11 +122,69 @@ impl X86Sim {
         }
     }
 
+    pub fn preview_capture(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<Frame> {
+        if self.client.wave2 {
+            let mut args = json!({"format":"png","settle":false});
+            let support = self.client.preview_support();
+            if let Some(width) = max_width.filter(|_| support.max_width) {
+                args["max_width"] = json!(width);
+            }
+            let seq = previous
+                .filter(|_| support.if_none_match)
+                .and_then(|tag| preview_sequence(tag, max_width));
+            if let Some(seq) = seq {
+                args["if_none_match"] = json!(seq);
+            }
+            // A plain screenshot also works with launchers missing the preview
+            // extension. Only a read may fall back to a second request.
+            if let Ok(frame) = self
+                .call("screenshot", args, RPC_TIMEOUT)
+                .and_then(|reply| preview_frame(&reply, max_width, seq))
+            {
+                return Ok(frame);
+            }
+        }
+        Ok(Frame::Png(self.screenshot()?))
+    }
+
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
         // Default scale is one pixel per point, as used by tap, swipe and snapshot.
         let reply = self.call("screenshot", json!({"format":"png"}), RPC_TIMEOUT)?;
         png_image(&reply)
     }
+}
+
+// A resize needs new pixels even when the frame sequence has not advanced.
+fn preview_sequence(tag: &str, max_width: Option<u32>) -> Option<u64> {
+    let (seq, width) = tag.strip_prefix("x86-")?.split_once('-')?;
+    if width.parse::<u32>().ok()? != max_width.unwrap_or(0) {
+        return None;
+    }
+    seq.parse().ok()
+}
+
+fn preview_frame(reply: &Value, max_width: Option<u32>, previous: Option<u64>) -> Result<Frame> {
+    let data = &reply["structuredContent"];
+    let seq = data["seq"].as_u64();
+    if data["unchanged"] == true {
+        ensure!(
+            previous.is_some() && (seq.is_none() || seq == previous),
+            "x86Sim returned an unexpected unchanged frame"
+        );
+        return Ok(Frame::Unchanged);
+    }
+    let png = png_image(reply)?;
+    let Some(seq) = seq else {
+        return Ok(Frame::Png(png));
+    };
+    let dimension = |field: &str| u32::try_from(data[field].as_u64()?).ok().filter(|n| *n > 0);
+    let native = dimension("native_width").zip(dimension("native_height"));
+    let tag = format!("x86-{seq}-{}", max_width.unwrap_or(0));
+    Ok(Frame::PreviewReady { tag, png, native })
 }
 
 fn png_image(reply: &Value) -> Result<Vec<u8>> {
@@ -155,6 +259,9 @@ fn element(row: &Value) -> Option<Value> {
         row["enabled"] != false && row["ref"].is_string(),
         secure(row),
     )?;
+    if row["enabled"] == false {
+        out["disabled"] = json!(true);
+    }
     for state in ["focused", "selected"] {
         if row[state] == true {
             out[state] = json!(true);
@@ -185,6 +292,56 @@ fn element(row: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_condition_requires_the_same_render_width_and_known_sequence() -> Result<()> {
+        assert_eq!(preview_sequence("x86-77-256", Some(256)), Some(77));
+        assert_eq!(preview_sequence("x86-77-0", None), Some(77));
+        for tag in [
+            "x86-77-512",
+            "x86-77-0",
+            "x86-77",
+            "x86-77-256-0",
+            "png-77-256",
+        ] {
+            assert_eq!(preview_sequence(tag, Some(256)), None);
+        }
+        let reply = json!({"structuredContent":{"unchanged":true,"seq":77}});
+        assert!(matches!(
+            preview_frame(&reply, Some(256), Some(77))?,
+            Frame::Unchanged
+        ));
+        assert!(preview_frame(&reply, Some(256), None).is_err());
+        assert!(preview_frame(&reply, Some(256), Some(76)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn waited_frame_must_contain_exact_visible_match_and_drops_raw_references() -> Result<()> {
+        let data = json!({"phone":"QA","truncated":true,"elements":[
+            {"label":"Not Saved","ref":"a"},
+            {"label":"Saved","ref":"b","covered":true},
+            {"id":"field","role":"securefield","value":"private","label":"private","ref":"c"},
+            {"label":"Saved ✓ 東京","ref":"d","role":"button","enabled":false}
+        ]});
+        for label in ["Saved", "private"] {
+            assert!(Screen::parse(data.clone(), "QA")?.matched(label).is_none());
+        }
+        let page = Screen::parse(data, "QA")?
+            .matched("Saved ✓ 東京")
+            .unwrap()
+            .snapshot(&Snapshot::default())?;
+        assert_eq!(page["truncated"], true);
+        assert_eq!(page["elements"][2]["disabled"], true);
+        assert_eq!(page["elements"][2]["label"], "Saved ✓ 東京");
+        assert!(!page.to_string().contains("private"));
+        assert!(page["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("ref").is_none()));
+        Ok(())
+    }
 
     #[test]
     fn rejects_missing_elements_and_frames_for_another_phone() -> Result<()> {
@@ -242,6 +399,14 @@ mod tests {
         let mut response = json!({"content":[{"type":"text","text":"caption"},
             {"type":"image","mimeType":"image/png","data":data}]});
         assert_eq!(png_image(&response)?, STANDARD.decode(data)?);
+        response["structuredContent"] = json!({"seq":23,"native_width":402,"native_height":874});
+        let frame = preview_frame(&response, Some(256), None)?;
+        let Frame::PreviewReady { tag, native, png } = frame else {
+            panic!("expected a tagged preview")
+        };
+        assert_eq!(tag, "x86-23-256");
+        assert_eq!(native, Some((402, 874)));
+        assert_eq!(png, STANDARD.decode(data)?);
         response["content"][1]["mimeType"] = json!("image/jpeg");
         assert!(png_image(&response).is_err());
         response["content"][1]["mimeType"] = json!("image/png");

@@ -1,5 +1,5 @@
 //! Device admission, startup and ownership of the running phone.
-use super::{mcp::Mcp, X86Sim, RPC_TIMEOUT};
+use super::{catalog::valid_name, mcp::Mcp, X86Sim, RPC_TIMEOUT};
 use crate::proc;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -13,7 +13,19 @@ use std::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const REGISTRATION_GRACE: Duration = Duration::from_secs(10);
-const BOOT_POLL: Duration = Duration::from_millis(400);
+const BOOT_POLL: Duration = Duration::from_millis(100);
+
+fn boot_timeout(value: Option<&str>) -> Result<Duration> {
+    let Some(value) = value else {
+        return Ok(START_TIMEOUT);
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|s| (1..=1800).contains(s))
+        .map(Duration::from_secs)
+        .context("MOBILE_X86SIM_BOOT_TIMEOUT_SECS must be between 1 and 1800")
+}
 
 fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     let rows = list["phones"].as_array().context("missing x86Sim phones")?;
@@ -37,10 +49,7 @@ fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     if let Some(reason) = phone["unavailable"].as_str().filter(|s| !s.is_empty()) {
         bail!("x86Sim {name:?} unavailable: {reason}");
     }
-    ensure!(
-        phone["paused"] != true && phone["hung"] != true,
-        "x86Sim {name:?} is paused or unresponsive"
-    );
+    ensure!(phone["hung"] != true, "x86Sim {name:?} is unresponsive");
     Ok(phone)
 }
 
@@ -64,7 +73,7 @@ fn input_ready(device: &Value, phone: &str) -> Result<bool> {
     Ok(device["backboardd"] != false)
 }
 
-fn lock_phone(dir: &Path, phone: &str) -> Result<File> {
+pub(super) fn lock_phone(dir: &Path, phone: &str) -> Result<File> {
     fs::create_dir_all(dir)?;
     let mut key = DefaultHasher::new();
     phone.to_ascii_lowercase().hash(&mut key);
@@ -85,12 +94,14 @@ fn lock_phone(dir: &Path, phone: &str) -> Result<File> {
 enum BootPhase {
     Initial,
     Registering(Instant),
+    Resuming,
     Active,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Start,
+    Resume,
     Wait,
     Ready,
 }
@@ -103,6 +114,13 @@ impl BootPhase {
                 Self::Registering(deadline) if now < deadline => Ok(Next::Wait),
                 _ => bail!("x86Sim {phone:?} stopped during boot"),
             },
+            Some("running") if device["paused"] == true => {
+                if matches!(*self, Self::Resuming) {
+                    return Ok(Next::Wait);
+                }
+                *self = Self::Resuming;
+                Ok(Next::Resume)
+            }
             Some("running")
                 if device["home"] == true
                     && device["responsive"] != false
@@ -121,31 +139,37 @@ impl BootPhase {
 
 impl X86Sim {
     pub fn start(phone: &str) -> Result<Self> {
+        let timeout = boot_timeout(
+            std::env::var("MOBILE_X86SIM_BOOT_TIMEOUT_SECS")
+                .ok()
+                .as_deref(),
+        )?;
         ensure!(
-            phone == phone.trim()
-                && (1..=256).contains(&phone.len())
-                && !phone.contains(['/', '\\'])
-                && !phone.contains(char::is_control),
-            "provide the exact x86Sim phone name from list_x86sim"
+            valid_name(phone),
+            "provide the exact x86Sim device name from list_x86sim"
         );
         let lock = lock_phone(&proc::home().join("x86sim"), phone)?;
         let mut sim = Self {
             phone: phone.into(),
+            model: String::new(),
+            os: String::new(),
+            paused: false,
+            restore_paused: None,
             client: Mcp::open()?,
             started: false,
             last_launch: None,
             _lock: lock,
         };
         let mut phase = BootPhase::Initial;
-        let deadline = Instant::now() + START_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(
                 !remaining.is_zero(),
                 "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in {}s",
-                START_TIMEOUT.as_secs()
+                timeout.as_secs()
             );
-            let list = sim.client.phones(remaining.min(RPC_TIMEOUT))?;
+            let list = sim.client.phones(remaining.min(RPC_TIMEOUT), false)?;
             let device = select_phone(&list, phone)?;
             match phase.observe(device, phone, Instant::now())? {
                 Next::Start => {
@@ -157,7 +181,21 @@ impl X86Sim {
                     sim.started = true;
                     phase = BootPhase::Registering(Instant::now() + REGISTRATION_GRACE);
                 }
-                Next::Ready => return Ok(sim),
+                Next::Resume => {
+                    if !sim.started {
+                        sim.restore_paused.get_or_insert(true);
+                    }
+                    sim.paused = true;
+                    sim.pause(false)?;
+                }
+                Next::Ready => {
+                    if !sim.started {
+                        sim.restore_paused.get_or_insert(false);
+                    }
+                    sim.model = device["model"].as_str().unwrap_or_default().into();
+                    sim.os = device["os"].as_str().unwrap_or_default().into();
+                    return Ok(sim);
+                }
                 Next::Wait => {}
             }
             thread::sleep(BOOT_POLL.min(deadline.saturating_duration_since(Instant::now())));
@@ -166,12 +204,29 @@ impl X86Sim {
 
     pub fn stop(&mut self) -> Result<()> {
         if std::mem::take(&mut self.started) {
+            self.paused = false;
             let r = self.call("sim_stop", json!({}), RPC_TIMEOUT)?;
             ensure!(
                 r["structuredContent"]["stopped"] == true,
                 "x86Sim did not confirm shutdown"
             );
+        } else if let Some(paused) = self.restore_paused.take() {
+            self.pause(paused)?;
         }
+        Ok(())
+    }
+
+    pub fn pause(&mut self, paused: bool) -> Result<()> {
+        if self.paused == paused {
+            return Ok(());
+        }
+        let tool = if paused { "sim_pause" } else { "sim_resume" };
+        let reply = self.call(tool, json!({}), RPC_TIMEOUT)?;
+        ensure!(
+            reply["structuredContent"]["paused"] == paused,
+            "x86Sim did not confirm {tool}"
+        );
+        self.paused = paused;
         Ok(())
     }
 }
@@ -239,6 +294,40 @@ mod tests {
         assert_eq!(phase.observe(&phone, "QA", now)?, Next::Ready);
         phone["locked"] = json!(true);
         assert!(phase.observe(&phone, "QA", now).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn configurable_boot_budget_has_bounds() -> Result<()> {
+        assert_eq!(boot_timeout(None)?, Duration::from_secs(240));
+        assert_eq!(boot_timeout(Some("1"))?, Duration::from_secs(1));
+        assert_eq!(boot_timeout(Some("1800"))?, Duration::from_secs(1800));
+        for value in ["", "0", "1801", "two"] {
+            assert!(boot_timeout(Some(value)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn standby_resume_runs_once_until_the_device_wakes() -> Result<()> {
+        let mut phase = BootPhase::Initial;
+        let now = Instant::now();
+        let mut device = json!({"state":"running", "home":true, "paused":true});
+        assert_eq!(phase.observe(&device, "Test", now)?, Next::Resume);
+        assert_eq!(phase.observe(&device, "Test", now)?, Next::Wait);
+        device["paused"] = json!(false);
+        assert_eq!(phase.observe(&device, "Test", now)?, Next::Ready);
+        Ok(())
+    }
+
+    #[test]
+    fn select_phone_allows_paused_standby_but_rejects_hung() -> Result<()> {
+        let list = json!({"phones":[
+            {"name":"mr-paused","id":"device-a64-mr-paused","installed":true,"paused":true,"hung":false,"state":"running"},
+            {"name":"mr-hung","id":"device-a64-mr-hung","installed":true,"paused":false,"hung":true,"state":"running"}
+        ]});
+        assert_eq!(select_phone(&list, "mr-paused")?["paused"], true);
+        assert!(select_phone(&list, "mr-hung").is_err());
         Ok(())
     }
 }

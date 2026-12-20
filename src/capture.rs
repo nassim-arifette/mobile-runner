@@ -5,6 +5,20 @@ use std::{fs::File, io::Read, path::Path};
 pub enum Frame {
     Png(Vec<u8>),
     Ppm(Vec<u8>),
+    Rgb {
+        w: u32,
+        h: u32,
+        rgb: Vec<u8>,
+    },
+    /// Frame was confirmed unchanged on the backend (e.g., VNC dirty-rect timeout,
+    /// Android Reader.java in-guest hash match, or x86Sim ring seq match).
+    Unchanged,
+    /// Already downscaled and tagged preview PNG produced on the backend/guest.
+    PreviewReady {
+        tag: String,
+        png: Vec<u8>,
+        native: Option<(u32, u32)>,
+    },
 }
 
 pub type Preview = (String, Vec<u8>, Option<(u32, u32)>);
@@ -20,17 +34,18 @@ impl Frame {
     // vphoned can answer apps.list while the installation bar is still on
     // screen. Inspect the borrowed QEMU pixels only, without decoding PNGs.
     pub(crate) fn vphone_installing(&self) -> Result<bool> {
-        let Self::Ppm(bytes) = self else {
-            return Ok(false);
+        let (w, h, rgb) = match self {
+            Self::Ppm(bytes) => ppm(bytes)?,
+            Self::Rgb { w, h, rgb } => checked_rgb(*w, *h, rgb)?,
+            Self::Png(_) | Self::Unchanged | Self::PreviewReady { .. } => return Ok(false),
         };
-        let (w, h, rgb) = ppm(bytes)?;
         let (w, h) = (u64::from(w), u64::from(h));
         if w < 300 || h < 600 || !(450 * h..=480 * h).contains(&(1000 * w)) {
             return Ok(false);
         }
 
         // Positions in thousandths of the frame keep the same landmarks
-        // across display scales. ppm() has checked the exact pixel count.
+        // across display scales. Both raw formats have an exact pixel count.
         let range = |x: u64, y: u64| {
             let i = ((y * h / 1000 * w + x * w / 1000) * 3) as usize;
             let (r, g, b) = (rgb[i], rgb[i + 1], rgb[i + 2]);
@@ -73,6 +88,12 @@ impl Frame {
                 let (w, h, rgb) = ppm(&bytes)?;
                 encode(w, h, rgb)
             }
+            Self::Rgb { w, h, rgb } => {
+                checked_rgb(w, h, &rgb)?;
+                encode(w, h, &rgb)
+            }
+            Self::PreviewReady { png, .. } => Ok(png),
+            Self::Unchanged => anyhow::bail!("cannot encode unchanged frame marker as PNG"),
         }
     }
 
@@ -83,14 +104,18 @@ impl Frame {
         max_width: Option<u32>,
         previous: Option<&str>,
     ) -> Result<Option<Preview>> {
-        let bytes = match self {
+        let (w, h, rgb) = match self {
+            Self::Unchanged => return Ok(None),
+            Self::PreviewReady { tag, png, native } => {
+                return Ok((previous != Some(tag.as_str())).then_some((tag, png, native)));
+            }
             Self::Png(bytes) => {
                 let tag = format!("png-{:016x}", fingerprint(&bytes));
                 return Ok((previous != Some(&tag)).then_some((tag, bytes, None)));
             }
-            Self::Ppm(bytes) => bytes,
+            Self::Ppm(ref bytes) => ppm(bytes)?,
+            Self::Rgb { w, h, ref rgb } => checked_rgb(w, h, rgb)?,
         };
-        let (w, h, rgb) = ppm(&bytes)?;
         let width = max_width.filter(|&n| n > 0 && n < w).unwrap_or(w);
         let height =
             ((u64::from(h) * u64::from(width) + u64::from(w / 2)) / u64::from(w)).max(1) as u32;
@@ -109,7 +134,7 @@ impl Frame {
             return Ok(Some((tag, encode(w, h, rgb)?, None)));
         }
         let small = small.unwrap_or_else(|| resize_rgb(rgb, w, h, width, height));
-        drop(bytes);
+        drop(self);
         Ok(Some((tag, encode(width, height, &small)?, Some((w, h)))))
     }
 }
@@ -174,11 +199,14 @@ pub fn ppm(bytes: &[u8]) -> Result<(u32, u32, &[u8])> {
         .context("invalid size")?;
     let (w, h) = (width.parse::<u32>()?, height.parse::<u32>()?);
     ensure!(lines.next() == Some(&b"255"[..]), "expected 8-bit RGB");
-    let rgb = lines.next().context("missing pixels")?;
+    checked_rgb(w, h, lines.next().context("missing pixels")?)
+}
+
+fn checked_rgb(w: u32, h: u32, rgb: &[u8]) -> Result<(u32, u32, &[u8])> {
     ensure!(
         w > 0
             && h > 0
-            && rgb.len() % 3 == 0
+            && rgb.len().is_multiple_of(3)
             && u64::from(w) * u64::from(h) == (rgb.len() / 3) as u64,
         "invalid pixel count"
     );
@@ -265,6 +293,36 @@ mod tests {
         assert_eq!(pixels, rgb);
         assert!(ppm(b"P6\n2 1\n255\n12345").is_err());
         assert!(ppm(b"P6\n4294967295 4294967295\n255\n").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn guest_previews_and_rgb_frames_preserve_the_change_contract() -> Result<()> {
+        let rgb = || Frame::Rgb {
+            w: 2,
+            h: 2,
+            rgb: vec![73; 12],
+        };
+        let (tag, png, native) = rgb().preview(Some(1), None)?.unwrap();
+        assert_eq!(native, Some((2, 2)));
+        assert!(rgb().preview(Some(1), Some(&tag))?.is_none());
+        let ready = || Frame::PreviewReady {
+            tag: tag.clone(),
+            png: png.clone(),
+            native,
+        };
+        assert!(ready().preview(Some(1), Some(&tag))?.is_none());
+        assert_eq!(ready().preview(None, None)?, Some((tag, png, native)));
+        assert!(Frame::Unchanged.preview(None, None)?.is_none());
+        assert!(Frame::Unchanged.png().is_err());
+        let invalid = || Frame::Rgb {
+            w: u32::MAX,
+            h: u32::MAX,
+            rgb: Vec::new(),
+        };
+        assert!(invalid().preview(None, None).is_err());
+        assert!(invalid().png().is_err());
+        assert!(invalid().vphone_installing().is_err());
         Ok(())
     }
 

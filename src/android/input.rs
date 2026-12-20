@@ -27,27 +27,43 @@ impl Android {
     // for the remaining frames before reading the UI or typing.
     pub(super) fn settle_input(&mut self) {
         if let Some(tap) = self.last_input.take() {
-            if let Some(delay) = Duration::from_millis(55).checked_sub(tap.elapsed()) {
+            let wait_ms = if self.ui_reader.as_ref().is_some_and(|r| r.taps) {
+                15
+            } else {
+                55
+            };
+            if let Some(delay) = Duration::from_millis(wait_ms).checked_sub(tap.elapsed()) {
                 thread::sleep(delay);
             }
         }
     }
-
-    pub fn input_text(&mut self, quoted: &str) -> Result<()> {
+    pub fn input_text(&mut self, raw: &str, quoted: &str) -> Result<()> {
         self.settle_input();
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            if reader.type_text(raw, timeout)? {
+                self.last_input = Some(Instant::now());
+                return Ok(());
+            }
+        }
         self.text(&["shell", "input", "text", quoted])?;
         self.last_input = Some(Instant::now());
         Ok(())
     }
-
     fn touch(&mut self, x: i32, y: i32, down: bool) -> Result<()> {
         let state = if down { "1" } else { "0" };
         let reply = self.emu(&["event", "mouse", &x.to_string(), &y.to_string(), "0", state])?;
         ensure!(reply.trim() == "OK", "emulator touch failed: {reply}");
         Ok(())
     }
-
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.taps) {
+            // Never replay on another transport after a lost acknowledgement.
+            reader.tap(x, y, timeout)?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
+        }
         if self.console_touch {
             self.touch(x, y, true)?;
             // On WHPX the emulator can acknowledge both mouse events in
@@ -67,8 +83,13 @@ impl Android {
         self.last_input = Some(Instant::now());
         Ok(())
     }
-
     pub fn swipe(&mut self, x: i32, y: i32, x2: i32, y2: i32, ms: u32) -> Result<()> {
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            reader.swipe(x, y, x2, y2, ms, timeout)?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
+        }
         if self.console_touch {
             self.touch(x, y, true)?;
             let mut last = (x, y);
@@ -95,19 +116,24 @@ impl Android {
         self.last_input = Some(Instant::now());
         Ok(())
     }
-
     pub fn key(&mut self, key: &str) -> Result<()> {
-        let code = match key {
-            "home" => "KEYCODE_HOME",
-            "back" => "KEYCODE_BACK",
-            "recents" => "KEYCODE_APP_SWITCH",
-            "power" => "KEYCODE_POWER",
-            "volume_up" => "KEYCODE_VOLUME_UP",
-            "volume_down" => "KEYCODE_VOLUME_DOWN",
-            "enter" => "KEYCODE_ENTER",
-            "backspace" => "KEYCODE_DEL",
+        let (code, keycode) = match key {
+            "home" => ("KEYCODE_HOME", 3),
+            "back" => ("KEYCODE_BACK", 4),
+            "recents" => ("KEYCODE_APP_SWITCH", 187),
+            "power" => ("KEYCODE_POWER", 26),
+            "volume_up" => ("KEYCODE_VOLUME_UP", 24),
+            "volume_down" => ("KEYCODE_VOLUME_DOWN", 25),
+            "enter" => ("KEYCODE_ENTER", 66),
+            "backspace" => ("KEYCODE_DEL", 67),
             _ => bail!("unsupported key: {key}"),
         };
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            reader.key(keycode, timeout)?;
+            self.last_input = Some(Instant::now());
+            return Ok(());
+        }
         self.text(&["shell", "input", "keyevent", code])?;
         self.last_input = Some(Instant::now());
         Ok(())

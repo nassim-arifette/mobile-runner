@@ -2,6 +2,53 @@ use super::*;
 use crate::studio::preferences::PREFS_MAX;
 
 #[test]
+fn native_x86sim_requests_require_the_local_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, token) = serve_routes(&dir.path().join("prefs.json"), dir.path());
+    let origin = format!("http://{host}");
+    let auth = ("X-Mobile-Token", token.as_str());
+    let json = ("Content-Type", "application/json");
+    let local = ("Origin", origin.as_str());
+    let post = |headers: &[(&str, &str)]| http(&host, "POST", "/x86sim", headers, "{}").0;
+    assert_eq!(post(&[local, json]), 403);
+    assert_eq!(post(&[auth, json]), 403);
+    assert_eq!(post(&[auth, local]), 403);
+    assert_eq!(post(&[auth, json, ("Origin", "http://example.test")]), 403);
+    assert_eq!(post(&[auth, json, local, ("X-Mobile-Actor", "agent")]), 403);
+    // The local panel reaches validation. An empty object cannot start a backend.
+    assert_eq!(post(&[auth, json, local]), 400);
+}
+
+#[test]
+fn preview_requests_validate_input_and_respect_the_background_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = desk_with(&[]);
+    let (host, token) = serve_with(&dir.path().join("prefs.json"), dir.path(), desk.clone());
+    let post = |body: &str| {
+        http(
+            &host,
+            "POST",
+            "/preview",
+            &[("X-Mobile-Token", &token)],
+            body,
+        )
+        .0
+    };
+    assert_eq!(post(r#"{"target":"未接続","max_width":0}"#), 400);
+    assert_eq!(post(r#"{"target":"未接続","max_width":8193}"#), 400);
+    let body = r#"{"target":"未接続","max_width":512}"#;
+    let running: Vec<_> = (0..CALLS_MAX)
+        .map(|_| CallSlot::take(&desk).unwrap())
+        .collect();
+    assert_eq!(post(body), 503);
+    drop(running);
+    assert_eq!(post(body), 204);
+    eventually("preview slot returned", || {
+        desk.calls.load(Ordering::Acquire) == 0
+    });
+}
+
+#[test]
 fn prefs_route_keeps_host_and_token_checks() {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("studio-prefs.json");

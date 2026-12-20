@@ -29,6 +29,641 @@ In a [separate counter test](assets/demo/studio-counter.mp4), the agent sent ten
 
 These are [individual observations from one run](assets/demo/studio-counter.json). The timings exclude model inference and apply to this counter app and host.
 
+## Reproducing the x86Sim tests
+
+The following sections describe December 2026 runs with dedicated test
+profiles, including experiments with the 0.16.0 launcher. Runtime, hardware
+and memory limits affect the results. For a current installation, follow
+[the setup guide](docs/GUIDE.md#using-x86sim). The mixed benchmark checks
+both devices after each isolation tap and stops on a missed assertion.
+
+Run `python3 -B -m unittest discover -s tests -p 'test_*.py'` to check the
+benchmark calculations, host memory accounting and clone checks with
+local fixtures. These tests run without a mobile runtime or a device.
+
+## Android and x86Sim on one Linux GPU host
+
+**December 17, 2026.** On a Devin machine with eight CPU threads,
+31 GiB RAM and an NVIDIA Tesla T4, the [native Linux benchmark](setup/x86sim/README.md#native-linux-with-a-dedicated-gpu)
+completed **40 verified increments per device** in the timed phase.
+One Mobile Runner server with two MCP workers kept both devices running.
+Each request found the current counter, tapped it once, waited for the
+exact next label and returned the accessibility page containing it.
+The client also checked that isolated taps left the other app unchanged.
+Including warmup and isolation, Android finished at 41 and iOS at 42.
+
+| 20 rounds per mode | iPhone median / p95 | Android median / p95 | Both verified, median / p95 |
+|---|---:|---:|---:|
+| Sequential | 239 / 774 ms | 109 / 166 ms | 350 / 944 ms |
+| Parallel | 238 / 484 ms | 112 / 155 ms | **238 / 485 ms** |
+
+Parallel submission reduced the median for both results by 32% and
+the p95 by 49% on this host. Nineteen parallel rounds took under
+500 ms and all 20 finished within 675 ms. The slowest sequential round
+took 2,114 ms. The client alternated submission modes and balanced
+the first target. Each p95 is the 19th ordered observation out of 20.
+The timed phase took 15.1 s. This short counter test excludes model
+inference, network travel to the VM, video, and deployment. It measures
+neither FPS nor sustained performance in a complex app.
+
+The Android 15 x86_64 AVD used KVM, two online cores, 2,048 MiB,
+a 432 × 768 display, host OpenGL and the opt-in instrumentation tap
+path. The iPhone 16 profile used iOS 27.2, x86Sim 0.16.0 with the
+experimental launcher, lean features, fast display and the built-in
+HID service. x86Sim converted the device IPA. Both renderers appeared
+on the same GPU. Each OS kept its own app storage and memory. One
+controller and one physical GPU served both devices.
+
+### Startup and resource use
+
+The measured run used a previously provisioned iOS profile and a
+precompiled system image. iOS took 24.4 s to start and 17.1 s to install
+the app. The first verified increment took 307 ms. Android started in
+35.9 s. Its app installation (688 ms) overlapped a read-only iOS check
+(45 ms). The next isolated iOS increment took 259 ms. Both apps had
+passed isolation checks 87.8 s after preflight. The full run, including
+shutdown, took 105.9 s. Keeping the same sessions open amortizes setup.
+
+The minimum sampled Linux `MemAvailable` was 26,747 MiB over the full
+run. The timed phase averaged 16.1% host CPU utilization. Swap use was
+zero. The run disabled the x86Sim boot retry and idle service termination
+on this high-memory machine. A previous run with idle termination enabled
+recorded a 16.7 s first isolated iOS action and was interrupted by a host
+restart. The full run took place after that restart, so the difference
+cannot be attributed to that setting alone.
+
+Initial provisioning required an accessible NVIDIA X display, `ip` and
+`unzip` in the relevant environments. A fresh simulator needed a watchdog
+restart and a separate SpringBoard restart before it became interactive.
+The table excludes provisioning and all incomplete attempts. The Linux
+and Windows runs use different hardware, renderers, memory policies and
+input paths. Compare submission modes within each run.
+
+## Android and x86Sim on one Windows PC
+
+**December 17, 2026.** A single Windows Mobile Runner process controlled
+an Android 15 emulator and an iOS 27.2 x86Sim phone together. Both stayed
+active during the comparison. One `run_matrix` call per target tapped
+the current count, waited for the exact next count and returned the UI
+page that confirmed it. The client checked the count on that page.
+It never retried a gesture. See the [mixed benchmark procedure](setup/x86sim/README.md#one-android-and-one-iphone).
+
+| 20 rounds per mode | iPhone median / p95 | Android median / p95 | Both verified, median / p95 |
+| --- | ---: | ---: | ---: |
+| Sequential | 485 / 735 ms | 719 / 1,359 ms | 1,199 / 2,554 ms |
+| Parallel | 484 / 657 ms | 915 / 1,234 ms | **921 / 1,243 ms** |
+
+Both devices passed **40/40** measured increments. The two counters
+ended at 42 and 41 after the warm-up and independence checks. Parallel
+submission reduced the median time to finish both by 23% and the p95
+by 51%. Android's individual median increased. Twelve of 20 parallel
+rounds finished within one second, and the slowest took 1,442 ms. The
+client alternated mode order and balanced which phone went first.
+All times exclude model inference and video. This small, local UI
+workload does not establish app-wide latency or FPS. The original client
+timestamped individual replies at 15.625 ms resolution on Python 3.12.
+Combined timings used the high-resolution performance counter, now
+also used for individual replies.
+
+### Setup and first interaction
+
+The Core 7 350 PC had 16 GiB RAM. Android used a read-only 432 × 768
+Pixel AVD, WHPX, host graphics without Vulkan, one vCPU, 1,536 MiB RAM,
+ADB input and the persistent instrumentation reader. The iPhone 16 used
+the phase 2 launcher described below, CPU graphics, a 2,500 MiB device
+cap and a 2,640 MiB shared cap including the launcher. Each matrix can
+reuse its final successful wait's UI observation for the returned page.
+The next x86Sim tap still resolves a fresh element reference.
+
+The iPhone started in 46.2 s, and Android in 58.8 s. The two initial
+app checks took 244.7 s from the start of the benchmark, including
+installations and a wait for Windows headroom. The first iOS increment
+took 3.06 s. After Android startup, the first isolated iOS and Android
+actions took **13.94 s** and **1.45 s**. The first timed sequential
+round took 4.96 s and is included. Startup and the separate isolation
+checks are excluded from the table. The full trial took 322 s.
+
+### Memory and admission
+
+This was an exploratory run. Windows started with 3,595 MiB available
+at the first admission check. The test requested 1,536 MiB of scoped
+file reclaim after iOS setup. The file counter fell from 1,438 to
+163 MiB, then rose again. During the wait for Android, the operator
+temporarily set the dedicated slice's memory.high to 1,824 MiB and
+requested one WSL kernel memory compaction. The soft limit was restored
+to its initial value during the first timed sequential round. These
+interventions and desktop activity confound attribution. The benchmark
+does not apply them automatically. No Linux cgroup OOM kill occurred.
+Both guests stopped and the test volume was unmounted.
+
+The launch checks used an experimental 768 MiB reserve, a 512 MiB
+emergency threshold for three consecutive low RAM samples, and estimated
+RAM/commit costs of 2,640/3,264 MiB for iOS and 1,536/2,048 MiB for
+Android. The Android check admitted the AVD with 2,590 MiB available
+and 3,320 MiB commit free. Both estimates for the second stage were
+too low. Across 312 Windows samples the minimum available RAM was
+**455 MiB**, and remaining commit capacity reached **175 MiB** during
+Android startup. During the measured comparison the median available
+RAM was 1,021 MiB. This misses the 1,536 MiB quality target.
+
+The sample command now budgets 3,584 MiB RAM and 5,376 MiB commit for
+the whole pair, above the observed drops of 3,140 and 5,133 MiB. It
+then checks for 2,304 MiB RAM and 3,328 MiB commit beyond the reserve
+before Android. With the default reserve, this would have deferred
+the trial before the first boot. The emergency check now covers
+commit as well as RAM. The revised estimates need independent
+validation with the usual IDE and app.
+
+### Windows follow-up with the experimental tap paths
+
+The first follow-up used the API 35 instrumentation reader for touch
+input, the single-tree x86Sim tap, one Android core and 1,280 MiB of
+guest RAM. It also reclaimed less iOS file cache and overlapped an iOS
+observation with Android installation. The first isolated iOS increment
+took 1.70 s. The first 11 parallel batches had a combined median of
+446 ms. **This trial failed.** After 22 timed increments per platform,
+Android stopped returning an active accessibility root. The client
+aborted without replaying the gesture. Windows reached 988 MiB available
+and 1,759 MiB of remaining commit capacity. These partial results cannot
+establish a speedup for the complete workload.
+
+The reader now makes a settled read on a missing root and can recover
+the active, focused application window on the default display. The next
+Windows attempt requested two cores. The memory guard stopped setup as
+available RAM fell to 297 MiB, before a timed comparison. Neither attempt
+validated the 1,536 MiB reserve on the 16 GiB PC.
+
+### Why measure memory pressure separately?
+
+The [agent-sim benchmarks](https://github.com/Developing-Gamer/agent-sim/blob/main/docs/BENCHMARKS.md)
+describe how screen scale and translation affect x86Sim on cloud
+CPUs. The local profile already uses the fast display preset and
+shared translations. The [Linux cgroup interface](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+distinguishes a reclaim request, a soft threshold and a hard limit.
+[Microsoft's WSL discussion](https://devblogs.microsoft.com/commandline/memory-reclaim-in-the-windows-subsystem-for-linux-2/)
+explains why the guest's free memory and its host footprint can diverge.
+
+Following the [pressure-based approach described by Meta](https://engineering.fb.com/2022/06/20/data-infrastructure/transparent-memory-offloading-more-memory-at-a-fraction-of-the-cost-and-power/),
+we compared full memory stall time in the dedicated slice during
+startup and steady use. In the two-iPhone experiment below, the second
+phone's startup through its first counter check accounted for about 7.6 s
+of full stalls in trial 7, compared with about 0.47 s across the entire
+30-minute endurance phase. Two other startups showed 8.9 and 9.3 s.
+These are deltas from two-second samples of the Linux
+[PSI](https://docs.kernel.org/accounting/psi.html) full counter. They
+cannot identify a specific process or prove that paging caused a
+particular slow tap.
+
+## One versus two x86Sim phones
+
+**Windows 11, 16 GiB, December 2026.** Two prepared profiles each passed
+690 verified increments during a [30-minute test](#paired-endurance)
+without Xcode. The lowest observed Windows reserve across that run was
+1,595 MiB. Keep a single phone as the default and admit a second only
+with measured headroom. See the [two-phone experiments](#two-interactive-phones-on-wsl-2)
+for the launcher patch, storage and limits. The following baseline used
+the phase 1 setup. A prepared iPhone 16 running
+x86Sim 0.16.0 under WSL 2 completed 60 of 60 counter increments without
+Xcode. The pooled median was 595 ms and the p95 was 803 ms, including
+accessibility verification. One 15 s scrolling trial produced 3.47 FPS.
+This required an experimental guest IOKit setting and a reduced job
+list. All three baseline counter trials fell below the 1,536 MiB host
+reserve with that phone alone.
+
+Use an isolated x86Sim installation with its own data and cache directories.
+The [0.16.0 release](https://github.com/x86sim/x86sim/releases/tag/v0.16.0)
+includes its own input and app services. Version 0.13.2 reports missing
+SimulatorHID on a clean installation without Xcode. Use a runtime you are
+authorized to run. The scripts do not download a runtime or change the
+registered Mobile Runner engine.
+
+On Linux or inside WSL, set `MOBILE_X86SIM_BIN` to the absolute path of the
+same executable as `x86sim` below. Start with two new dedicated profiles
+and an installed iOS 27.2 runtime. Both profiles keep their data after stop.
+Use disposable test data. These commands create the profiles once.
+
+```bash
+for id in mr-a mr-b; do
+  x86sim device create --model 'iPhone 16' --ios 24B8117 "$id"
+  x86sim gpu "$id" set cpu
+  x86sim aot --device "$id" features preset lean
+  x86sim --phone "$id" fidelity fast
+done
+x86sim aot --device mr-a update --workers 1 --json
+x86sim aot --device mr-a status --json
+```
+
+In a separate Windows PowerShell, run
+`./tests/windows_memory.ps1 -OutputPath artifacts/windows.csv` with an
+existing destination directory and a fresh filename. Create an empty
+`artifacts/windows.csv.stop` to finish early. It samples available physical
+memory, remaining commit capacity and the WSL working set about once per
+second. For an uninterrupted test on AC power, add `-KeepAwake` for the
+duration of the sampler. It requests an awake system until exit without
+keeping the display on or changing the power plan. Explicit sleep and
+other suspensions can still invalidate a trial. Align with the Linux
+events by `unix_ms`. WSL RAM is part of the
+Windows total. Never add its working set to guest PSS.
+
+```bash
+export X86SIM_AOT_AUTOUPDATE=0 X86SIM_APP_AOT=0
+python3 -B tests/benchmark_x86sim.py target/release/mobile-runner \
+  artifacts/counter.ipa mr-a mr-b --rounds 20 --seconds 1800 \
+  --windows-csv artifacts/windows.csv --min-windows-mib 1536 \
+  --abort-windows-mib 512 --progress-seconds 60 \
+  > artifacts/x86sim.jsonl
+```
+
+Time to the first label includes separate start, install, launch and wait
+events. A warm-up on each active phone checks that only its own counter
+advances. The counter keeps its value in memory. This checks independent
+UI state and distinct container paths. It does not test data persistence
+across reboots. The timed rounds send one matrix per phone together on one MCP
+connection. Each latency includes exact label resolution, tap and verified
+next label. The first unverified action ends the run without replay.
+The second phone's incremental guest PSS is the difference of the median
+totals for the two equal-length workloads. External GPU processes and the
+Linux kernel are excluded. Compare against host memory and swap as well.
+The optional endurance phase adds a two-second pause between rounds and
+has separate statistics. A missing summary indicates an incomplete trial.
+The minimum is over sampled values. Check the largest gap as well.
+The optional memory floor checks the last five seconds before starting B
+and every five paired counter rounds. It also stops the trial on stale
+samples. Memory can drop between checks, especially during a long boot.
+The optional emergency threshold checks for three consecutive low samples
+while MCP is busy, including during startup. Missing or stale samples
+also interrupt the trial. A pending action can still finish as the
+runner drains its input. The final host window includes shutdown and
+the check that the phones are off. Omit the Windows options on native
+Linux. Progress events during endurance report cumulative timings.
+
+If a phone stays in `starting`, record the boot separately. In another
+terminal run `python3 -B tests/x86sim_metrics.py mr-a mr-b --samples 30`
+while starting the test profiles from the x86Sim CLI. The sampler does
+not start or stop devices. Stop the profiles you started when finished.
+The output includes the device number, inode and basename of the AOT
+and dyld files mapped by each SpringBoard. Matching files can share clean
+pages. This check cannot quantify saved bytes. Comparing PSS during
+different stages of startup is not a steady-state memory benchmark.
+
+Pass `--demo-ipa PATH` for the Sauce Labs iOS demo (2.3.0, English) to add
+a separate 15-second scrolling trial. It reports published simulator
+frames divided by the full measurement window. Studio capture and network
+transport are not included. Supply only the first phone to measure it alone.
+
+For a separate Windows reference, use `python3 -B tests/benchmark_vphone.py
+RUNNER_EXE COUNTER_IPA TEMPLATE` with absolute Windows paths to the IPA and
+a powered-off blank vphone-windows template. This requires a guest supporting
+accessibility and a runner that can boot a disposable copy. Compare only
+successful trials using the same two-step assertion.
+With Pillow installed, add `--visual-check` to check the native PNG for
+`Count 0`, tap once and check for `Count 1` if the initial accessibility
+lookup fails. This leaves the accessibility trial failed. It never
+retries a tap or includes a screen check in the accessibility timings.
+The `unverified` event includes `ax_code` when the guest reports an AX
+element query error.
+
+### Windows 11 measurements, December 2026
+
+The host had 16 GiB RAM and six logical processors available. The
+MobileRunner WSL 2 distribution had 7,762 MiB RAM. x86Sim 0.16.0 used
+its own input and app services with iOS 27.2 (24B8117). The iPhone 16
+profiles used CPU rendering, the lean preset and fast fidelity. The
+Linux runner was built from `1d7fa40`. Windows was sampled about once a second.
+
+| Trial | Observation window | Minimum available Windows RAM | Result |
+| --- | ---: | ---: | --- |
+| iPhone 16 via Mobile Runner | 241 s | 432 MiB | Interactive startup timed out after 240 s |
+| iPhone 16 A, then B via the CLI | 159 s sampled | 558 MiB | Both stayed in startup |
+| iPhone SE (3rd generation), standard jobs, short profile path | 151 s | 692 MiB | No home screen |
+| Same SE profile with Metal disabled and IPC logging enabled | 106 s | 902 MiB | No home screen |
+| iPhone 16 with x86Sim 0.13.3 and a fresh cache | 165 s | 323 MiB | Still starting with CPU activity |
+| Fresh iPhone 16, diagnostic logging, watchdog and idle job eviction disabled | 605 s | 214 MiB | No home screen |
+
+These are separate diagnostic runs with different initial memory and
+cache states. The two SE trials disabled the boot watchdog. Neither
+changing the profile path nor disabling Metal was sufficient. The
+runtime's original canonical path was unchanged.
+
+On the ten-minute trial, guest LLDB showed `backboardd` (registering HID)
+and `lsd` (reading device properties) both waiting in the same IOKit
+initialization path. The return address in `__IOMasterPort_block_invoke_2`
+immediately followed the call to `io_server_version`. SpringBoard was
+waiting in `_BKSDisplayServicesGetMainScreenInfo`. No display had been
+created, and LaunchServices had not written a store. These observations
+locate the wait without identifying why the call did not return.
+
+#### IOKit diagnostic on the isolated 0.16.0 profile
+
+The simulator has an alternate IOKit lookup selected by
+`IOS_SIMULATOR_IOKITSIMD=1`. See Apple's
+[IOMasterPort implementation](https://github.com/apple-oss-distributions/IOKitUser/blob/main/IOKitLib.c)
+and the [x86Sim bootstrap environment](https://github.com/x86sim/x86sim/blob/v0.16.0/tools/launcher/core/src/mksimdevice.rs).
+Setting `A64_ENV` on its own left `backboardd` at HID initialization.
+The experimental runs also set the string value `1` for
+`IOS_SIMULATOR_IOKITSIMD` in both `Bootstrap.Child` and `Bootstrap.Self`
+of the freshly generated `data/var/run/launchd_bootstrap.plist` before
+`launchd_sim` read it. The launcher regenerates this file at each boot.
+For a reproducible source experiment on an isolated build of that tag,
+insert the following immediately before `let child_env = sim.clone()` in
+`tools/launcher/core/src/mksimdevice.rs` and rebuild the launcher.
+
+```rust
+sim.put("IOS_SIMULATOR_IOKITSIMD", "1".into());
+```
+
+Only the generated test profile was changed here. The source change above
+was not built. This routing can change the hardware services visible to
+apps and needs validation before use outside a diagnostic run.
+
+With the guest setting, the display and HID services initialized repeatedly.
+The first attempt stopped on low Windows memory. With a 2,200 MiB
+device scope limit and 400% CPU quota, the simulator registered a touch
+target, produced frames at 786 × 1704 and showed the Apple boot logo with
+an advancing progress bar. The new `lsd` stack showed localization work.
+Host sleep interrupted this run, invalidating continuous timing and memory
+measurements. A boot animation does not demonstrate interactive readiness.
+
+An uninterrupted rerun on that profile used CPU rendering, the standard
+job set, a 400% CPU quota, and no boot watchdog or prefetch. The scope
+memory limit changed from 2,200 to 2,432 MiB at 275 s, then to 2,816 MiB
+at 677 s to relieve memory pressure. These are temporary limits on a
+subset of the WSL processes. They are not measurements of RAM consumption.
+LaunchServices built two stores (7.6 and 7.8 MiB). The Apple progress
+bar advanced, but `home` was still false after 901 s. The CLI stopped the
+phone. Over 911 s including cleanup, 874 Windows samples showed a low of
+465 MiB available and a peak WSL working set of 3,204 MiB. The longest
+sampling gap was 1.30 s. The largest sampled guest PSS was 1,879 MiB.
+This changing configuration is diagnostic only.
+
+On the next boot the same phone retained both stores. With the `lean`
+feature preset, `jobs=slim`, CPU rendering and a fixed 2,500 MiB scope
+limit, it reached `running`, `home=true`, `input=ready` and
+`responsive=true` without Xcode. The first positive poll was at 173.6 s
+and a screenshot completed at 174.1 s. The previous poll at 166.7 s
+was negative. Mobile Runner attached in 1.11 s. Counter installation
+failed because the slim job list omits `com.apple.installcoordinationd`.
+The 179 s window included 172 host samples, with 574 MiB available at
+the low point and 3,493 MiB peak WSL working set. Guest PSS peaked at
+1,357 MiB. The retained stores and the job change both affect this run.
+
+The next trial retained the same settings and included the install
+coordinator. In 0.16.0 this can be done without rebuilding the job list
+in the launcher. Set `jobs` to `std` in the test profile's `launcher.json`
+and drop the difference between the standard and slim iOS job lists,
+except for the coordinator. With `X86SIM_SOURCE` pointing to an upstream
+Git checkout containing the exact tag, run this before starting the phone.
+
+```bash
+export X86SIM_MEM_MAX=2500M X86SIM_CPU_QUOTA=400%
+export A64_BOOTWATCH=0 A64_PREFETCH=0 X86SIM_LAUNCHD_LOGIPC=1
+export X86SIM_NODT='all,-com.apple.lsd,-com.apple.backboardd,-com.apple.SpringBoard'
+export A64_ENV='IOS_SIMULATOR_IOKITSIMD=1 '
+A64_DROP="$(
+  git -C "$X86SIM_SOURCE" show v0.16.0:tools/launcher/core/src/boot/jobs.rs |
+    python3 -c 'import re, sys
+src = sys.stdin.read()
+jobs = dict(re.findall(r"""const (UI|UI_SLIM): &str = "([^"]+)";""", src))
+drop = set(jobs["UI"].split()) - set(jobs["UI_SLIM"].split())
+drop.remove("com.apple.installcoordinationd")
+print(" ".join(sorted(drop)))'
+)" && export A64_DROP
+```
+
+Check for `com.apple.installcoordinationd.plist` under the profile's
+`LaunchDaemons` after the launcher generates the job list. A first boot
+can take longer than the runner's 240 s startup deadline. Initialize the
+test profile separately and stop it before measuring subsequent starts.
+
+On the prepared profile, this selected 47 daemon plists, up from 46 with
+`slim`. The first interactive poll was at 57.6 s. Mobile Runner attached
+in 1.09 s, installed the counter in 18.20 s and launched it in 5.40 s.
+It found `Count 0` after another 6.79 s. The faster boot may reflect
+cached state. This is not a controlled comparison of job lists.
+
+After one warm-up, all 20 increments passed, ending at `Count 21`.
+The median tap-by-label to verified-next-label time was 654 ms, with a
+nearest-rank p95 of 771 ms. During the 15.07 s counter phase the median
+guest PSS was 1,325 MiB (four samples), aggregate Linux CPU utilization
+was 21.4% and the lowest available Windows RAM was 597 MiB. Two diagnostic
+screenshots were taken around this trial, one during the timed rounds.
+The Sauce Labs demo installed and launched. Its accessibility tree
+contained `Sauce Labs Backpack - Black`. The initial assertion omitted the
+color, so that attempt produced no scrolling measurement.
+
+#### Prepared phone results
+
+The next two trials let Mobile Runner start the same powered-off phone.
+Each run excluded one warm-up and checked the exact next counter label
+after each tap. The table shows the counter phase only. PSS is the
+median of four samples per run. Windows RAM is the sampled minimum.
+
+| Start method | Verified | Median | p95 | Guest PSS | Available Windows RAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CLI, then attach | 20/20 | 654 ms | 771 ms | 1,325 MiB | 597 MiB |
+| Runner, 61.28 s to start | 20/20 | 549 ms | 598 ms | 1,262 MiB | 1,111 MiB |
+| Runner, 51.91 s to start | 20/20 | 668 ms | 831 ms | 1,326 MiB | 669 MiB |
+
+On the first runner start, the Sauce Labs app launched but its accessibility
+reader did not answer the initial request. The benchmark now retries only
+that specific initial catalog read for up to 60 s. The last run installed
+the demo in 8.07 s, launched it in 7.24 s, and found the first product in
+7.08 s. The full 144 s run, including boot and cleanup, reached 399 MiB
+available on Windows and a 3,732 MiB peak WSL working set.
+
+The 15 s demo window included 25 alternating swipe commands and 52
+published frames (3.47 FPS, peak 9 in one second). The meter reported
+14.2 s between the first and last observed frames. The median gap was
+199 ms, p90 575 ms, and the longest gap 1,276 ms. This measures the
+x86Sim framebuffer with CPU rendering. It does not measure Studio, a
+human viewer's input latency, or the number of visually distinct frames.
+
+#### Memory sharing and vPhone reference
+
+In all 22 overlapping samples, the two iPhone 16 profiles reported
+`gpu_shared_by=2` and their SpringBoard processes mapped the same five
+backing file inodes. The largest sampled sum of guest PSS was 1,854 MiB.
+WSL still reported at least 5,454 MiB available in those samples, while
+its Windows working set peaked at 6,001 MiB over the capture. These
+counters have different scopes. Neither phone reached the home screen
+in this earlier paired startup. The later single-phone measurements
+fell below the host reserve, so a second interactive phone was not
+admitted in phase 1.
+
+The separate vphone-windows reference used the local Mobile Runner 0.2.0
+Windows executable, a disposable iOS 27.0.1 copy, two vCPUs, 4 GiB guest
+RAM and a 20 Hz display. No x86Sim profile or Android emulator was active.
+The host was already busy, with about 2 GiB available at the first
+sample. The 624 samples over 652 s reached a low of 174 MiB available
+and 179 MiB of free commit capacity. The largest sampling gap was 1.94 s.
+
+| vPhone operation | Elapsed |
+| --- | ---: |
+| Start the disposable VM | 6.84 s |
+| Wait for guest readiness after start | 306.23 s |
+| Install the device IPA | 20.52 s |
+| Unlock and launch the app | 266.22 s |
+| First UI label query | Failed with AX error -25215 |
+| One coordinate tap to verified native PNG | 547 ms |
+
+The 860 × 1864 screen changed from `Count 0` to `Count 1`. The 547 ms
+includes the 94 ms tap call, capture and PNG verification. It is a single
+observation. No accessibility rounds completed. The runner stopped the
+copy and reported zero remaining sessions. Neither engine qualified for
+the 30-minute paired app test. The results do not support a speed ranking.
+
+### Two interactive phones on WSL 2
+
+The [experimental launcher](setup/x86sim/README.md) was built from
+v0.16.0 on this PC. Its boot generated the IOKit flag in sim.env and
+both bootstrap dictionaries, with 47 daemon plists including the install
+coordinator. The guest used the bundled HID and app bridge without
+Xcode. All results below use prepared iPhone 16 profiles on iOS 27.2
+24B8117. The runs used the original app inputs, the existing runtime
+and unchanged system-wide KSM and Windows memory settings.
+
+The Intel driver exposed through WSL reported Dozen Mesa 26.1.6,
+Vulkan 1.2.354. The bundled mtlvk probe reported `usable:false` and
+missing features including null descriptors, shaderInt8 and line
+rasterization. The trials used CPU rendering with Metal enabled. The
+helper reported two clients during the first paired startup.
+
+#### Storage
+
+On an 8 GiB sparse XFS volume, x86Sim's native clone of the offline
+template created two distinct UDIDs. After syncing the volume, used
+space rose from 2,333,540,352 bytes to 2,342,264,832 and 2,351,087,616
+bytes. That is **8.32 and 8.41 MiB** of additional storage before boot.
+Each profile reported 1,373,237,248 bytes with du. The same 165,888-block
+extent was marked shared in the template and both copies of a large
+asset. An independent reflink write probe preserved its source. The
+volume grew to 2,417,819,648 bytes after the first two-phone trial.
+These are whole-volume deltas, including filesystem metadata. Growth
+depends on the test data and subsequent writes.
+
+The imported template had one temporary crash report referring to its
+original location. We moved it out of the copy before cloning. The
+follow-up path audits on both clones were clean. The app containers
+were distinct. After the first 20 measured actions and warm-up, tapping
+A yielded A=22 and B=0, then tapping B yielded A=22 and B=1. This
+checks in-session isolation of the counters. Identity and persistence
+across reboots require separate tests.
+
+#### Host budget and measured counter throughput
+
+Trials started with both devices off, with four CPU cores' worth of quota
+per phone, one shared runtime and AOT cache, prefetch disabled and a
+1,536 MiB Windows admission floor. An additional guard intercepted three
+successive readings under 512 MiB. The runner waited for the exact
+next counter label after each tap, with one concurrent request per
+phone. The table excludes startup, installation, warm-up, isolation
+checks and shutdown.
+
+| Setup | Result |
+| --- | --- |
+| 2,500 MiB per phone, buffered loop | Both counters responded. The host reserve stopped the measured pair before round 1. The minimum over the trial was 496 MiB. |
+| 1,800 MiB per phone, direct loop I/O | A booted and installed the app but SpringBoard failed to answer the first accessibility query. Minimum Windows RAM was 3,256 MiB. |
+| 2,500 MiB per phone, 3,600 MiB x86sim.slice, direct I/O | Both counters responded. The host reserve again stopped the pair before round 1. Minimum Windows RAM was 558 MiB. |
+| Same settings, with the benchmark and launcher also inside x86sim.slice | Both phones completed 20 measured paired rounds. |
+
+In the fourth trial, start_ios took 37.17 s for A and 48.70 s for B.
+The first trial took 117.50 and 120.08 s. Profile warmth and desktop
+load varied. The differences cannot be attributed to one setting.
+
+| Fourth trial | Verified | Median | p95 | Total median guest PSS | Lowest available Windows RAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A alone | 20/20 | 364 ms | 449 ms | 1,303 MiB | 2,234 MiB |
+| A in the pair | 20/20 | 408 ms | 430 ms | 1,895 MiB combined | 1,880 MiB |
+| B in the pair | 20/20 | 407 ms | 438 ms | included above | same window |
+
+The paired run completed 40 verified increments in 11.63 s. The
+single-phone run completed 20 in 9.10 s. The **592 MiB** difference
+between median guest PSS values excludes the graphics helper, unassigned
+file cache and WSL overhead. It is not a forecast for the next phone.
+Both SpringBoards mapped three common AOT files and two common dyld
+files by device and inode. Of 128 sampled offsets for each category,
+six AOT offsets and zero dyld offsets were resident and file-backed in
+both at that instant. This bounded sample cannot quantify physical
+memory savings.
+
+The fourth trial then passed 60 additional paired counter rounds in
+about 158 seconds. The five-second admission check interrupted the next
+round after Windows dropped below 1,536 MiB. The lowest observed value
+was 1,133 MiB. Both devices stopped cleanly.
+
+The fifth trial requested 768 MiB of file-cache reclaim from the dedicated
+slice before timing the single phone and again before timing the pair.
+The kernel's file counter fell by 752 MiB and 552 MiB in 202 ms and
+251 ms respectively. The pair completed another 20 rounds per phone
+in 11.45 s. Median verified latency was 401 ms on both phones, with p95
+435 and 441 ms. Combined guest PSS reached a median of 1,817 MiB, up
+580 MiB from the single-phone median. The Windows minimum during these
+paired actions was 2,603 MiB. Available host memory also varies with
+desktop activity, so this is not a controlled estimate of RAM recovered.
+
+After these counters, opening the larger Sauce Labs demo hit the Linux
+slice's 3,600 MiB limit. The kernel killed darlingserver at 09:15:43
+local time. Windows still had at least 2,326 MiB available during the
+trial. No frame rate was measured in this attempt. A Windows reserve
+does not protect a guest constrained by a Linux memory limit.
+
+#### Paired endurance
+
+The sixth trial omitted the catalog. Both phones completed 165 additional
+rounds before Windows entered standby. The sampler gap reached 71.8 s.
+The benchmark rejected the interruption. The interrupted rounds are
+excluded from the next trial.
+
+The seventh trial used the same dedicated scope, shared 3,600 MiB limit,
+2,500 MiB per phone, direct loop I/O and 768 MiB reclaim requests.
+The Windows sampler requested an awake system. A and B started in
+41.73 and 48.21 seconds respectively. All warm-up and isolation checks
+passed. The benchmark sent the two increments in each paired round
+together. Endurance included a two-second pause between rounds.
+
+| Phase | Verified per phone | Median A / B | p95 A / B | Minimum available Windows RAM |
+| --- | ---: | ---: | ---: | ---: |
+| Single phone | 20 | 362 ms / — | 404 ms / — | 2,205 MiB |
+| Concurrent without pauses | 20 | 416 / 418 ms | 479 / 476 ms | 1,825 MiB |
+| Concurrent over 1,800.47 s | 690 | 429 / 428 ms | 543 / 544 ms | 1,814 MiB |
+
+The immediate comparison used four PSS samples per phase. Combined
+guest PSS rose from 1,199 to 1,860 MiB, a **661 MiB** increment. The
+endurance median was 1,316 MiB across 137 complete samples out of 138.
+Both counters advanced exactly once per request and finished at 732 and
+711. No sampled Linux out-of-memory kill occurred. Both profiles were
+confirmed off after shutdown. Across 1,908 Windows samples including
+startup and cleanup, the largest interval was 1.93 s. Available RAM
+bottomed out at 1,595 MiB, only 59 MiB above the admission floor, and
+remaining commit capacity reached 1,570 MiB.
+
+The earlier interruption and the small reserve make this evidence for
+two lightweight test sessions on an otherwise available host. It does
+not establish repeatable capacity for a pair of arbitrary apps, an
+additional Android VM, or a particular interactive frame rate.
+
+#### Larger app and graphics
+
+The eighth trial raised the shared budget to 4,200 MiB with 2,800 MiB
+per device. Both counters reached the isolation check, but Windows fell
+to 620 MiB and the reserve blocked the paired measurement. Raising the
+limit did not establish capacity for the catalog.
+
+We then ran the same scenario on one phone at a time, terminating the
+counter before starting the Sauce Labs app. The Linux kernel killed
+darlingserver in the individual device scope during catalog startup
+at both 2,500 and 3,200 MiB. Neither attempt produced a usable frame
+count. These failures occurred with the CPU Vulkan driver and Metal
+enabled. The phase 1 result of 3.47 FPS remains a single earlier
+observation on a different profile.
+
+A separate reflink clone with `"metal": "0"` in its launcher.json
+reached the home screen and passed 20/20 counter rounds (454 ms median,
+512 ms p95). Its graphics helper was absent. The catalog still caused a
+device-scope out-of-memory kill at 2,750 MiB. Turning off Metal alone
+did not resolve this failure. All four test profiles were off at the
+end of the experiments.
+
 ## One Android and one iPhone on the same host
 
 Use `start_pair` with a prepared AVD and a prepared vphone VM on Windows/Linux or an Xcode Simulator on macOS. See [the setup and examples](docs/GUIDE.md#one-computer-two-local-devices). Local Android units use ADB shell v2 after a successful read-only probe when a loopback server is available. The [ADB service protocol](https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/dev/services.md) allows direct requests from Rust. Set `MOBILE_ANDROID_ADB_DIRECT=0` for the SDK client. Set `MOBILE_ANDROID_LOG` to an appendable file to capture emulator diagnostics without mixing them into MCP.
@@ -210,7 +845,8 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
-| `MOBILE_MCP_WORKERS` | 4 | Set 1–8 per stdio client. More workers can overlap I/O on distinct targets. `run_matrix` has its own parallelism. |
+| `MOBILE_MCP_WORKERS` | 4 | Set 1–32 per stdio client. More workers can overlap I/O on distinct targets. A single `run_matrix` still accepts up to eight targets. |
+| `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 240 | Allow 1–1800 seconds for an x86Sim phone to become interactive. The benchmark includes additional time for the runner to finish and close its session. |
 | `MOBILE_ANDROID_BOOT_PARALLELISM` | 2 | Set 1 on hosts with large memory or CPU spikes at boot. This limits concurrent boots, not running guests. Studio runs at most eight boot workers and queues eight more starts. |
 | `MOBILE_ANDROID_CORES`, `MOBILE_ANDROID_RAM_MB` | 2, 1024 | Increase RAM if the guest repeatedly restarts services or fails to draw. More vCPUs can increase host contention. |
 | `MOBILE_ANDROID_GPU` | `auto` | Try `host` with a supported GPU, or `swiftshader` for software rendering. |
@@ -221,9 +857,11 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 | `MOBILE_ANDROID_CONSOLE` | enabled | Set 0 to use shell input and captures. Owned local emulators can reuse one authenticated console connection. A lost acknowledgement never triggers a replay of a gesture. |
 | `MOBILE_IDLE_PAUSE_SECS` | 20 | Set 0 for background tests that must keep running. Pausing saves CPU but retains guest memory. |
 
-Android UI reads use one ADB shell command per dump. `wait_for` uses intervals of 100, 200, 400, then 500 ms. For short-lived labels, specify `poll_ms` (50–5000). A running UI dump may outlast the wait deadline. Prefer a screenshot for a quick visual check on slow guests.
+The stock Android UI reader uses one ADB shell command per dump. The optional [instrumentation reader](docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators) reuses a connection. With the default polling schedule, `wait_for` uses intervals of 100, 200, 400, then 500 ms. For short-lived labels, specify `poll_ms` (50–5000). A running UI dump may outlast the wait deadline. Prefer a screenshot for a quick visual check on slow guests.
 
-Studio limits background previews to two at a time per tab, prioritizes input and skips hidden cards. Live mode keeps visible guests awake. The server scales raw QMP previews to the visible card and reports the native dimensions for gestures. PNGs from Android and Appium stay compressed. Explicit MCP screenshots always use the full guest frame.
+Studio limits background previews to two at a time per tab, prioritizes input and skips hidden cards. Live mode keeps only the focused device awake, or the sole visible device when just one is on screen. Use **Keep awake** on another device when its app must continue running in the background.
+
+Compatible Android instrumentation readers resize previews in the guest and compare a pixel hash. Compatible x86Sim launchers accept the requested width and compare the previous frame sequence. Both can skip sending an unchanged image and fall back to ordinary capture if the extension is unavailable. The server scales raw QMP previews to the visible card. Studio uses native dimensions for gestures, and explicit MCP screenshots always use the full guest frame.
 
 For iOS, use one prepared disk or clone per VM. Stop the source VM before cloning. Rerun `setup ios` with old VMs shut down to install the managed launchers. Omit `port` in `boot_vphone` to select free ports starting at 4455. Keep the returned `endpoint` and `control` for reattachment. `stop` detaches from vphone and leaves the VM running. Avoid launching the same disk outside the managed launchers. On Linux, budget space in `/dev/shm` for the guests and captures. On Windows, `MOBILE_VPHONE_HEADLESS=1` skips the window and helper bar, including its initial setup, clock and unlock assistance. For Appium, assign each session its own `udid`, `wda_local_port` and `mjpeg_server_port`.
 
@@ -264,11 +902,13 @@ COMPILE_SDK=24 BUILD_TOOLS=34.0.0 bash tests/counter/build.sh
 target/release/mobile-runner run examples/android-counter.json
 ```
 
-To test three independent MCP clients sharing one Studio, run the following after building the counter. Substitute the name of a stopped test AVD for `MobileRunner`. This starts three disposable guests, runs the same app scenario, checks the labels on all three devices and stops them. Inspect `artifacts/counter-a.png`, `counter-b.png` and `counter-c.png` for counts 1, 0 and 0 respectively. The Linux memory samples cover Studio and its descendants.
+To test independent MCP clients sharing one Studio, run the following after building the counter. Substitute the name of a stopped test AVD for `MobileRunner`. Each client starts a disposable guest. Studio discovers the sessions and validates the matrix before running it. The first client taps once and waits for confirmation. Each client then checks its own counter, takes a screenshot and stops its guest. The Linux memory samples cover Studio and its descendants.
 
 ```bash
 python3 -B tests/shared_studio.py target/release/mobile-runner MobileRunner
 ```
+
+The default is three guests. Append `2` to the command to run two clients on a smaller host. Inspect `artifacts/counter-a.png` for `Count 1` and `counter-b.png` for `Count 0`. With three guests, `counter-c.png` should also show `Count 0`.
 
 Additional checks use simulated SDK commands, fake launchers, a loopback Appium fixture, and optionally QEMU. The Linux launcher test needs Bash and flock. The Windows launcher test needs PowerShell.
 

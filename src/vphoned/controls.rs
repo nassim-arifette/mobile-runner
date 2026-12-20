@@ -3,6 +3,7 @@
 use super::{Client, GUEST_UI_TIMEOUT};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 impl Client {
@@ -92,6 +93,9 @@ impl Client {
     }
 
     pub fn button(&self, name: &str) -> Result<Value> {
+        if matches!(name, "power" | "lock") {
+            self.session.unlocked.store(false, Ordering::Release);
+        }
         self.rpc(
             "input.button",
             json!({"name": name}),

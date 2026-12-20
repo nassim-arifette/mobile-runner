@@ -1,11 +1,14 @@
-//! Host probes and profile management. Automatic discovery never boots a device.
+//! Host probes, profile management and native controls. Automatic discovery never boots a device.
 use super::{
     done,
-    tools::{App, AvdName, CheckVm, CloneVm, Empty, NewAvd},
-    Reply, Runner,
+    tools::{
+        AndroidAction, AndroidImages, App, AvdName, CheckVm, CloneVm, Empty, NewAvd, NewX86Sim,
+        X86Action,
+    },
+    Device, Reply, Runner,
 };
 use crate::{android, proc::output, vphone, x86sim};
-use anyhow::{Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{path::Path, thread, time::Duration};
 
@@ -106,6 +109,19 @@ impl Runner {
         Ok(x86sim::list_phones()?.into())
     }
 
+    pub(super) fn create_x86sim(&mut self, a: NewX86Sim) -> Result<Reply> {
+        Ok(x86sim::create(&a.model, &a.name, a.runtime.as_deref())?.into())
+    }
+
+    pub(super) fn x86sim_action(&mut self, a: X86Action) -> Result<Reply> {
+        let Device::X86Sim(device) = self.current()? else {
+            bail!("select an x86Sim session")
+        };
+        Ok(device
+            .native_action(&a.tool, a.arguments.unwrap_or_else(|| json!({})))?
+            .into())
+    }
+
     pub(super) fn check_x86sim(&mut self, _: Empty) -> Result<Reply> {
         Ok(x86sim::check_host()?.into())
     }
@@ -128,16 +144,50 @@ impl Runner {
         .into())
     }
 
+    pub(super) fn android_images(&mut self, a: AndroidImages) -> Result<Reply> {
+        Ok(android::images(a.install.as_deref())?.into())
+    }
+
+    pub(super) fn android_stats(&mut self, _: Empty) -> Result<Reply> {
+        let Device::Android(d) = self.current()? else {
+            bail!("select an Android session")
+        };
+        Ok(d.stats()?.into())
+    }
+
+    pub(super) fn android_action(&mut self, a: AndroidAction) -> Result<Reply> {
+        let Device::Android(d) = self.current()? else {
+            bail!("select an Android session")
+        };
+        Ok(
+            d.control(&a.action, a.value.as_deref(), a.arguments.as_ref())?
+                .into(),
+        )
+    }
+
     pub(super) fn create_android_avd(&mut self, a: NewAvd) -> Result<Reply> {
-        let info = android::create_avd(
-            &a.name,
-            &a.device,
-            a.api,
-            a.api_minor.unwrap_or(0),
-            a.preview.as_deref(),
-            a.variant.as_deref(),
-            a.download.unwrap_or(false),
-        )?;
+        let info = if let Some(pkg) = &a.package {
+            ensure!(
+                a.api.is_none()
+                    && a.api_minor.is_none()
+                    && a.preview.is_none()
+                    && a.variant.is_none()
+                    && !a.download.unwrap_or(false),
+                "use an installed package alone or choose the API and variant"
+            );
+            android::create_template(&a.name, &a.device, pkg)?
+        } else {
+            android::create_avd(
+                &a.name,
+                &a.device,
+                a.api
+                    .context("choose an API or an installed system image package")?,
+                a.api_minor.unwrap_or(0),
+                a.preview.as_deref(),
+                a.variant.as_deref(),
+                a.download.unwrap_or(false),
+            )?
+        };
         Ok(json!({"created":true,"name":a.name,"info":info}).into())
     }
 

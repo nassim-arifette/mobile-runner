@@ -1,0 +1,322 @@
+# Mobile Runner and the x86Sim fork
+
+Use the [mobile-runner branch](https://github.com/nassim-arifette/x86sim/tree/mobile-runner) for the launcher, `libarm64jit` and `mtlvk` changes. The fork follows upstream on its own `main` branch. See the [integration guide](../../docs/GUIDE.md#use-the-optimized-x86sim-fork) to register an existing build on Linux or WSL2. The CLI negotiates the available operations with each launcher.
+
+## Legacy launcher patch
+
+For existing **v0.16.0** AppImage extractions, this directory also keeps a
+small, opt-in launcher patch for
+[x86Sim v0.16.0](https://github.com/x86sim/x86sim/tree/f525451054182d29b573a6550c46b64b36e8b128).
+The regular Mobile Runner installer, the original AppRun, and the guest
+runtime stay unchanged. Use dedicated, disposable test profiles. Each
+clone inherits the template's accounts, files and secrets. Separate data
+directories under one Linux user do not provide tenant isolation.
+
+## Build on Linux
+
+Use the extracted 0.16.0 release and its original AppRun. Install a recent
+Rust toolchain, a C/C++ toolchain, CMake, Make, GNU tar, patch and standard
+Linux utilities. The build downloads locked Cargo dependencies unless
+they are cached. Run as the normal user. Use a new directory on a Linux
+filesystem for the build and keep the extracted release in place.
+
+```bash
+commit=f525451054182d29b573a6550c46b64b36e8b128
+curl -fL "https://codeload.github.com/x86sim/x86sim/tar.gz/$commit" -o "$HOME/x86sim-src.tgz"
+bash setup/x86sim/build.sh "$HOME/x86sim-src.tgz" "$HOME/squashfs-root" "$HOME/mr-build"
+export MOBILE_X86SIM_BIN="$HOME/mr-build/launcher/x86sim"
+export X86SIM_DATA="$HOME/.mrdata" X86SIM_CACHE="$HOME/.mrcache"
+"$MOBILE_X86SIM_BIN" --version
+```
+
+The script checks the source archive and AppRun hashes, builds only the
+launcher with optimization level 2 and 32 codegen units, and stages its
+own copy of AppRun. Its dispatch points at the
+new binary. The original host services and Darwin components still come
+from the extracted release. Keep the upstream license and notices with
+any redistributed build and review its source distribution requirements.
+
+## Prepare one template
+
+Use an authorized iOS simulator runtime in the dedicated data directory.
+Keep the data and cache paths short. Set the following in the shell that
+will start the launcher and Mobile Runner. **Export** the variables to
+all child processes. Do not write unexported assignments to x86sim.env.
+
+```bash
+export X86SIM_MOBILE_RUNNER=1 X86SIM_HID=own
+export X86SIM_MEM_MAX=2500M X86SIM_CPU_QUOTA=400% A64_PREFETCH=0
+export X86SIM_APP_AOT=0 X86SIM_AOT_AUTOUPDATE=0
+xsim() { "$MOBILE_X86SIM_BIN" "$@"; }
+xsim device create --model 'iPhone 16' --ios 24B8117 mr-template
+xsim gpu mr-template set cpu
+xsim aot --device mr-template features preset lean
+xsim --phone mr-template fidelity fast
+xsim aot --device mr-template update --workers 1 --json
+xsim aot --device mr-template status --json
+```
+
+The switch enables a memory-optimized profile for constrained hosts (every knob
+remains overridable via environment variables and preserves the shared AOT image):
+
+- Sets `IOS_SIMULATOR_IOKITSIMD=1` in `sim.env`, `Bootstrap.Self` and
+  `Bootstrap.Child` at generation time, selects the slim iOS job list plus
+  `com.apple.installcoordinationd`, and runs `assistantd` in `dictation` mode
+  (dropping `corespeechd` and `campo`).
+- Opts every phone boot (and its shared `mtlvk` helper) into Linux KSM via
+  `prctl(PR_SET_MEMORY_MERGE, 1)` unless `X86SIM_KSM=0`.
+- Fixes `glibc.malloc.mmap_threshold=262144` and `trim_threshold=262144` in
+  `GLIBC_TUNABLES` across all guest processes so glibc does not raise its
+  dynamic threshold to 32 MiB and leave holed arenas after JIT bursts.
+- Sets runtime-only translator defaults (`X86SIM_OS_LOG=off`,
+  `X86SIM_A64_INTERP=4`, `X86SIM_A64_FILETRIM=8`, `X86SIM_A64_FILETRIM_SETTLE=24`,
+  `X86SIM_A64_AOT_HUGE=0`) and shorter Jetsam idle timers (`IDLE=15`,
+  `IDLE_HOT=90`, `DIRTY_IDLE=45`, `UISVC=20`, `APP=20`, `LAST=30`).
+- Auto-discovers a local WSL2 Mesa Dozen ICD under
+  `$XDG_DATA_HOME/x86sim/dozen/share/vulkan/icd.d/dzn_icd.x86_64.json` when
+  `/dev/dxg` exists (`X86SIM_DOZEN=0` disables), bounds Mesa Lavapipe with
+  `LP_NUM_THREADS=2`, `MTLVK_ARENA_MAX=2`, `MTLVK_FILETRIM=4`, and
+  `X86SIM_MTLVK_MEM_HIGH=1G`, and sets `SIMFB_HZ=30` whenever the active helper
+  renders on CPU Vulkan.
+- Supports cgroup v2 soft limits (`X86SIM_MEM_HIGH` auto-sized to ~60% of host
+  RAM clamped to 2.5–6 GiB when unset, `X86SIM_TOTAL_MEM_HIGH`), caps background
+  AOT updates to 1 worker on <= 16 GiB hosts (`X86SIM_AOT_WORKERS`), recognizes
+  both `/dev/zramN` and WSL2 `/zramN` in `/proc/swaps` for
+  `X86SIM_DEVICE_SWAP=auto`, trims one-time boot file cache upon reaching Home
+  (`X86SIM_POST_BOOT_RECLAIM=0` disables), and runs adaptive file + zram
+  `memory.reclaim` on `sim_pause` (including shared `x86sim-mtlvk*.scope`
+  helpers when all active phone scopes are paused).
+- Advertises `experimental.mobileRunnerExactTap` on MCP so Mobile Runner can
+  resolve and tap an exact visible label or identifier on one fresh AX tree
+  (40 ms hold, no scrolling, OCR or retries).
+
+Use the same runtime, feature set and shared cache for both test phones.
+Stop the phones and unset `X86SIM_MOBILE_RUNNER` to restore normal launcher
+behavior on the next boot. Return `MOBILE_X86SIM_BIN` to the stock path
+to bypass this build entirely.
+
+## Linux / WSL2 host memory tuning (zram + KSM + `.wslconfig`)
+
+The stock WSL2 kernel ships with `CONFIG_KSM=y` (including `use_zero_pages`,
+`smart_scan`, and the Linux 6.7+ `scan-time` KSM advisor) and the `zram` module,
+but neither is active by default and WSL2 mounts a 2 GiB disk swap (`/dev/sdc`).
+Inspect or apply compressed in-RAM swap (75% of RAM by default), KSM advisor +
+zero-page merging, and zram-tuned VM watermarks with:
+
+```bash
+bash setup/x86sim/memory-tune.sh status
+sudo bash setup/x86sim/memory-tune.sh apply
+# Optional manual KSM scan rates on older kernels without advisor_mode:
+sudo bash setup/x86sim/memory-tune.sh ksm-idle
+# Print a recommended Windows %USERPROFILE%\.wslconfig (autoMemoryReclaim=gradual):
+bash setup/x86sim/memory-tune.sh wslconfig
+```
+
+Initialize the template once, check home and input readiness, and stop
+it. A first boot can take longer than Mobile Runner's startup timeout.
+The benchmark used a template already initialized in the phase 1 tests.
+Fresh provisioning with this fork is a separate test.
+
+## Clone the data
+
+Use a private filesystem with reflink support, for example XFS with
+reflink enabled, mounted **before** setting up the data directory. Keep
+the runtime and shared AOT image outside a small profile volume. The
+Linux and Windows filesystems can account for allocated space differently.
+On a loop device, direct I/O can avoid caching the same volume at both
+layers. Check the actual loop setting in the kernel. A WSL shutdown
+unmounts temporary volumes. Verify the mount before every use.
+
+```bash
+python3 -B tests/x86sim_clone.py mr-template mr-a mr-b
+```
+
+The helper checks the offline inventory and tests a mandatory reflink
+copy and an independent write. It asks x86Sim to clone each profile,
+checks the UDIDs, and runs its path rewrite again because the upstream
+clone can ignore rewrite errors. On failure it leaves the new profile
+for inspection. Check any remaining paths before first boot. The rewrite
+can invalidate LaunchServices caches, so allow for a cold start.
+
+The helper reports the change in used bytes across the **whole volume**
+and the per-tree allocation from du. Run it on an otherwise idle volume.
+The upstream clone uses automatic reflinks, so also check representative
+large files with `filefrag -ve` for matching physical extents marked
+`shared`. A successful probe alone only tests the filesystem capability.
+
+## Benchmark
+
+Follow the [Windows sampler and counter procedure](../../PERFORMANCE.md).
+On a dedicated WSL distribution with systemd, a shared limit can cover
+both phones and their graphics helper. This limit affects every x86Sim
+scope of the current Linux user. Run only these test devices. To put the
+benchmark and its launcher processes under the same limit, use a transient
+scope. Check memory.max and memory.events in x86sim.slice. The limit
+does not cover the WSL kernel or unrelated Windows applications.
+
+```bash
+export X86SIM_TOTAL_MEM_MAX=3600M
+systemd-run --user --scope --quiet --slice=x86sim.slice --unit=mr-x86sim-pair \
+  python3 -B tests/benchmark_x86sim.py target/release/mobile-runner \
+  artifacts/counter.ipa mr-a mr-b --rounds 20 --seconds 1800 \
+  --progress-seconds 60 --windows-csv artifacts/windows.csv \
+  --min-windows-mib 1536 --abort-windows-mib 512 \
+  --reclaim-mib 768 > artifacts/pair.jsonl
+```
+
+Inspect the final host sample and the shutdown result even when a phase
+fails. The emergency stop closes MCP input. The runner must drain any
+in-flight boot before reclaiming memory. An omitted or failed phase
+provides no throughput or stability measurement.
+
+The measured endurance configuration uses `--reclaim-mib 768`. It requests
+file-cache reclaim from the parent x86sim.slice after the isolation
+check, once before the single counter measurement and once before the
+pair. This requires a delegated cgroup v2 with memory.reclaim and
+per-request swappiness support. Run on a dedicated distribution with
+no other x86Sim users of this slice. No global cache or swap setting
+is written. Reclaim can be partial and can increase subsequent disk reads.
+Each event includes file cache, file refaults, memory pressure and
+out-of-memory counters before and after the request. Report these trials
+separately. Omit the option for a control run without reclaim.
+
+For an independent 15-second scrolling test, remove the second phone,
+`--min-windows-mib`, `--seconds` and `--progress-seconds`, and add
+`--demo-ipa artifacts/SauceLabs-Demo-App.ipa`. The benchmark terminates
+the counter app before loading the catalog. Running the larger app on
+the pair at the counter's resource limits has caused a guest OOM kill.
+
+## Plan before boot
+
+The two-counter script accepts `--start-budget-mib RAM COMMIT` and
+`--second-budget-mib RAM COMMIT` in addition to `--min-windows-mib`.
+Use an estimate for the whole setup before A, then only the remaining
+cost before B. At each checkpoint it subtracts each estimate from the
+corresponding five-second Windows minimum. Both projected balances must
+cover the reserve. The event records both projections. A refusal stops
+the benchmark without sending that boot command.
+
+For the scoped two-iPhone counter trials on this PC, take the drop from
+each pre-boot minimum through the end of the short paired phase. The
+largest RAM and commit drops across trials 4–7 were 3,697 and 3,516 MiB
+before A and 657 and 717 MiB before B. Rounding each up to 64 MiB gives
+`--start-budget-mib 3712 3520 --second-budget-mib 704 768`.
+These estimates include desktop activity. They are retrospective and
+specific to these profiles. In a replay, both checks accepted trial 7.
+They would also have admitted trial 1, which used a different, unbounded
+setup and ran short of RAM. Recalibrate for a different app or engine.
+The host estimate cannot detect an individual Linux cgroup hitting its
+own limit.
+
+## One Android and one iPhone
+
+The Windows [mixed benchmark](../../tests/benchmark_mixed.py) uses one
+Mobile Runner MCP server with two workers. Use a disposable Android 15
+AVD, the [instrumentation reader](../../android-ui/Reader.java) and the
+same counter for both platforms. The iPhone boots first. Its heavier
+startup phase ends before Android gets the host GPU and starts booting.
+
+Use an executable Linux wrapper as `MOBILE_X86SIM_BIN`. Windows does
+not automatically export a WSL terminal's shell variables. In the
+wrapper, export the dedicated X86SIM_DATA, X86SIM_CACHE, HOME-relative
+paths and template settings above. Check the data mount. End the
+wrapper with these lines, replacing the launcher path if necessary.
+
+```bash
+export X86SIM_TOTAL_MEM_MAX=2640M X86SIM_MEM_MAX=2500M
+exec systemd-run --user --scope --quiet --slice=x86sim.slice \
+  --unit="mr-x86sim-win-$$" "$HOME/mr-build/launcher/x86sim" "$@"
+```
+
+In Windows PowerShell, start the Windows sampler with a fresh file,
+then run the following in a second shell. Use the actual distro name
+and absolute Linux path of the wrapper. Set the budgets from local
+measurements. The first budget covers the whole pair from the initial
+Windows sample. The second covers only the additional draw after iOS
+is ready. The estimates overlap, so never add them.
+
+```powershell
+$env:MOBILE_X86SIM_DISTRO = 'MobileRunner'
+$env:MOBILE_X86SIM_BIN = '/home/mobile/mr-build/mixed-launch'
+$env:MOBILE_ANDROID_UI_APK = (Resolve-Path artifacts/mobile-runner-ui.apk).Path
+$env:MOBILE_ANDROID_ACCEL = 'on'
+$env:MOBILE_ANDROID_GPU = 'host'
+$env:MOBILE_ANDROID_VULKAN = '0'
+$env:MOBILE_ANDROID_QUICKBOOT = '0'
+$env:MOBILE_ANDROID_CONSOLE = '0'
+$env:MOBILE_ANDROID_LCD_SCALE = '0.4'
+$env:MOBILE_ANDROID_CORES = '1'
+$env:MOBILE_ANDROID_RAM_MB = '1536'
+$env:MOBILE_ANDROID_BOOT_TIMEOUT_SECS = '260'
+$env:MOBILE_ANDROID_ADB_TIMEOUT_SECS = '30'
+python -B tests/benchmark_mixed.py target/release/mobile-runner.exe MobileRunner mr-a `
+  artifacts/counter.apk artifacts/counter.ipa --windows-csv artifacts/windows.csv `
+  --start-budget-mib 3584 5376 --android-budget-mib 2304 3328 `
+  --reclaim-mib 1536 --admission-wait 100 --rounds 20
+```
+
+The admission wait polls host memory only. It never retries a boot.
+The benchmark uses a 1,536 MiB reserve by default, checks the reader
+identity, warms up each guest, checks independent increments and then
+alternates sequential and parallel batches. Each request taps the
+current label and waits for the next exact label. The final snapshot
+must contain the new count. Per-device samples end when that response
+arrives. The combined time ends after the client validates both pages.
+Neither includes a model call, screenshot encoding or human input.
+
+### Native Linux with a dedicated GPU
+
+Use the same patched launcher and an installed, powered-off test phone.
+Keep the data directory, cache, runtime and feature set stable across
+sessions. On the GPU host, choose `xsim gpu mr-t4 set auto` in place of
+the template's CPU setting and check `xsim gpu mr-t4` and `xsim check`.
+Build the lean AOT image before timing. If a wrapper uses a separate
+filesystem namespace, the resolved path of the IPA must be readable at
+the same absolute path inside it. Install `unzip` there and verify the
+actual conversion before booting. The launcher can pass its host check
+without this tool. Use an empty work directory visible to the launcher.
+
+```bash
+xsim devapp convert "$PWD/artifacts/counter.ipa" --work "$PWD/artifacts/staged-counter" --json
+```
+
+Check KVM access with `emulator -accel-check`. With the Linux emulator
+using GLX, even a headless guest needs access to a working X display.
+The benchmark machine used its existing NVIDIA X server on `:0`.
+Check the OpenGL renderer on the selected display before starting the
+guest. Never grant extra clients blanket access to the display.
+
+```bash
+export DISPLAY=:0
+export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
+export MOBILE_ANDROID_UI_TAP=1 MOBILE_ANDROID_ACCEL=on
+export MOBILE_ANDROID_CORES=2 MOBILE_ANDROID_RAM_MB=2048
+export MOBILE_ANDROID_GPU=host MOBILE_ANDROID_VULKAN=0
+export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_QUICKBOOT=0
+export MOBILE_ANDROID_BOOT_TIMEOUT_SECS=240 MOBILE_ANDROID_ADB_TIMEOUT_SECS=30
+export MOBILE_X86SIM_BOOT_TIMEOUT_SECS=900 A64_BOOTWATCH=0 X86SIM_JETSAM=0
+python3 -B tests/benchmark_mixed.py target/release/mobile-runner MobileRunner mr-t4 \
+  artifacts/counter.apk artifacts/counter.ipa --linux-ios-first --linux-ram-mib 4096 8192 \
+  --reserve-mib 2048 --rounds 20 >mixed-linux.jsonl
+```
+
+Set `MOBILE_X86SIM_BIN` to the prepared launcher or wrapper first.
+The Linux budgets are admission estimates for Android and then iOS.
+The runner checks each against the lower of host available memory and
+visible cgroup headroom, keeping the reserve separate. The sampler
+records memory, swap and host CPU usage during the full run and the
+timed comparison. It does not impose a memory limit or shut down a
+running device. The extended iOS boot deadline accommodates first-time
+setup. The default is 240 seconds and the supported range is 1–1,800.
+
+The example disables the launcher's automatic boot retry and keeps idle
+iOS services resident on a high-memory host. Omit `X86SIM_JETSAM=0` on
+memory-constrained machines. The benchmark
+first checks the archive with `devapp inspect`. With `--linux-ios-first`,
+Android starts only after the iOS app completes a verified increment.
+Android installation overlaps a read-only iOS check. One isolated
+increment per platform precedes 20 sequential and 20 parallel batches.
+Both devices stay awake throughout the comparison. The expected final
+counters are 41 on Android and 42 on iOS. Omit `--linux-ios-first` to
+start Android first and measure 40 extra Android-only increments before
+starting iOS. The Android counter then ends at 81.

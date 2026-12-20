@@ -2,6 +2,7 @@
 //! serializes calls on one target, and the watch holds observable metadata.
 //! Never wait for a busy runner while holding the map or the watch.
 
+mod capabilities;
 mod context;
 mod devices;
 mod matrix;
@@ -16,8 +17,12 @@ pub use devices::requested_devices;
 pub(crate) use devices::udid_key;
 pub use sessions::idle_pause_secs;
 
-use crate::actions::{self, tool_kind, Reply, Runner, ToolKind};
-use anyhow::{ensure, Context, Result};
+use crate::{
+    actions::{self, tool_kind, Reply, Runner, ToolKind},
+    tool_error,
+};
+use anyhow::{ensure, Result};
+use capabilities::Capabilities;
 use progress::Progress;
 use serde_json::{json, Value};
 use std::{
@@ -81,6 +86,12 @@ struct Watch {
 }
 
 impl Watch {
+    fn has_guest(&self, target: &str) -> bool {
+        self.devices
+            .get(target)
+            .is_some_and(|ids| ids.iter().any(|id| id.starts_with("vphoned:")))
+    }
+
     /// Ends what belongs to the session of `target`: keep awake, the idle
     /// mark, the devices it drives and its session number.
     fn end_session(&mut self, target: &str) {
@@ -129,7 +140,6 @@ pub(crate) fn valid_target(key: &str) -> bool {
     !key.is_empty() && key.len() <= 80 && !key.chars().any(char::is_control)
 }
 
-/// These actions run without a target. The schema and dispatcher must agree.
 /// Target selection shared by Studio admission and MCP scheduling. Actual
 /// argument validation still belongs to the tool, before any device is used.
 pub(crate) fn call_targets(name: &str, args: &Value) -> Vec<String> {
@@ -152,11 +162,17 @@ pub(crate) fn call_targets(name: &str, args: &Value) -> Vec<String> {
 pub fn catalog() -> Value {
     let mut catalog = actions::catalog();
     let tools = catalog.as_array_mut().unwrap();
-    for tool in tools.iter_mut().filter(|tool| {
-        !tool["name"]
-            .as_str()
-            .is_some_and(|name| tool_kind(name).is_global())
-    }) {
+    for tool in tools.iter_mut() {
+        let kind = tool_kind(tool["name"].as_str().unwrap());
+        if kind.is_global() {
+            continue;
+        }
+        if kind != ToolKind::Start {
+            tool["inputSchema"]["properties"]["session"] = json!({
+                "type": "integer", "minimum": 1,
+                "description": "Expected session number from sessions. Refuse the call if the target has changed.",
+            });
+        }
         tool["inputSchema"]["properties"]["target"] = json!({
             "type": "string",
             "description": "Session name, default main. Use distinct names for concurrent devices.",
@@ -164,15 +180,19 @@ pub fn catalog() -> Value {
     }
     tools.push(json!({
         "name": "sessions",
-        "description": "List live and busy sessions by target name.",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        "description": concat!(
+            "List live and busy sessions. Pass capabilities=true for engine-specific tools and ",
+            "restrictions. To avoid acting on a replacement device, pass the returned session ",
+            "number with target on subsequent calls.",
+        ),
+        "inputSchema": schemars::schema_for!(sessions::Sessions),
     }));
     tools.push(json!({
         "name": "start_pair",
         "description": concat!(
             "Boot Android and iOS on this computer. By default they start in parallel. Set ",
             "stagger_boot to true to start Android first. Targets default to android and ",
-            "ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for ",
+            "ios. Pass ios.path for vphone, ios.x86sim for an x86Sim device or ios.udid for ",
             "Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A ",
             "successful session stays open if the other fails. Retry only the failed side.",
         ),
@@ -182,9 +202,10 @@ pub fn catalog() -> Value {
         "name": "run_matrix",
         "description": concat!(
             "Run ordered steps in parallel on 1–8 active targets. Supported steps include ",
-            "wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and ",
+            "wait_ready, install, launch, tap, swipe, tap_element, tap_and_observe, wait_for, type_text and ",
             "press_key. Use the only field to restrict a step to specific targets. Each ",
-            "target must have at least one applicable step. Stops each target at its first ",
+            "target must have at least one applicable step. Set preflight=true to validate ",
+            "all steps and target compatibility before execution. Stops each target at its first ",
             "failure. Add an empty snapshot object for a compact view of each successful ",
             "target. Set evidence.when to failure or always to save local PNGs and a step ",
             "report. Set evidence.logs to true only for trusted test devices.",
@@ -261,7 +282,9 @@ impl Fleet {
         if let Some(slot) = slots.get(key) {
             return Ok(slot.clone());
         }
-        ensure!(start, "target {key:?} has no session");
+        if !start {
+            return Err(tool_error::no_session(key));
+        }
         // Prune empty slots only when allocating a new one. The hot
         // path for an existing target should never lock its neighbours.
         slots.retain(|_, v| Arc::strong_count(v) > 1 || v.lock().unwrap().engine().is_some());
@@ -279,26 +302,44 @@ impl Fleet {
     }
 
     fn dispatch(&self, name: &str, mut args: Value, gate: Option<&Gate>) -> Result<Reply> {
-        if name == "run_matrix" {
-            return self.matrix(serde_json::from_value(args)?, gate);
-        }
-        if name == "start_pair" {
-            return self.pair(serde_json::from_value(args)?, gate);
-        }
         let obj = args
             .as_object_mut()
-            .context("arguments must be an object")?;
+            .ok_or_else(|| tool_error::invalid("arguments must be an object"))?;
+        let invalid = |e: serde_json::Error| tool_error::invalid(e.to_string());
+        if name == "run_matrix" {
+            return self.matrix(serde_json::from_value(args).map_err(invalid)?, gate);
+        }
+        if name == "start_pair" {
+            return self.pair(serde_json::from_value(args).map_err(invalid)?, gate);
+        }
         if name == "sessions" {
-            ensure!(obj.is_empty(), "sessions takes no arguments");
-            return Ok(self.sessions().into());
+            let options: sessions::Sessions = serde_json::from_value(args).map_err(invalid)?;
+            return Ok(self.session_rows(options.capabilities).into());
         }
         if tool_kind(name).is_global() {
             return Runner::default().call(name, args);
         }
         let target = obj.remove("target").unwrap_or(json!("main"));
-        let key = target.as_str().context("target must be a name")?;
-        ensure!(valid_target(key), "invalid target name");
-        self.dispatch_target(key, name, args, gate)
+        let key = target
+            .as_str()
+            .ok_or_else(|| tool_error::invalid("target must be a name"))?;
+        if !valid_target(key) {
+            return Err(tool_error::invalid("invalid target name"));
+        }
+        let expected = match obj.remove("session") {
+            Some(_) if tool_kind(name) == ToolKind::Start => {
+                return Err(tool_error::invalid(
+                    "session applies only to existing devices",
+                ))
+            }
+            Some(id) => Some(
+                id.as_u64()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| tool_error::invalid("session must be a positive integer"))?,
+            ),
+            None => None,
+        };
+        self.dispatch_target(key, name, args, gate, expected)
     }
 
     fn dispatch_target(
@@ -307,6 +348,7 @@ impl Fleet {
         name: &str,
         args: Value,
         gate: Option<&Gate>,
+        expected: Option<u64>,
     ) -> Result<Reply> {
         let start = tool_kind(name) == ToolKind::Start;
         let slot = self.slot_for(key, start)?;
@@ -315,6 +357,18 @@ impl Fleet {
         // The shutdown handler may have already closed this slot while an
         // earlier call held it. Never boot a guest into a detached slot.
         self.check_running()?;
+        // A stop and a start can finish before a queued call gets this lock.
+        // Check before the gate, automatic resume, and even a read or stop.
+        if let Some(expected) = expected {
+            let current = self
+                .session_id(key)
+                .ok_or_else(|| tool_error::no_session(key))?;
+            if expected != current {
+                return Err(tool_error::preflight("SESSION_CHANGED", format!(
+                    "target {key:?} now has session {current}, expected {expected}. Refresh sessions before retrying"
+                )));
+            }
+        }
         if start && runner.engine().is_none() {
             // A new session: Keep awake, the idle mark and manual control of
             // an earlier session on this name never carry over.

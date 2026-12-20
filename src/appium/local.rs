@@ -252,9 +252,7 @@ fn configure_wda(
             .context("MOBILE_WDA_PREBUILT directory")?;
         ensure!(path.join(RUNNER).is_dir(),
                     "MOBILE_WDA_PREBUILT must point to the DerivedData of a WebDriverAgentRunner simulator build");
-        let lease = lock(&path.join(".mobile-runner.lock"))?
-            .context("prebuilt WebDriverAgent directory already in use")?;
-        if env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1") {
+        let lease = if env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1") {
             // XCUITest can install a simulator runner directly on iOS 17+
             // without a second xcodebuild during the cold boot.
             caps["appium:usePreinstalledWDA"] = json!(true);
@@ -262,11 +260,18 @@ fn configure_wda(
             if udid.is_none() || udid != prepared.as_deref() {
                 caps["appium:prebuiltWDAPath"] = json!(path.join(RUNNER));
             }
+            // Direct installation reads an immutable runner. Each simulator
+            // still owns its device and port leases.
+            None
         } else {
             caps["appium:usePrebuiltWDA"] = json!(true);
-        }
+            Some(
+                lock(&path.join(".mobile-runner.lock"))?
+                    .context("prebuilt WebDriverAgent directory already in use")?,
+            )
+        };
         caps["appium:derivedDataPath"] = json!(path);
-        Some(lease)
+        lease
     } else {
         caps["appium:derivedDataPath"] = json!(data.canonicalize()?);
         None

@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://github.com/nassim-arifette/mobile-runner/releases/latest"><img src="https://img.shields.io/github/v/release/nassim-arifette/mobile-runner?label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows%20x64%20%C2%B7%20Linux%20x64%20%C2%B7%20macOS-7c6cf6" alt="Windows x64, Linux x64 and macOS">
-  <img src="https://img.shields.io/badge/MCP-44%20tools-7c6cf6" alt="44 MCP tools">
+  <img src="https://img.shields.io/badge/MCP-50%20tools-7c6cf6" alt="50 MCP tools">
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-7c6cf6" alt="License: MIT or Apache-2.0"></a>
 </p>
 
@@ -41,7 +41,8 @@
 Testing a mobile app usually means two machines, two toolchains and a lot of switching back and forth. Mobile Runner puts the phones on one screen and one engine behind them.
 
 - **Both platforms, one window.** Android emulators and iPhones (the Xcode Simulator on a Mac, [experimental engines](#what-runs-where) on Windows and Linux) run next to each other in **Studio**, a local web app. Tap, type and swipe, or drop an APK on an Android device (or an IPA on an iPhone VM) to install it.
-- **Built for AI agents.** A single [MCP](https://modelcontextprotocol.io) server gives Claude Code, Codex, Cursor or any MCP client 44 tools to start devices, read the screen as compact UI snapshots, tap by label and run checks. Connect it through Studio and you watch each call live.
+- **Android emulators.** Choose SDK profiles for phones, tablets, foldables, Wear OS, TV, Automotive, XR, glasses and desktop. [Browse system images and controls](docs/GUIDE.md#android-emulators-and-controls), adjust graphics and memory, simulate conditions and record the preview.
+- **Built for AI agents.** A single [MCP](https://modelcontextprotocol.io) server gives Claude Code, Codex, Cursor or any MCP client 50 tools to start devices, find controls, verify actions and run checks. Connect it through Studio to watch each call live.
 - **You stay in control.** See which agent is working on which device, follow its activity feed and **Take over** a phone with one click. While you hold a device, the agent can still look at it, but its actions there are refused until you **Hand back**. A hold lasts 30 minutes and renews while you keep using the device.
 - **One test, every device.** Write a scenario once and run it on up to eight devices in parallel, with live progress, a screenshot of each device and a report of the run.
 - **Local and private.** Everything runs on your computer. Studio listens on `127.0.0.1` only, and every action needs a secret created for that session.
@@ -196,7 +197,7 @@ args = ["mcp"]
 
 Try the [example prompt](#ask-your-agent). In headless mode, ask the agent to start the devices with `start_pair` first.
 
-Calls to different devices run in parallel, and calls to the same device keep their order. Tools include `install`, `launch`, `snapshot`, `tap_element`, `tap_and_observe`, `wait_for`, `type_text`, `screenshot`, `device_logs` and `run_matrix`. List them all with `mobile-runner tools`.
+Calls to different devices run in parallel, and calls to the same device keep their order. Start with `sessions` and `{"capabilities":true}` to see which tools each device supports. Use `scroll_until` to find a control, then `tap_and_observe` with `expect` to verify the result. See the [MCP examples](docs/MCP-IMPROVEMENTS.md#using-the-managed-server) or run `mobile-runner tools` for the full catalog.
 
 ## Run one test on every device
 
@@ -253,6 +254,8 @@ Each device runs its steps in order and stops at its first failure; the others c
 | **Linux x64** | Android Emulator (KVM) | [vphone-linux](https://github.com/YahiaAngelo/vphone-linux) or [x86Sim](https://github.com/x86sim/x86sim) | In CI: two Android 15 emulators, then Android 17 with isim (not real iOS). iPhone engines are experimental |
 | **macOS** | Android Emulator | Xcode Simulator through [Appium XCUITest](https://github.com/appium/appium-xcuitest-driver) | In CI: the iPhone Simulator on Apple Silicon and Intel Macs, and Android 10 with the iPhone Simulator together on an Intel Mac |
 
+On Windows or Linux, open **Apple simulators** in Studio after setting up [x86Sim](docs/GUIDE.md#using-x86sim). Choose an iPhone, iPad, Apple Watch, Apple TV or Apple Vision Pro, install a compatible runtime, then create and start a device. **Controls** shows live usage, hardware buttons, inspection tools and Watch pairing. **All tools** reads the installed engine's MCP catalog. **Open hub** brings up the local x86Sim interface in another tab for audio, streaming, 3D views and other interactive tools.
+
 To test supported UIKit code without any Apple image on Windows or Linux, Mobile Runner supports [isim](docs/GUIDE.md#test-from-source-without-an-apple-image). You can also attach a USB Android phone over ADB or an iPhone through an existing Appium server. Those two connections are only tested against simulated protocols so far ([attached phones](docs/GUIDE.md#optional-attached-phones)).
 
 > [!NOTE]
@@ -268,14 +271,19 @@ To test supported UIKit code without any Apple image on Windows or Linux, Mobile
 | `mobile-runner mcp` | Start the MCP server for an AI agent. `--join` connects it to the open Studio (the configuration from **Connect an AI agent** does this). `--studio` also starts a Studio for the same devices, without a browser: its private link is printed in a terminal, otherwise saved in `studio-url-<port>.txt` in the Mobile Runner home folder |
 | `mobile-runner run [--join] SCENARIO.json [DIR]` | Run a test scenario. Prints one JSON line per step and saves screenshots in DIR (default `artifacts`). `--join` runs it on the devices of the open Studio |
 | `mobile-runner setup android` / `setup ios` | Install and check what each platform needs. `setup isim` and `setup x86sim` set up the Linux engines |
+| `mobile-runner list-x86sim` | List Apple models, resolutions, installed runtimes and saved devices |
+| `mobile-runner android adb devices -l` | Run an installed Android SDK tool in the terminal. Use `adb`, `emulator`, `avdmanager` or `sdkmanager` followed by its native arguments |
+| `mobile-runner x86sim help` | Show every command of the configured x86Sim installation. Replace `help` with any native command and its arguments |
+| `mobile-runner x86sim mcp` | Run x86Sim's native agent server directly, independently of Studio sessions |
 | `mobile-runner doctor` | Show the devices and engines found on this computer, as JSON |
-| `mobile-runner tools` | List every MCP tool with its arguments |
+| `mobile-runner tools` | List Mobile Runner's managed MCP tools and their arguments |
 
 Run `mobile-runner --help` for the rest. The [guide](docs/GUIDE.md#commands) explains each command.
 
 ## Privacy and security
 
 - **Local only.** Studio listens only on `127.0.0.1`, on a port the system picks. It answers only requests addressed to exactly that address and port, and every action needs a token created when Studio starts. The Studio page loads nothing from the internet.
+- **Native x86Sim access.** The hub has its own control link. Keep it private. Native tools and the hub operate directly on x86Sim, outside Studio's agent holds. Some can change files, expose a device through a share link or publish builds. Review the arguments before running them.
 - **The private link.** Studio prints its link (address and token) only when it runs in an interactive terminal. Started without one, for example by an MCP client with `mcp --studio`, in CI or with its output sent to a log, it prints only its address and the path of `studio-url-<port>.txt` in the Mobile Runner home folder. That file holds the link. Studio creates it for your user account only (mode 0600 on Linux and macOS, an access list for your account alone on Windows), checks this before it writes the link, and deletes the file when it exits. In a folder that cannot keep the file private, such as one on a FAT or exFAT drive or some network shares, it saves no file and says why: run Studio in a terminal, or set `MOBILE_RUNNER_HOME` to a private folder on a local disk. If Studio is killed, the file's link no longer opens anything, and the next Studio started without a terminal usually removes it.
 - **The Mobile Runner home folder** is `MOBILE_RUNNER_HOME` if you set it, otherwise `%LOCALAPPDATA%\mobile-runner` on Windows or `~/.local/share/mobile-runner` on Linux and macOS.
 - **Who can see the token.** Inside Studio, only the agent configuration shows the token, hidden until you click **Reveal token**. The link in your browser's address bar, the terminal that started Studio and the `studio-url-<port>.txt` file also hold it: keep them to yourself. To open your browser, `mobile-runner studio` hands it the link on a command line, which other accounts on a shared computer may be able to see. On such a computer, use `--no-browser` and open the printed link yourself.

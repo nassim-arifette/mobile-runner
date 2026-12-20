@@ -5,6 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const APPS_PAGE_SIZE: usize = 1000;
@@ -59,7 +60,7 @@ impl Client {
                 .ok()
                 .as_deref(),
         )?;
-        if prepare_screen {
+        if prepare_screen && !self.session.unlocked.load(Ordering::Acquire) {
             // A working apps.list can precede a usable display. The official
             // screen.unlock checks the current state and never gets a passcode.
             let screen = self.unlock().context(
@@ -71,13 +72,21 @@ impl Client {
                 screen["locked"] == false && screen["screen_off"] == false,
                 "vphoned screen.unlock did not confirm an unlocked, active display"
             );
+            self.session.unlocked.store(true, Ordering::Release);
         }
-        let result = self.rpc("apps.launch", json!({"bundle_id": bundle_id}), timeout)?;
-        ensure!(
-            result["frontmost_verified"] != false,
-            "vphoned could not confirm that {bundle_id} reached the foreground"
-        );
-        Ok(result)
+        let result = self
+            .rpc("apps.launch", json!({"bundle_id": bundle_id}), timeout)
+            .and_then(|reply| {
+                ensure!(
+                    reply["frontmost_verified"] != false,
+                    "vphoned could not confirm that {bundle_id} reached the foreground"
+                );
+                Ok(reply)
+            });
+        if result.is_err() {
+            self.session.unlocked.store(false, Ordering::Release);
+        }
+        result
     }
 
     pub fn list_apps(&self) -> Result<Value> {

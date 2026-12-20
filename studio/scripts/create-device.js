@@ -140,7 +140,13 @@ async function openCreateDialog(tab = "android") {
       download.checked = false;
       syncImage();
     };
-    devSel.onchange = syncImage;
+    devSel.onchange = () => {
+      const profile = profiles.find((p) => p.id === devSel.value);
+      if (profile?.family && !["Phone","Tablet","Foldable","Resizable"].includes(profile.family)) {
+        return $("browseAndroidProfiles").onclick();
+      }
+      syncImage();
+    };
     apiSel.onchange = () => {
       chosenApi = apiSel.value;
       selectImage();

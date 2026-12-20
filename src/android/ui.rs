@@ -9,7 +9,7 @@ use std::{
 
 impl Android {
     pub fn source(&mut self) -> Result<String> {
-        self.source_until(None).map(|(xml, _)| xml)
+        self.source_until(None, false).map(|(xml, _)| xml)
     }
 
     fn dump_ui(&self, timeout: Duration) -> Result<Option<String>> {
@@ -39,9 +39,15 @@ impl Android {
 
     // A missing root interrupts a sequence of stable observations, even if a
     // subsequent read succeeds in this call.
-    pub fn source_until(&mut self, until: Option<Instant>) -> Result<(String, bool)> {
-        if self.ui_reader.is_some() {
-            self.settle_input();
+    pub fn source_until(&mut self, until: Option<Instant>, poll: bool) -> Result<(String, bool)> {
+        if let Some(reader) = &self.ui_reader {
+            if poll && reader.taps {
+                // Synchronous instrumentation injection already completed inside the guest;
+                // fast polls do not need a blind 55 ms sleep before probing.
+                self.last_input = None;
+            } else {
+                self.settle_input();
+            }
         }
         // Starting UIAutomator on a cold guest under software translation can
         // already exhaust the normal 15-second ADB deadline.
@@ -60,7 +66,7 @@ impl Android {
         let mut retried = false;
         loop {
             let xml = if let Some(reader) = self.ui_reader.as_mut() {
-                reader.read(timeout)?
+                reader.read(timeout, poll)?
             } else {
                 self.dump_ui(timeout)?
             };
@@ -96,20 +102,87 @@ impl Android {
         crate::android_png::validate(&image)?;
         Ok(image)
     }
+    pub fn tap_element(&mut self, label: &str) -> Result<()> {
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            if reader.tap_exact(label, timeout)? {
+                self.last_input = Some(Instant::now());
+                return Ok(());
+            }
+            bail!("element not found: {label}");
+        }
+        let (x, y) = center(&self.source()?, label)?;
+        self.tap(x, y)
+    }
 
-    pub fn screenshot(&mut self) -> Result<Vec<u8>> {
+    pub fn wait_for_fast(
+        &mut self,
+        label: &str,
+        timeout: Duration,
+    ) -> Result<Option<Option<String>>> {
+        if label.is_empty() || label.len() > 4096 {
+            return Ok(None);
+        }
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            return Ok(Some(reader.wait_for_exact(label, timeout)?));
+        }
+        Ok(None)
+    }
+
+    fn raw_screencap_rgb(&mut self, timeout: Duration) -> Result<(u32, u32, Vec<u8>)> {
+        let raw = self.execute(&["exec-out", "screencap"], timeout)?;
+        decode_raw_screencap_rgb(&raw)
+    }
+
+    /// Capture raw RGB pixels when possible so Studio previews can hash and
+    /// downsample before PNG encoding (avoiding wasted zlib compression and validation).
+    pub fn capture(&mut self) -> Result<crate::capture::Frame> {
         self.settle_input();
+        let timeout = self.adb_timeout();
+        if self.adb_direct.is_none() && self.console_capture {
+            return Ok(crate::capture::Frame::Png(
+                self.screenshot_png_fallback(timeout)?,
+            ));
+        }
+        if let Ok((w, h, rgb)) = self.raw_screencap_rgb(timeout) {
+            return Ok(crate::capture::Frame::Rgb { w, h, rgb });
+        }
+        Ok(crate::capture::Frame::Png(
+            self.screenshot_png_fallback(timeout)?,
+        ))
+    }
+
+    /// Ask the guest for an unchanged marker or a resized PNG before using ADB.
+    pub fn preview_capture(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<crate::capture::Frame> {
+        self.settle_input();
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            match reader.preview_fast(max_width, previous, timeout) {
+                Ok(Some(frame)) => return Ok(frame),
+                Ok(None) => {}
+                // This was a passive frame read. Discard a broken reader so
+                // subsequent actions never target a disconnected transport.
+                Err(_) => self.disconnect_reader(),
+            }
+        }
+        self.capture()
+    }
+
+    fn screenshot_png_fallback(&mut self, timeout: Duration) -> Result<Vec<u8>> {
         if self.console_capture {
             if let Ok(image) = self.emulator_png() {
                 return Ok(image);
             }
             self.console_capture = false;
         }
+        let start = Instant::now();
         // A compositor transition can return a well-formed but transparent
         // frame. Retry the read once, never the action that preceded it.
         let args = ["exec-out", "screencap", "-p"];
-        let timeout = self.adb_timeout();
-        let start = Instant::now();
         let image = self.execute(&args, timeout)?;
         let Err(first) = crate::android_png::validate(&image) else {
             return Ok(image);
@@ -134,6 +207,48 @@ impl Android {
         })?;
         Ok(image)
     }
+}
+
+/// Decode Android's raw `screencap` (no `-p`) RGBA8888 output (12- or 16-byte header)
+/// into tight RGB24 pixels, rejecting fully transparent transition frames.
+fn decode_raw_screencap_rgb(raw: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    ensure!(raw.len() >= 16, "raw screencap header too short");
+    let w = u32::from_le_bytes(raw[0..4].try_into().unwrap());
+    let h = u32::from_le_bytes(raw[4..8].try_into().unwrap());
+    let fmt = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+    ensure!(
+        w > 0 && h > 0 && w <= 8192 && h <= 8192 && fmt == 1,
+        "unsupported raw screencap format {fmt} ({w}x{h})"
+    );
+    let px_bytes = usize::try_from(u64::from(w) * u64::from(h) * 4)
+        .context("raw screencap dimensions overflow")?;
+    let header_len = if raw.len() == 16 + px_bytes {
+        16
+    } else if raw.len() == 12 + px_bytes {
+        12
+    } else {
+        bail!(
+            "unexpected raw screencap length {} for {w}x{h} RGBA8888",
+            raw.len()
+        );
+    };
+    let rgba = &raw[header_len..];
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    let mut any_opaque = false;
+    for px in rgba.as_chunks::<4>().0 {
+        any_opaque |= px[3] != 0;
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    ensure!(any_opaque, "raw screencap frame is fully transparent");
+    Ok((w, h, rgb))
+}
+
+#[cfg(test)]
+fn encode_raw_screencap(raw: &[u8]) -> Result<Vec<u8>> {
+    let (w, h, rgb) = decode_raw_screencap_rgb(raw)?;
+    crate::capture::encode(w, h, &rgb)
 }
 
 // Waits and taps must agree about which duplicate is first. Never pass a
@@ -304,5 +419,30 @@ mod tests {
         assert_eq!(sample(150, "b", "[1,1][9,9]"), Some(Duration::ZERO));
         assert_eq!(sample(200, "b", ""), None);
         assert_eq!(sample(250, "b", "[1,1][9,9]"), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn raw_screencap_encodes_valid_png_and_rejects_transparent() -> Result<()> {
+        for hdr in [12usize, 16] {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&2u32.to_le_bytes());
+            raw.extend_from_slice(&1u32.to_le_bytes());
+            raw.extend_from_slice(&1u32.to_le_bytes());
+            if hdr == 16 {
+                raw.extend_from_slice(&0u32.to_le_bytes());
+            }
+            raw.extend_from_slice(&[255, 0, 0, 255, 0, 255, 0, 255]);
+            let png = encode_raw_screencap(&raw)?;
+            crate::android_png::validate(&png)?;
+        }
+        // Fully transparent frame must be rejected (matches android_png::validate).
+        let mut empty = Vec::new();
+        empty.extend_from_slice(&2u32.to_le_bytes());
+        empty.extend_from_slice(&1u32.to_le_bytes());
+        empty.extend_from_slice(&1u32.to_le_bytes());
+        empty.extend_from_slice(&0u32.to_le_bytes());
+        empty.extend_from_slice(&[0u8; 8]);
+        assert!(encode_raw_screencap(&empty).is_err());
+        Ok(())
     }
 }

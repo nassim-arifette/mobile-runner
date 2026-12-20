@@ -20,6 +20,14 @@
         </div>
         <nav class="catalog" id="catalog" aria-label="Device library"></nav>
         <div class="sidebar-foot">
+          <button type="button" class="foot-row" id="androidLibrary">
+            <svg viewBox="0 0 24 24"><path d="m6 3 2 3m10-3-2 3M4 13a8 8 0 0 1 16 0ZM5 16v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2M9 10h.1m5.9 0h.1"/></svg>
+            <span class="foot-text"><span class="foot-label">Android emulators</span><span class="badge neutral">Android SDK</span></span>
+          </button>
+          <button type="button" class="foot-row" id="x86Library" hidden>
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="12" height="15" rx="2"/><rect x="12" y="9" width="9" height="12" rx="2" fill="var(--surface)"/><path d="M15.5 18h2"/></svg>
+            <span class="foot-text"><span class="foot-label">Apple simulators</span><span class="badge neutral">x86Sim</span></span>
+          </button>
           <button type="button" class="foot-row" id="setupBtn">
             <svg viewBox="0 0 24 24"><path d="M20 7h-9M14 17H5" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></svg>
             <span class="foot-text"><span class="foot-label">Setup</span><span class="badge neutral" id="setupBadge">Checking…</span></span>

@@ -57,6 +57,21 @@ fn summaries_never_hold_typed_text_or_paths() {
         ),
         ("tap", json!({"x": -1, "y": 70000}), "Tap"),
         (
+            "scroll_until",
+            json!({"selector":{"value":"private"}}),
+            "Scroll to find an element",
+        ),
+        (
+            "android_action",
+            json!({"action":"sms","arguments":{"message":"private"}}),
+            "Use Android controls",
+        ),
+        (
+            "x86sim_action",
+            json!({"tool":"type_text","arguments":{"text":"private"}}),
+            "Use x86Sim controls",
+        ),
+        (
             "swipe",
             json!({"x": 1, "y": 2, "to_x": 3, "to_y": 4}),
             "Swipe from 1, 2 to 3, 4",
@@ -161,6 +176,8 @@ fn summaries_never_hold_typed_text_or_paths() {
     assert_eq!(targets("run_matrix", json!({"targets": nine})).len(), 8);
     assert!(targets("devices", json!({"target": "x"})).is_empty());
     assert!(targets("create_android_avd", json!({})).is_empty());
+    assert!(targets("android_images", json!({})).is_empty());
+    assert!(targets("create_x86sim", json!({})).is_empty());
     assert_eq!(targets("tap", json!({"target": "a\nb"})), ["a b"]);
     // URL credentials, queries, fragments and the session token never
     // show, wherever they are passed.

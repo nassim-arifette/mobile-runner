@@ -3,7 +3,7 @@
 
 use super::{batch_result, valid_target, Fleet, Gate};
 use crate::actions::{self, Reply};
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use serde_json::{json, Value};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -17,7 +17,7 @@ pub(super) struct Pair {
     avd: Option<String>,
     /// Defaults to true for a disposable worker.
     read_only: Option<bool>,
-    /// vphone path, x86Sim phone, Xcode Simulator selector, or isim compatibility preset.
+    /// vphone path, x86Sim device, Xcode Simulator selector, or isim compatibility preset.
     ios: Option<actions::LocalIos>,
     android_target: Option<String>,
     ios_target: Option<String>,
@@ -40,10 +40,11 @@ impl Fleet {
     pub(super) fn pair(&self, p: Pair, gate: Option<&Gate>) -> Result<Reply> {
         let android = p.android_target.unwrap_or_else(|| "android".into());
         let ios = p.ios_target.unwrap_or_else(|| "ios".into());
-        ensure!(
-            valid_target(&android) && valid_target(&ios) && android != ios,
-            "choose two distinct valid target names"
-        );
+        if !valid_target(&android) || !valid_target(&ios) || android == ios {
+            return Err(crate::tool_error::invalid(
+                "choose two distinct valid target names",
+            ));
+        }
         let mut ios_args = serde_json::to_value(p.ios.unwrap_or_default())?;
         ios_args["target"] = json!(ios);
         let avd = pair_avd(p.avd, std::env::var("MOBILE_AVD").ok());

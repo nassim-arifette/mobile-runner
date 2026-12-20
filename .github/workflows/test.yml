@@ -73,11 +73,15 @@ jobs:
           bin=target/release/mobile-runner
           if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
           python tests/protocol.py "$bin"
+          python -B tests/selector_flow.py "$bin"
           python -B tests/isim_output.py
           python -B tests/build_ios.py "$bin"
           python -B tests/setup_android.py
           export MOBILE_TEST_SLOW_X86SIM=1
-          if [[ "$RUNNER_OS" == Linux ]]; then python tests/android.py "$bin"; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python -B -m unittest discover -s tests -p 'test_*.py'
+            python tests/android.py "$bin"
+          fi
           for test in tests/android_*.py tests/appium*.py tests/vphone*.py tests/agents.py tests/x86sim.py; do
             if [[ "$RUNNER_OS" == Linux && "$test" == tests/vphone.py ]]; then
               python -u "$test" "$bin" --linux-disposable

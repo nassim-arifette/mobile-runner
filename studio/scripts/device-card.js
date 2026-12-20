@@ -130,9 +130,18 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
   const iphone = /^iphone-\d+$/.test(target) ? "iPhone" : target;
   const model = isAndroid ? specs[0] || "" : "";
   const os = (
-    specs.find((s) => /^(Android|iOS)/.test(s)) ||
+    specs.find((s) => /^(Android|iOS|tvOS|visionOS|watchOS|iPadOS)/.test(s)) ||
     (isAndroid ? "Android" : "iOS")
   ).split(" (")[0];
+  const androidFamily = isAndroid && discovered.avdDetails?.[profile]?.family;
+  const androidTv = androidFamily === "TV";
+  const wear = androidFamily === "Wear OS";
+  const television = isX86sim && os.startsWith("tvOS");
+  const watch = isX86sim && os.startsWith("watchOS");
+  const vision = isX86sim && os.startsWith("visionOS");
+  if (television || vision || androidTv || androidFamily === "Desktop")
+    bezel.style.setProperty("--r-screen", "4px");
+  if (watch || wear) bezel.style.setProperty("--r-screen", "20%");
   c.version =
     isAndroid || engine === "vphone" || /\d/.test(os)
       ? os
@@ -411,7 +420,9 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
           body: JSON.stringify({
             target,
             previous,
-            live: Number($("fps").value) > 0,
+            // In a grid, live previews only keep the focused device awake.
+            live: Number($("fps").value) > 0 &&
+              (cards.size <= 1 || el === document.activeElement || !!el.contains?.(document.activeElement)),
             max_width,
           }),
         });
@@ -481,7 +492,9 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     get height() { return screenHeight; },
     get disposed() { return disposed; },
   };
-  const point = attachCardInput(c, { view, interact, isAndroid, isX86sim });
+  const point = attachCardInput(c, {
+    view, cmd, interact, isAndroid, isX86sim, androidTv, television, wear, watch, vision,
+  });
   el.ondragover = (e) => {
     const kind = dragKind(e.dataTransfer);
     // A file this device can't install is left to the page, which refuses it.
@@ -560,18 +573,20 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
       lockDuringTest(tool("back", "Back", () => interact("press_key", { key: "back" }), 80)),
       lockDuringTest(tool("home", "Home", () => interact("press_key", { key: "home" }), 81)),
       lockDuringTest(tool("recents", "Recents", () => interact("press_key", { key: "recents" }), 82)),
+      tool("wrench", "Android controls", () => openAndroidPanel("Controls", c.target), 83),
     );
   } else if (isModernIos) {
     tools.append(
-      lockDuringTest(tool("home", "iPhone Home", () => interact("press_key", { key: "home" }), 81)),
+      lockDuringTest(tool("home", isX86sim ? "Home" : "iPhone Home", () => interact("press_key", { key: "home" }), 81)),
     );
+    if (isX86sim) tools.append(tool("wrench", "x86Sim controls", () => openX86("Controls", c.profile), 82));
   }
   if (isAndroid || isModernIos) {
     const sep = document.createElement("span");
     sep.className = "tool-sep";
     tools.append(sep);
   }
-  if (engine === "vphone" || isAndroid) {
+  if (engine === "vphone" || isAndroid || isX86sim) {
     const pauseBtn = tool("pause", "Pause", async () => {
       const pause = !c.paused;
       if (await cmd(pause ? "pause_device" : "resume_device")) {

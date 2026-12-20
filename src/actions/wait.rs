@@ -4,12 +4,18 @@ use super::{
     tools::{Ready, Wait},
     Device, Reply, Runner,
 };
-use crate::{android, poll::PollInterval};
-use anyhow::{ensure, Result};
+use crate::{android, poll::PollInterval, x86sim::WaitScreen};
+use anyhow::{bail, ensure, Context, Result};
 use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Owned by one matrix step. A standalone wait drops this observation.
+pub(super) enum WaitObservation {
+    Xml(String),
+    X86Sim(WaitScreen),
+}
 
 struct Conditions {
     stable: Duration,
@@ -80,12 +86,17 @@ impl Runner {
     }
 
     pub(super) fn wait_for(&mut self, a: Wait) -> Result<Reply> {
+        a.validate()?;
+        self.resume_if_paused()?;
+        if let Some(expect) = &a.expect {
+            return self.wait_expectation(expect, a.timeout_ms, a.poll_ms);
+        }
         self.await_label(&a)?;
         Ok(done())
     }
 
-    pub(super) fn await_label(&mut self, a: &Wait) -> Result<Option<String>> {
-        ensure!(!a.label.is_empty(), "label cannot be empty");
+    pub(super) fn await_label(&mut self, a: &Wait) -> Result<Option<WaitObservation>> {
+        let label = a.label.as_deref().context("missing label")?;
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(10000).min(120000).into());
         let conditions = Conditions::from_wait(a);
         let device = self.current()?;
@@ -100,17 +111,31 @@ impl Runner {
             );
         }
         match device {
-            Device::Isim(d) => d.wait_for(&a.label, timeout, a.poll_ms)?,
-            Device::X86Sim(d) => d.wait_for(&a.label, timeout, a.poll_ms)?,
+            Device::Isim(d) => d.wait_for(label, timeout, a.poll_ms)?,
+            Device::X86Sim(d) => {
+                return Ok(Some(WaitObservation::X86Sim(
+                    d.wait_for(label, timeout, a.poll_ms)?,
+                )));
+            }
             Device::Vphone(d) => {
                 ensure!(
                     a.poll_ms.is_none(),
                     "vphoned controls the poll interval. Omit poll_ms"
                 );
-                d.wait_for(&a.label, timeout)?;
+                d.wait_for(label, timeout)?;
             }
             Device::Remote(_) | Device::Android(_) => {
-                return self.poll_label(a, timeout, conditions);
+                if !conditions.requires_android() {
+                    if let Device::Android(d) = device {
+                        if let Some(found) = d.wait_for_fast(label, timeout)? {
+                            return match found {
+                                Some(xml) => Ok(Some(WaitObservation::Xml(xml))),
+                                None => bail!("timed out waiting for {label:?}"),
+                            };
+                        }
+                    }
+                }
+                return self.poll_label(label, a.poll_ms, timeout, conditions);
             }
         }
         Ok(None)
@@ -118,12 +143,13 @@ impl Runner {
 
     fn poll_label(
         &mut self,
-        a: &Wait,
+        label: &str,
+        poll_ms: Option<u32>,
         timeout: Duration,
         conditions: Conditions,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<WaitObservation>> {
         let until = Instant::now() + timeout;
-        let mut poll = PollInterval::new(a.poll_ms);
+        let mut poll = PollInterval::new(poll_ms);
         let mut stability = android::Stability::default();
 
         loop {
@@ -131,7 +157,7 @@ impl Runner {
             // Appium can answer directly. Fall back to the XML tree only
             // when the driver cannot answer, never on a definite miss.
             let found = match self.current()? {
-                Device::Remote(d) => d.visible_label(&a.label)?,
+                Device::Remote(d) => d.visible_label(label)?,
                 _ => None,
             };
             if found == Some(true) {
@@ -139,7 +165,7 @@ impl Runner {
             }
             if found.is_none() {
                 let (xml, interrupted) = match self.current()? {
-                    Device::Android(d) => d.source_until(Some(until))?,
+                    Device::Android(d) => d.source_until(Some(until), true)?,
                     _ => (self.xml()?, false),
                 };
                 let doc = roxmltree::Document::parse(&xml)?;
@@ -147,29 +173,29 @@ impl Runner {
                     let now = Instant::now();
                     if let Some(elapsed) = stability.observe(
                         &doc,
-                        &a.label,
+                        label,
                         conditions.actionable,
                         conditions.focused,
                         interrupted,
                         now,
                     ) {
                         if elapsed >= conditions.stable && (timeout.is_zero() || now <= until) {
-                            return Ok(Some(xml));
+                            return Ok(Some(WaitObservation::Xml(xml)));
                         }
-                        if a.poll_ms.is_none() {
+                        if poll_ms.is_none() {
                             delay = delay.min(conditions.stable.saturating_sub(elapsed));
                         }
                     }
-                } else if visible_label(&doc, &a.label) {
-                    return Ok(Some(xml));
+                } else if visible_label(&doc, label) {
+                    return Ok(Some(WaitObservation::Xml(xml)));
                 }
             }
             let remaining = until
                 .checked_duration_since(Instant::now())
-                .ok_or_else(|| conditions.timed_out(&a.label))?;
+                .ok_or_else(|| conditions.timed_out(label))?;
             thread::sleep(remaining.min(delay));
             if Instant::now() >= until {
-                return Err(conditions.timed_out(&a.label));
+                return Err(conditions.timed_out(label));
             }
         }
     }

@@ -16,6 +16,7 @@ function runCommand(id) {
 const NEW = { section: "New device" };
 command("new-device", "New device…", () => openNewDevice(), "add start create", { ...NEW, icon: "plus", keys: ["N"] });
 command("new-android", "Start an Android emulator…", () => openNewDevice("android"), "avd pixel", { ...NEW, icon: "android" });
+command("android-emulators", "Android emulators…", () => openAndroidPanel(), "wear os tv xr google tablet fold automotive sdk images controls", { ...NEW, icon:"android" });
 command("new-iphone", "Start an iPhone…", () => openNewDevice("iphone"), "ios vphone simulator", { ...NEW, icon: "apple" });
 command("new-pair", "Start Android and iPhone together…", () => openNewDevice("pair"), "pair both", {
   ...NEW, icon: "phone", why: () => ($("pairBtn").disabled ? "Android and iPhone are already starting" : ""),
@@ -26,7 +27,10 @@ command("connect-usb", "Connect a phone over USB or ADB…", () => openAddModal(
 command("connect-appium", "Connect an iPhone with Appium…", () => openAddModal("connect_ios"), "xcuitest wda", { ...NEW, icon: "server", sub: "Appium" });
 command("attach-vphone", "Attach to a running iPhone VM…", () => openAddModal("attach_vphone"), "qmp", { ...NEW, icon: "plug", sub: "vphone" });
 command("boot-vphone", "Start an iPhone VM from a folder…", () => openAddModal("boot_vphone"), "vphone disk", { ...NEW, icon: "apple", sub: "vphone" });
-command("start-x86sim", "Start an iPhone simulator…", () => $("setupX86sim").onclick(), "wsl x86sim", {
+command("apple-simulators", "Apple simulators…", () => openX86(), "x86sim ipad iphone apple tv vision pro watch watchos tvos visionos runtimes tools", {
+  ...NEW, icon: "apple", sub: "Devices, versions and controls", when: () => discovered.x86sim,
+});
+command("start-x86sim", "Start an Apple simulator…", () => $("setupX86sim").onclick(), "wsl x86sim", {
   ...NEW, icon: "apple", sub: "x86Sim", when: () => !$("setupX86sim").hidden,
 });
 command("start-isim", "Run an iOS compatibility check…", () => $("setupIsim").onclick(), "isim", {

@@ -2,15 +2,18 @@
 """Exercise mobile-runner mcp against a local x86Sim stdio fixture on Linux.
 
 python3 tests/x86sim.py PATH_TO_BINARY
-Wire format from x86sim/x86sim v0.13.2, docs/JSON.md and mcp_parts/mod.rs.
+Wire format from x86sim/x86sim v0.13.2 and v0.18.0, docs/JSON.md and mcp_parts/mod.rs.
 """
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
 
 
 PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
@@ -24,11 +27,31 @@ def phone(name, state):
 
 
 def serve():
+    if sys.argv[1:2] == ["example"]:
+        print(json.dumps(sys.argv[2:]))
+        sys.stdout.flush()
+        sys.stdout.buffer.write(sys.stdin.buffer.read())
+        sys.stderr.write("Example diagnostic\n")
+        sys.exit(7)
+    if sys.argv[1:] == ["device", "models"]:
+        print("Apple Watch Ultra 3 (49mm)      Watch7,12    422x514 @2x  watchOS")
+        print("Apple Vision Pro (at 1080p)     RealityDevice14,1  1920x1080 @1x  visionOS")
+        return
+    if sys.argv[1:] == ["serve", "status"]:
+        print("x86sim serve: not running")
+        sys.exit(1)
+    if sys.argv[1:] == ["runtime", "list", "all", "--json"]:
+        print(json.dumps({"schema": 1, "runtimes": [{"build": "24R99", "platform": "watchos"}]}))
+        return
     assert sys.argv[1:] == ["mcp"]
+    created = []
     state, label, initialized = "off", "Confirm", False
     changing = False
     status_file = Path.home() / "input_status.json"
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
+    wave2 = (Path.home() / "wave2").is_file()
+    exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
+    resize = (Path.home() / "conditional-previews").is_file()
     for line in sys.stdin:
         req = json.loads(line)
         assert req["jsonrpc"] == "2.0"
@@ -39,27 +62,57 @@ def serve():
         if method == "initialize":
             result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                       "serverInfo": {"name": "x86sim", "version": "0.13.2"}}
+            if exact_tap:
+                result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
+            if wave2:
+                result["capabilities"]["experimental"]["mobileRunnerWave2"] = True
         elif method == "notifications/initialized":
             assert "id" not in req
             initialized = True
             continue
+        elif method == "tools/list":
+            props = {"phone": {"type": "string"}, "device": {"type": "string"},
+                     "delta": {"type": "number"}}
+            result = {"tools": [{"name": "sim_crown", "inputSchema": {"properties": props, "required": ["phone", "delta"]}},
+                                {"name": "future_tool", "inputSchema": {"properties": {}}}]}
+            if wave2:
+                props = {"settle": {"type": "boolean"}, "format": {"type": "string"}}
+                if resize:
+                    props.update(max_width={"type": "integer"}, if_none_match={"type": "integer"})
+                result["tools"].append({"name": "screenshot", "inputSchema": {"properties": props}})
+                props = {k: {"type": "string"} for k in ("phone", "tap_label", "wait_label")}
+                result["tools"].append({"name": "exact_tap_and_wait", "inputSchema": {
+                    "properties": props, "required": ["tap_label", "wait_label"]}})
         else:
             assert initialized and method == "tools/call"
             target = args.get("phone")
             data, text, error = None, "OK", False
-            if name == "host_check":
+            if name == "future_tool":
+                data = {"pid": os.getpid(), "args": args}
+            elif name == "host_check":
                 assert args == {"aot": False}
                 data = dict(ready=False, phones=[], text="duplicate report", checks=[
                     dict(name="GPU for phones", level="warn", detail="CPU (lavapipe)"),
                     dict(name="Runtimes", level="fail", detail="none installed",
                          fix="See x86sim runtime list")],
                     limits=dict(can_boot=True, reasons=[], held=[{"pid": 42}]))
+                if "busy" in status:
+                    data.update(ready=True, checks=data["checks"][:1], phones=[
+                        dict(name="busy", model="iPhone 16", os="27.2", home=True,
+                             state="running", responsive=True, level="ok", detail="running")])
             elif name == "sim_devices":
                 assert args == {}
                 data = {"devices": [dict(name="qa", label="iPhone 16 · qa", installed=True,
-                                         path="/private/path", id="device-a64-qa", os="27.2")]}
+                                         path="/private/path", id="device-a64-qa", os="27.2"), *created],
+                        "models": ["iPhone 16", "iPad mini", "Apple TV 4K", "Apple Vision Pro (at 1080p)",
+                                   "Apple Watch Ultra 3 (49mm)"],
+                        "runtimes": ["watchOS 27.1 (24R99)"]}
+            elif name == "sim_add_device":
+                created.append(dict(name=args["name"], id="device-a64-watch", installed=True,
+                                    label=args["model"] + " · " + args["name"], os="watchOS 27.1"))
+                data = {"device": "/private/path"}
             elif name == "phones_list":
-                assert args == {}
+                assert args == {} or (wave2 and args == {"sample_cpu": False})
                 # The first running device is deliberately not the requested phone.
                 data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
                 for device in data["phones"]:
@@ -78,6 +131,17 @@ def serve():
                 data = dict(phone=target, stopped=True)
             elif target != "busy" and not (target == "qa" and state == "running"):
                 text, error = "No such running phone", True
+            elif name in ("sim_pause", "sim_resume"):
+                data = dict(phone=target, paused=name == "sim_pause")
+            elif name == "sim_crown":
+                data = dict(phone=target, delta=args["delta"])
+            elif name == "sim_button":
+                data = dict(phone=target, name=args["name"])
+            elif name == "exact_tap_and_wait":
+                assert wave2 and args["tap_label"] == label
+                label = "Confirmed ✓"
+                assert args["wait_label"] == label
+                data = dict(phone=target, elements=[dict(role="button", label=label)])
             elif name == "app_install":
                 path = Path(args["path"])
                 assert path.is_absolute() and path.exists()
@@ -106,15 +170,31 @@ def serve():
                                            pid=19, oid="btn", window="UIWindow")])
                 text = f'@e1 button "{label}"'
                 if changing:
+                    data["elements"].append(dict(role="button", label="Next ✓", ref="e2"))
+                    data["truncated"] = True
                     label, changing = "Saved", False
             elif name == "wait_for":
                 # The upstream tool accepts prefixes and substrings as well.
-                if args["target"].casefold() not in label.casefold():
+                if wave2 and args.get("exact"):
+                    assert args.get("json") is True
+                    if args["target"] not in (label, "submit"):
+                        text, error = "No exact match", True
+                    else:
+                        data = dict(phone=target, elements=[dict(role="button", label=label, id="submit", ref="e1")])
+                elif args["target"].casefold() not in label.casefold():
                     text, error = "Target missing", True
             elif name == "tap":
                 if args.get("x") == 42:
                     return  # The gesture was delivered, but its acknowledgement was lost.
-                if args.get("x") == 13:
+                if "exact_label" in args:
+                    assert exact_tap and args.get("after") == "none"
+                    assert args.get("hold_ms") == (35 if wave2 else 40)
+                    assert "target" not in args and "x" not in args and "y" not in args
+                    if args["exact_label"] != label:
+                        text, error = "no visible exact label", True
+                    else:
+                        label = "Confirmed ✓"
+                elif args.get("x") == 13:
                     text, error = "tap rejected by simulator", True
                 else:
                     assert args.get("target") == "@e1"
@@ -123,6 +203,11 @@ def serve():
                 assert args["text"] == "Screen ☃"
             elif name == "screenshot":
                 assert args.get("format", "png") == "png"
+                if resize:
+                    data = dict(phone=target, seq=7, native_width=390, native_height=844,
+                                unchanged=args.get("if_none_match") == 7)
+                else:
+                    assert "max_width" not in args and "if_none_match" not in args
             else:
                 text, error = f"Unexpected tool {name}", True
             result = {"content": [{"type": "text", "text": text}]}
@@ -132,7 +217,7 @@ def serve():
                 result["structuredContent"] = {"schema": 1, **data}
                 if name != "snapshot":
                     result["content"][0]["text"] = json.dumps(result["structuredContent"])
-            elif name == "screenshot":
+            if name == "screenshot" and not (data or {}).get("unchanged"):
                 result["content"].insert(0, {"type": "image", "mimeType": "image/png", "data": PNG})
         print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
 
@@ -153,11 +238,46 @@ class X86SimTest(unittest.TestCase):
         self.client = Agent("--studio", dict(
             HOME=temp.name, ANDROID_AVD_HOME=temp.name, ANDROID_HOME=temp.name, MOBILE_IDLE_PAUSE_SECS="0",
             MOBILE_RUNNER_HOME=temp.name, MOBILE_X86SIM_BIN=str(root / "mock tools/x86sim"),
+            MOBILE_ANDROID_UI_APK="0", MOBILE_ANDROID_UI_TAP="0",
             MOBILE_ANDROID_ADB_DIRECT="0", MOBILE_ANDROID_CONSOLE="1"))
         self.addCleanup(self.client.close)
 
     def calls(self):
         return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+
+    def test_optimized_profile_is_limited_to_the_registered_launcher(self):
+        config = self.root / "fork profile"
+        launcher = self.root / "mock tools" / "optimized launcher"
+        launcher.write_text('#!/bin/sh\nprintenv X86SIM_MOBILE_RUNNER || echo unset\n')
+        launcher.chmod(0o700)
+        env = dict(os.environ, HOME=str(self.root), MOBILE_RUNNER_HOME=str(config))
+        for key in ("MOBILE_X86SIM_BIN", "MOBILE_X86SIM_DISTRO", "X86SIM_MOBILE_RUNNER"):
+            env.pop(key, None)
+
+        def run(*args, **changes):
+            return subprocess.check_output([BINARY, *args], env={**env, **changes}, text=True,
+                                           timeout=10).strip()
+
+        setup = ("setup", "x86sim", "--use", str(launcher))
+        run(*setup, "--optimized")
+        self.assertEqual(run("x86sim", "version"), "1")
+        self.assertEqual(run("x86sim", "version", X86SIM_MOBILE_RUNNER="0"), "0")
+        alternate = launcher.with_name("another launcher")
+        alternate.symlink_to(launcher)
+        self.assertEqual(run("x86sim", "version", MOBILE_X86SIM_BIN=str(alternate)), "unset")
+        run(*setup)
+        self.assertEqual(run("x86sim", "version"), "unset")
+
+    def test_native_cli_passes_arguments_streams_and_status_through(self):
+        args = ["Apple TV 4K", "QA λ", "--option", "", "$(echo hello)"]
+        result = subprocess.run([BINARY, "x86sim", "example", *args], input=b"\0\xff",
+                                env=dict(os.environ, MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim")),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 7)
+        line, binary = result.stdout.split(b"\n", 1)
+        self.assertEqual(json.loads(line), args)
+        self.assertEqual(binary, b"\0\xff")
+        self.assertEqual(result.stderr, b"Example diagnostic\n")
 
     def ok(self, name, **args):
         response = self.client.tool(name, **args)
@@ -173,12 +293,28 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual(report["schema"], 1)
         self.assertEqual(report["checks"][0]["detail"], "CPU (lavapipe)")
         self.assertEqual(report["checks"][1]["fix"], "See x86sim runtime list")
+        self.assertEqual(report["diagnosis"]["phase"], "missing_runtime")
+        self.assertEqual(report["diagnosis"]["warnings"], ["GPU for phones"])
         self.assertEqual(report["phones"], [])
         self.assertEqual(report["limits"], {"can_boot": True, "reasons": []})
         self.assertNotIn("text", report)
         self.assertEqual(self.value("sessions"), [])
         self.assertEqual([name for _, name, _ in self.calls()],
                          ["initialize", "notifications/initialized", "host_check"])
+
+    def test_check_diagnoses_input_without_booting_or_resuming(self):
+        (self.root / "input_status.json").write_text(json.dumps({"busy": [
+            {"input": "down: /private/socket", "backboardd": True, "locked": False}]}))
+        report = self.value("check_x86sim")
+        self.assertTrue(report["ready"])
+        diagnosis = report["phones"][0]["diagnosis"]
+        self.assertEqual(diagnosis["phase"], "input_unavailable")
+        self.assertEqual(diagnosis["last_successful_phase"], "springboard")
+        self.assertFalse(diagnosis["interactive"])
+        self.assertNotIn("/private/socket", json.dumps(report))
+        self.assertEqual([name for _, name, _ in self.calls()],
+                         ["initialize", "notifications/initialized", "host_check", "phones_list"])
+        self.assertEqual(self.value("sessions"), [])
 
     def test_logs_remember_failed_launch_and_never_relaunch(self):
         self.ok("start_ios", x86sim="busy")
@@ -203,6 +339,67 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", path="test")["isError"])
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", device="test")["isError"])
         self.assertEqual(len(self.calls()), 3)
+
+    def test_create_and_catalog_keep_platforms_and_never_boot(self):
+        catalog = self.value("list_x86sim")
+        self.assertEqual(len(catalog["models"]), 5)
+        watch = "Apple Watch Ultra 3 (49mm)"
+        self.assertEqual(catalog["specs"][watch]["width"], 422)
+        self.assertEqual(catalog["specs"]["Apple Vision Pro (at 1080p)"]["platform"], "visionOS")
+        self.assertEqual(catalog["runtimes"], ["watchOS 27.1 (24R99)"])
+        for model, device in [(watch, "Qa"), (watch, "../test"), ("unknown", "Watch")]:
+            self.assertTrue(self.client.request("tools/call", {"name":"create_x86sim", "arguments":
+                            {"model":model, "name":device}})["isError"])
+        result = self.client.request("tools/call", {"name":"create_x86sim", "arguments":
+                    {"model":watch, "name":"Test watch λ", "runtime":"24R99"}})
+        row = json.loads(result["content"][0]["text"])
+        self.assertEqual(row["name"], "Test watch λ")
+        self.assertNotIn("path", row)
+        self.assertEqual([args for _, name, args in self.calls() if name == "sim_add_device"],
+                         [{"name":"Test watch λ", "model":watch, "ios":"24R99"}])
+        self.assertNotIn("sim_start", [name for _, name, _ in self.calls()])
+
+    def test_managed_actions_bind_to_target_and_restore_an_attached_device(self):
+        self.ok("start_ios", x86sim="busy", target="watch")
+        tools = self.value("x86sim_action", target="watch", tool="list")["tools"]
+        self.assertEqual([t["name"] for t in tools], ["sim_crown"])
+        self.assertNotIn("phone", tools[0]["inputSchema"]["properties"])
+        self.assertNotIn("device", tools[0]["inputSchema"]["properties"])
+        self.assertEqual(tools[0]["inputSchema"]["required"], ["delta"])
+        for tool, args in [("sim_crown", {"phone":"qa"}), ("sim_crown", {"device":"qa"}),
+                           ("sim_delete", {}), ("future_tool", {})]:
+            self.assertTrue(self.client.tool("x86sim_action", target="watch", tool=tool, arguments=args)["isError"])
+        result = self.value("x86sim_action", target="watch", tool="sim_crown", arguments={"delta":-12})
+        self.assertEqual(result["structuredContent"]["delta"], -12)
+        self.ok("pause_device", target="watch")
+        self.assertTrue(self.value("sessions")[0]["paused"])
+        self.ok("stop", target="watch")
+        self.assertEqual([(n,a) for _,n,a in self.calls() if n.startswith("sim_")],
+                         [("sim_crown",{"delta":-12,"phone":"busy"}), ("sim_pause",{"phone":"busy"}),
+                          ("sim_resume",{"phone":"busy"})])
+
+    def test_native_studio_api_checks_origin_and_keeps_one_connection(self):
+        base, token = self.client.studio_url().split("/#")
+        def post(data, **headers):
+            req = urllib.request.Request(base + "/x86sim", json.dumps(data).encode(), headers={
+                "X-Mobile-Token": token, "Content-Type":"application/json","Origin":base, **headers})
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return json.load(res)
+        for headers in [{"Origin":"https://example.test"}, {"X-Mobile-Token":"wrong"},
+                        {"X-Mobile-Actor":"mcp:guest"}, {"Content-Type":"text/plain"}]:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                post({"op":"tools"}, **headers)
+            self.assertEqual(caught.exception.code, 403)
+        self.assertFalse((self.root / "calls.jsonl").exists())
+        self.assertEqual(post({"op":"runtimes"})["runtimes"][0]["platform"], "watchos")
+        self.assertEqual(post({"op":"tools"})["tools"][-1]["name"], "future_tool")
+        with self.assertRaises(urllib.error.HTTPError):
+            post({"op":"call", "name":"unlisted", "arguments":{}})
+        action = {"op":"call", "name":"future_tool", "arguments":{"text":"Hello 🎛"}}
+        first = post(action)["structuredContent"]
+        self.assertEqual(first["args"], action["arguments"])
+        self.assertEqual(first["pid"], post(action)["structuredContent"]["pid"])
+        self.assertNotIn("unlisted", [n for _,n,_ in self.calls()])
 
     def test_local_xcode_and_ci_builds_are_forwarded_intact_once(self):
         self.ok("start_ios", x86sim="busy")
@@ -281,6 +478,142 @@ class X86SimTest(unittest.TestCase):
         self.assertNotIn("wait_for", names)
         self.assertNotIn("tap", names)
 
+    def test_matrix_projects_the_matching_frame_without_another_read(self):
+        self.ok("start_ios", x86sim="qa")
+        self.ok("launch", id="org.example.transition")
+        # The fixture advances immediately after the matching frame.
+        start = len(self.calls())
+        report = self.value("run_matrix", targets=["main"], snapshot={"offset": 1, "limit": 1},
+                            steps=[{"name": "wait_for", "arguments": {"label": "Not Saved"}}])
+        self.assertTrue(report["ok"], report)
+        page = report["results"][0]["snapshot"]
+        self.assertEqual(page["offset"], 1)
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["elements"], [{"role": "button", "label": "Next ✓", "action": True}])
+        self.assertEqual([name for _, name, _ in self.calls()[start:]], ["snapshot"])
+        self.assertEqual(self.value("snapshot")["elements"][0]["label"], "Saved")
+
+    def test_matrix_wait_never_supplies_a_tap_reference_or_survives_an_action(self):
+        self.ok("start_ios", x86sim="qa")
+        start = len(self.calls())
+        report = self.value("run_matrix", targets=["main"], snapshot={}, steps=[
+            {"name": "wait_for", "arguments": {"label": "Confirm"}},
+            {"name": "tap_element", "arguments": {"label": "Confirm"}},
+        ])
+        self.assertTrue(report["ok"], report)
+        page = report["results"][0]["snapshot"]
+        self.assertEqual(page["elements"][0]["label"], "Confirmed ✓")
+        self.assertEqual([name for _, name, _ in self.calls()[start:]],
+                         ["snapshot", "snapshot", "tap", "snapshot"])
+        report = self.value("run_matrix", targets=["main"], snapshot={"previous": page["tag"]},
+                            steps=[{"name": "wait_for", "arguments": {"label": "Confirmed ✓"}}])
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["results"][0]["snapshot"], {"tag": page["tag"], "unchanged": True})
+
+    def test_negotiated_tap_never_falls_back_to_a_second_gesture(self):
+        (self.root / "exact-tap").touch()
+        self.ok("start_ios", x86sim="qa")
+        self.assertTrue(self.client.tool("tap_element", label="Con")["isError"])
+        self.ok("tap_element", label="Confirm")
+        self.ok("wait_for", label="Confirmed ✓", timeout_ms=0)
+        self.ok("stop")
+        self.assertEqual([(n, a.get("exact_label")) for _, n, a in self.calls()
+                          if n in ("tap", "snapshot")],
+                         [("tap", "Con"), ("tap", "Confirm"), ("snapshot", None)])
+
+    def test_wave2_wait_and_tap_are_native_and_reuse_the_returned_screen(self):
+        (self.root / "wave2").touch()
+        self.ok("start_ios", x86sim="busy")
+        self.ok("tap_element", label="Confirm")
+        matrix = self.value("run_matrix", targets=["main"], snapshot={}, steps=[
+            {"name": "wait_for", "arguments": {"label": "Confirmed ✓", "poll_ms": 50}}])
+        self.assertTrue(matrix["ok"], matrix)
+        self.assertEqual(matrix["results"][0]["snapshot"]["elements"][0]["label"], "Confirmed ✓")
+        self.ok("stop")
+        calls = [(n, a) for _, n, a in self.calls() if n not in ("initialize", "notifications/initialized")]
+        self.assertEqual([n for n, _ in calls], ["phones_list", "tap", "wait_for"])
+        self.assertEqual(calls[0][1], {"sample_cpu": False})
+        self.assertEqual(calls[1][1]["exact_label"], "Confirm")
+        self.assertEqual(calls[2][1]["poll_ms"], 50)
+
+    def test_wave2_compound_action_uses_only_the_managed_phone(self):
+        (self.root / "wave2").touch()
+        self.ok("start_ios", x86sim="busy")
+        tools = self.value("x86sim_action", tool="list")["tools"]
+        self.assertIn("exact_tap_and_wait", [t["name"] for t in tools])
+        args = dict(tap_label="Confirm", wait_label="Confirmed ✓", json=True)
+        reply = self.value("x86sim_action", tool="exact_tap_and_wait", arguments=args)
+        self.assertEqual(reply["structuredContent"]["elements"][0]["label"], "Confirmed ✓")
+        self.ok("stop")
+        self.assertEqual([a for _, n, a in self.calls() if n == "exact_tap_and_wait"],
+                         [dict(args, phone="busy")])
+
+    def test_wave2_uses_standard_reference_taps_on_non_ios_devices(self):
+        (self.root / "wave2").touch()
+        (self.root / "input_status.json").write_text(json.dumps({"busy": [{"model": "Apple TV 4K"}]}))
+        self.ok("start_ios", x86sim="busy")
+        tools = self.value("x86sim_action", tool="list")["tools"]
+        self.assertNotIn("exact_tap_and_wait", [t["name"] for t in tools])
+        self.assertTrue(self.client.tool("x86sim_action", tool="exact_tap_and_wait")["isError"])
+        for key in ("home", "back", "enter"):
+            self.ok("press_key", key=key)
+        self.ok("tap_element", label="Confirm")
+        self.ok("wait_for", label="Confirmed ✓")
+        self.ok("stop")
+        self.assertEqual([a["name"] for _, n, a in self.calls() if n == "sim_button"],
+                         ["tv", "menu", "select"])
+        self.assertEqual([(n, a.get("target")) for _, n, a in self.calls()
+                          if n in ("tap", "snapshot", "wait_for")],
+                         [("snapshot", None), ("tap", "@e1"), ("snapshot", None)])
+
+    def test_attached_standby_device_returns_to_standby_on_detach(self):
+        (self.root / "input_status.json").write_text(json.dumps({"busy": [
+            {"paused": True}, {"paused": True}, {"paused": False}]}))
+        self.ok("start_ios", x86sim="busy")
+        self.assertFalse(self.value("sessions")[0]["paused"])
+        self.ok("stop")
+        self.assertEqual([n for _, n, _ in self.calls() if n.startswith("sim_")],
+                         ["sim_resume", "sim_pause"])
+
+    def test_read_only_discovery_reuses_one_mcp_process(self):
+        self.ok("list_x86sim")
+        self.ok("check_x86sim")
+        self.ok("list_x86sim")
+        self.assertEqual(len({pid for pid, _, _ in self.calls()}), 1)
+
+    def test_wave2_preview_negotiates_resize_and_conditional_capture_separately(self):
+        base, token = self.client.studio_url().split("/#")
+        (self.root / "wave2").touch()
+
+        def frame(width, previous=None):
+            payload = dict(target="main", live=True, max_width=width, previous=previous)
+            req = urllib.request.Request(base + "/preview", json.dumps(payload).encode(),
+                                         headers={"X-Mobile-Token": token, "Content-Type": "application/json",
+                                                  "Origin": base})
+            with urllib.request.urlopen(req, timeout=10) as res:
+                return res.status, res.headers, res.read()
+
+        self.ok("start_ios", x86sim="busy")
+        self.assertEqual(frame(256)[0], 200)
+        self.ok("stop")
+        # The pinned fork offers settle=false, but no max_width or if_none_match.
+        self.assertEqual([args for _, n, args in self.calls() if n == "screenshot"],
+                         [{"phone": "busy", "format": "png", "settle": False}])
+        (self.root / "conditional-previews").touch()
+        self.ok("start_ios", x86sim="busy")
+        status, headers, image = frame(256)
+        self.assertEqual(status, 200)
+        self.assertTrue(image.startswith(b"\x89PNG"))
+        tag = headers["X-Mobile-Frame"]
+        self.assertEqual(tag, "x86-7-256")
+        self.assertEqual(headers["X-Mobile-Width"], "390")
+        self.assertEqual(frame(256, tag)[0], 204)
+        self.assertEqual(frame(512, tag)[0], 200)
+        self.ok("stop")
+        self.assertEqual([a.get("if_none_match") for _, n, a in self.calls() if n == "screenshot"],
+                         [None, None, 7, None])
+        self.assertEqual([n for _, n, _ in self.calls()].count("tools/list"), 2)
+
     def test_persistent_session_and_exact_tap(self):
         self.ok("start_ios", x86sim="qa", target="phone")
         self.ok("wait_ready", target="phone")
@@ -340,5 +673,5 @@ if __name__ == "__main__":
     if Path(sys.argv[0]).name == "x86sim":
         serve()
     else:
-        from protocol import Agent
+        from protocol import Agent, BINARY
         unittest.main()

@@ -1,0 +1,35 @@
+#x86Dialog .sheet-body, #androidDialog .sheet-body { gap: 14px; padding: 14px 16px 22px; }
+#androidDialog .x86-stack > *, #androidDialog .field { min-width: 0; }
+#androidDialog .x86-stack select { width: 100%; }
+#androidDialog .x86-label { display: flex; align-items: center; gap: 6px; }
+#androidDialog .x86-tabs button { min-width: 0; }
+.x86-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.x86-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.x86-row .field { flex: 1 1 120px; }
+.x86-row .btn { max-width: 100%; }
+.x86-tabs { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-md); background: var(--hover); }
+.x86-tabs button {
+  flex: 1; min-height: 31px; border: 0; background: transparent; border-radius: var(--r-sm); color: var(--fg-muted);
+  font: 500 12px/16px var(--font); padding: 4px; cursor: pointer;
+}
+.x86-tabs button[aria-pressed="true"] { background: var(--seg-on); color: var(--fg); box-shadow: 0 1px 3px var(--line); }
+.x86-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.x86-copy { font: 400 12px/18px var(--font); color: var(--fg-muted); overflow-wrap: anywhere; }
+.x86-error { color: var(--danger, #ca4545); }
+.x86-copy:empty, .x86-stack:empty { display: none; }
+.x86-label { font: 600 13px/18px var(--font); margin: 4px 0 0; overflow-wrap: anywhere; }
+.x86-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+.x86-list details { border-bottom: 1px solid var(--line); }
+.x86-list details > summary { min-height: 38px; color: var(--fg); }
+.x86-list details[open] { padding-bottom: 14px; }
+.x86-list .disclosure-body { margin-top: 6px; gap: 9px; }
+.x86-stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.x86-stat { background: var(--hover); padding: 8px; border: 1px solid var(--line); border-radius: var(--r-md); font-size: 11px; color: var(--fg-muted); }
+.x86-stat strong { display: block; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--fg); margin-top: 4px; }
+.x86-spec { padding: 10px 12px; border-radius: var(--r-md); background: var(--accent-soft); color: var(--accent-text); }
+.x86-output { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; font: 12px/18px var(--mono); background: var(--hover); padding: 10px; border-radius: var(--r-md); user-select: text; }
+.x86-output img { max-width: 100%; }
+.x86-stack select { text-overflow: ellipsis; }
+.x86-stack .btn { white-space: normal; height: auto; min-height: 30px; overflow-wrap: anywhere; }
+.x86-stack .field textarea { min-height: 76px; }
+.x86-stack .x86-tabs button:hover { color: var(--accent-text); }

@@ -1,7 +1,7 @@
 //! Session discovery, previews and idle management. These paths must not
 //! queue behind a runner executing a matrix or booting a device.
 
-use super::{lock_watch, valid_target, Fleet, Slots, Watch, MAX_TARGETS};
+use super::{lock_watch, valid_target, Capabilities, Fleet, Slots, Watch, MAX_TARGETS};
 use crate::actions::Runner;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -10,6 +10,15 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sessions {
+    /// Include supported tools, engine restrictions and action discovery hints.
+    /// This reads only local session metadata and never wakes a device.
+    #[serde(default)]
+    pub(super) capabilities: bool,
+}
 
 /// Whether a slot is a session as `sessions` lists it: it has a device, or a
 /// call such as a boot holds it. Never waits for a busy runner.
@@ -54,7 +63,7 @@ impl SessionView {
         })
     }
 
-    fn row(self, name: &str, watch: &Watch) -> Value {
+    fn row(self, name: &str, watch: &Watch, capabilities: bool) -> Value {
         let mut row = json!({
             "target": name,
             "engine": self.engine,
@@ -76,6 +85,11 @@ impl SessionView {
         // A new device under this name has a new number, also while Busy.
         if let Some(session) = watch.sessions.get(name) {
             row["session"] = json!(session.id);
+        }
+        if capabilities {
+            row["capabilities"] =
+                Capabilities::new(self.engine, self.serial.as_deref(), watch.has_guest(name))
+                    .describe();
         }
         watch.annotate(&mut row, name, self.paused);
         row
@@ -183,7 +197,13 @@ impl Fleet {
         Ok(watch.awake.iter().cloned().collect())
     }
 
-    pub fn preview(&self, target: &str, live: bool) -> Result<Option<crate::capture::Frame>> {
+    pub fn preview_since(
+        &self,
+        target: &str,
+        live: bool,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<Option<crate::capture::Frame>> {
         let slot = self.slots.lock().unwrap().get(target).cloned();
         let Some(slot) = slot else { return Ok(None) };
         let Ok(mut runner) = slot.try_lock() else {
@@ -192,10 +212,15 @@ impl Fleet {
         if runner.is_paused() || runner.engine().is_none() {
             return Ok(None);
         }
-        Ok(Some(runner.preview(live)?))
+        Ok(Some(runner.preview_since(live, max_width, previous)?))
     }
 
-    pub fn sessions(&self) -> Value {
+    #[cfg(test)]
+    pub(super) fn sessions(&self) -> Value {
+        self.session_rows(false)
+    }
+
+    pub(super) fn session_rows(&self, capabilities: bool) -> Value {
         let slots = self.slots.lock().unwrap();
         // Progress comes from the watch, so a runner locked by a matrix still
         // shows it. try_lock never waits while the watch is held.
@@ -203,7 +228,9 @@ impl Fleet {
         watch.prune(Instant::now());
         let rows: Vec<Value> = slots
             .iter()
-            .filter_map(|(name, slot)| Some(SessionView::read(slot)?.row(name, &watch)))
+            .filter_map(|(name, slot)| {
+                Some(SessionView::read(slot)?.row(name, &watch, capabilities))
+            })
             .collect();
         // Keep-awake ends with the session, and marks never outlive a slot.
         let live: BTreeSet<&str> = rows.iter().filter_map(|r| r["target"].as_str()).collect();

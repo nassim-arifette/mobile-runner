@@ -5,7 +5,7 @@ use super::{
     sessions::sweep,
 };
 use anyhow::bail;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 impl Fleet {
     /// Adds an empty slot, which a test can lock to stand for a busy device.
@@ -41,7 +41,7 @@ impl Fleet {
             };
             let mut child = command.spawn().unwrap();
             child.wait().unwrap();
-            crate::proc::OwnedChild(child)
+            crate::proc::OwnedChild::from_child(child)
         });
         Runner::test_android(crate::android::Android::test(serial, paused, owned))
     }
@@ -690,6 +690,203 @@ fn sessions_tell_attached_android_devices_from_started_ones() {
         .find(|r| r["target"] == "busy");
     assert!(busy_row.unwrap().get("attached").is_none());
     drop(lock);
+}
+
+#[test]
+fn session_capabilities_are_optional_and_do_not_probe_devices() {
+    let fleet = Fleet::default();
+    let emulator = fleet.test_runner("a", android("emulator-5554", true, false));
+    fleet.test_runner("b", android("R5CT1234", false, false));
+    assert!(fleet.sessions()[0].get("capabilities").is_none());
+    let list = || {
+        let Ok(Reply::Text(text)) = fleet.call("sessions", json!({"capabilities":true})) else {
+            panic!("expected session metadata")
+        };
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let rows = list();
+    for (i, is_emulator) in [(0, true), (1, false)] {
+        let caps = &rows[i]["capabilities"];
+        assert_eq!(caps["available"], true);
+        assert_eq!(caps["android_action"]["emulator"], is_emulator);
+        assert_eq!(caps["android_action"]["discover"]["action"], "list");
+        let names = caps["tools"].as_array().unwrap();
+        assert_eq!(names.contains(&json!("pause_device")), is_emulator);
+        assert!(!names.contains(&json!("x86sim_action")));
+        assert!(names.contains(&json!("snapshot")));
+    }
+    let locked = emulator.lock().unwrap();
+    assert!(locked.is_paused());
+    let busy = list();
+    assert_eq!(busy[0]["session"], rows[0]["session"]);
+    assert_eq!(busy[0]["capabilities"]["available"], false);
+    assert_eq!(busy[0]["capabilities"]["tools"], json!([]));
+    drop(locked);
+    for args in [
+        json!({"capabilities":1}),
+        json!({"unsupported":true}),
+        json!([true]),
+    ] {
+        let err = fleet.call("sessions", args).err().unwrap();
+        assert_eq!(tool_error::code(&err), Some("INVALID_ARGUMENT"));
+    }
+}
+
+#[test]
+fn engine_capabilities_do_not_promise_tools_without_a_guest_channel() {
+    let catalog = catalog();
+    for (engine, guest) in [
+        ("vphone", false),
+        ("vphone", true),
+        ("x86Sim", false),
+        ("Android", false),
+        ("Appium", false),
+        ("isim", false),
+    ] {
+        let caps = Capabilities::new(engine, None, guest).describe();
+        let tools = caps["tools"].as_array().unwrap();
+        for name in tools {
+            let tool = catalog
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == *name)
+                .unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["session"]["minimum"], 1,
+                "{name}"
+            );
+        }
+        assert_eq!(tools.contains(&json!("vphone_apps")), guest);
+        assert_eq!(
+            tools.contains(&json!("snapshot")),
+            engine != "vphone" || guest
+        );
+        assert_eq!(
+            tools.contains(&json!("source")),
+            matches!(engine, "Android" | "Appium")
+        );
+        assert_eq!(tools.contains(&json!("x86sim_action")), engine == "x86Sim");
+    }
+    let props = |name| {
+        &catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["inputSchema"]["properties"]
+    };
+    assert_eq!(props("sessions")["capabilities"]["type"], "boolean");
+    assert!(props("run_matrix").get("sessions").is_some());
+    assert_eq!(props("run_matrix")["preflight"]["type"], "boolean");
+    for name in [
+        "devices",
+        "sessions",
+        "start_android",
+        "attach_android",
+        "start_pair",
+        "run_matrix",
+    ] {
+        assert!(props(name).get("session").is_none());
+    }
+}
+
+#[test]
+fn a_stale_session_cannot_resume_inspect_or_stop_the_replacement() {
+    let fleet = Fleet::default();
+    fleet.test_runner("main", android("R5CT1234", false, false));
+    let old = fleet.session_id("main").unwrap();
+    fleet.call("stop", json!({"session": old})).unwrap();
+    let error = fleet.call("stop", json!({"session": old})).err().unwrap();
+    assert_eq!(tool_error::code(&error), Some("NO_SESSION"));
+    let slot = fleet.test_runner("main", android("emulator-5554", true, false));
+    let current = fleet.session_id("main").unwrap();
+    let guard = |_: &str, _: bool| -> Result<Access> {
+        panic!("the call reached the gate before checking its session")
+    };
+    for name in ["stop", "tap", "snapshot", "android_action", "resume_device"] {
+        let e = fleet
+            .dispatch(name, json!({"session": old}), Some(&guard))
+            .err()
+            .unwrap();
+        assert_eq!(tool_error::code(&e), Some("SESSION_CHANGED"));
+    }
+    for id in [json!(null), json!("1"), json!(-1), json!(0), json!(1.5)] {
+        let e = fleet
+            .dispatch("stop", json!({"session": id}), Some(&guard))
+            .err()
+            .unwrap();
+        assert_eq!(tool_error::code(&e), Some("INVALID_ARGUMENT"));
+    }
+    assert!(slot.lock().unwrap().is_paused());
+    assert_eq!(fleet.session_id("main"), Some(current));
+    fleet.call("stop", json!({"session": current})).unwrap();
+    assert!(!fleet.has_session("main"));
+}
+
+#[test]
+fn a_queued_call_checks_the_session_after_acquiring_the_target_lock() {
+    let fleet = Fleet::default();
+    let slot = fleet.test_runner("main", android("USB1", false, false));
+    let id = fleet.session_id("main").unwrap();
+    let mut current = slot.lock().unwrap();
+    let waiting = std::thread::spawn({
+        let fleet = fleet.clone();
+        move || fleet.call("stop", json!({"session":id}))
+    });
+    // The worker has obtained the same slot and is blocked on its runner.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&slot) < 3 && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(Arc::strong_count(&slot), 3);
+    *current = android("USB2", false, false);
+    fleet.watch().begin_session("main");
+    drop(current);
+    let e = waiting.join().unwrap().err().unwrap();
+    assert_eq!(tool_error::code(&e), Some("SESSION_CHANGED"));
+    assert_eq!(fleet.sessions()[0]["serial"], "USB2");
+}
+
+#[test]
+fn matrix_preflight_checks_every_target_before_the_first_step() {
+    let fleet = Fleet::default();
+    fleet.test_runner("a", android("emulator-5554", true, false));
+    fleet.test_runner("b", android("USB2", false, false));
+    let reject = |step: Value, sessions: Value| {
+        let args = json!({
+            "targets":["a","b"], "preflight":true, "sessions":sessions,
+            "steps":[{"name":"tap_and_observe", "arguments":{"label":"Next"}, "only":["a"]},step]
+        });
+        let e = fleet
+            .dispatch(
+                "run_matrix",
+                args,
+                Some(&|_, _| panic!("matrix preflight must finish before the first gate")),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(fleet.matrix_status()["targets"], json!({}));
+        assert_eq!(fleet.sessions()[0]["paused"], true);
+        e
+    };
+    for (tool, args) in [
+        ("tap", json!({"x":1})),
+        ("type_text", json!({"text":"東京"})),
+        ("press_key", json!({"key":"lock"})),
+    ] {
+        let e = reject(
+            json!({"name":tool, "arguments":args, "only":["b"]}),
+            json!({}),
+        );
+        assert_eq!(tool_error::code(&e), Some("INVALID_ARGUMENT"));
+        assert!(e.to_string().contains("step 2"), "{e}");
+    }
+    let err = reject(
+        json!({"name":"tap", "arguments":{"x":1,"y":1}}),
+        json!({"b":9999}),
+    );
+    assert_eq!(tool_error::code(&err), Some("SESSION_CHANGED"));
 }
 
 #[test]

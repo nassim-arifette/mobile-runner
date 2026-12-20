@@ -2,27 +2,26 @@
 
 use super::MAX_HEADER_BYTES;
 use anyhow::{bail, ensure, Context, Result};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const UPLOAD_CHUNK: usize = 256 * 1024;
 
 pub(super) fn post_rpc(
-    s: &mut (impl Read + Write),
+    s: &mut BufReader<impl Read + Write>,
     method: &str,
     payload: &[u8],
     limit: usize,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, bool)> {
     // Never half-close the write side: vphoned drops half-closed connections before replying.
     let mut packet = format!(
-        "POST /v1/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST /v1/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         payload.len()
     ).into_bytes();
     packet.extend_from_slice(payload);
-    s.write_all(&packet)?;
-    s.flush()?;
-    read_http_response(s, limit)
-        .with_context(|| format!("waiting for vphoned response to {method}"))
+    s.get_mut().write_all(&packet)?;
+    s.get_mut().flush()?;
+    read_response(s, limit).with_context(|| format!("waiting for vphoned response to {method}"))
 }
 
 pub(super) fn upload(
@@ -53,7 +52,10 @@ fn percent_encode(s: &str) -> String {
 }
 
 fn read_http_response(s: &mut dyn Read, limit: usize) -> Result<Vec<u8>> {
-    let mut s = BufReader::new(s);
+    read_response(&mut BufReader::new(s), limit).map(|(body, _)| body)
+}
+
+fn read_response(s: &mut BufReader<impl Read>, limit: usize) -> Result<(Vec<u8>, bool)> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         ensure!(
@@ -64,9 +66,16 @@ fn read_http_response(s: &mut dyn Read, limit: usize) -> Result<Vec<u8>> {
             .by_ref()
             .take((MAX_HEADER_BYTES - head.len()) as u64)
             .read_until(b'\n', &mut head)?;
+        if bytes == 0 && head.is_empty() {
+            return Err(std::io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "incomplete HTTP response headers from vphoned",
+            )
+            .into());
+        }
         ensure!(bytes != 0, "incomplete HTTP response headers from vphoned");
     }
-    let (status, len) = parse_headers(&head)?;
+    let (status, len, keep_alive) = parse_headers(&head)?;
     ensure!(
         len <= limit,
         "vphoned response exceeds remaining budget of {limit} bytes"
@@ -80,10 +89,10 @@ fn read_http_response(s: &mut dyn Read, limit: usize) -> Result<Vec<u8>> {
             String::from_utf8_lossy(&body[..body.len().min(1024)]).trim()
         );
     }
-    Ok(body)
+    Ok((body, keep_alive && s.buffer().is_empty()))
 }
 
-fn parse_headers(head: &[u8]) -> Result<(u16, usize)> {
+fn parse_headers(head: &[u8]) -> Result<(u16, usize, bool)> {
     let header_str = std::str::from_utf8(head).context("non-UTF8 HTTP headers from vphoned")?;
     let mut lines = header_str.split("\r\n");
     let status_line = lines.next().context("missing HTTP status line")?;
@@ -94,6 +103,9 @@ fn parse_headers(head: &[u8]) -> Result<(u16, usize)> {
         .parse()
         .context("invalid HTTP status code")?;
     let mut content_length: Option<usize> = None;
+    // Earlier bridges omit Connection, then close after each response.
+    let mut keep_alive = false;
+    let mut close = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
@@ -102,11 +114,18 @@ fn parse_headers(head: &[u8]) -> Result<(u16, usize)> {
                     "duplicate Content-Length from vphoned"
                 );
                 content_length = Some(v.trim().parse().context("invalid Content-Length")?);
+            } else if k.eq_ignore_ascii_case("connection") {
+                for token in v.split(',').map(str::trim) {
+                    keep_alive |= token.eq_ignore_ascii_case("keep-alive");
+                    close |= token.eq_ignore_ascii_case("close");
+                }
+            } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                bail!("unsupported Transfer-Encoding from vphoned");
             }
         }
     }
     let len = content_length.context("missing Content-Length from vphoned")?;
-    Ok((status, len))
+    Ok((status, len, keep_alive && !close))
 }
 
 // The vphoned bridge needs Content-Length up front. Keep disk and socket I/O in
@@ -168,6 +187,25 @@ mod tests {
             before.writes, after.writes
         );
         assert!(stream_upload(&b"bad"[..], std::io::sink(), 4).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pool_only_an_explicit_idle_keep_alive_stream() -> Result<()> {
+        for (headers, extra, expected) in [
+            ("", "", false),
+            ("Connection: Keep-Alive\r\n", "", true),
+            ("Connection: keep-alive\r\n", "excess", false),
+            ("Connection: close\r\nConnection: keep-alive\r\n", "", false),
+            ("Connection: keep-alive, close\r\n", "", false),
+            ("Connection: not-keep-alive\r\n", "", false),
+        ] {
+            let response =
+                format!("HTTP/1.1 200 OK\r\n{headers}Content-Length: 2\r\n\r\n{{}}{extra}");
+            let (body, reusable) = read_response(&mut BufReader::new(response.as_bytes()), 2)?;
+            assert_eq!(body, b"{}");
+            assert_eq!(reusable, expected);
+        }
         Ok(())
     }
 

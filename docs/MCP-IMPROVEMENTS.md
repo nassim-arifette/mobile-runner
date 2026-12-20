@@ -1,0 +1,118 @@
+# Mobile Runner MCP tools and improvement priorities
+
+## Using the managed server
+
+Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tools/list`. The managed server offers **50 tools**, all with input schemas and behavior hints. **40 tools** also publish an `outputSchema` and return `structuredContent` alongside the original text. The 2024-11-05 protocol retains text and PNG responses without those extra fields. Screenshots remain inline PNGs in every version.
+
+### Discover a device and protect the next action
+
+Call `sessions` with `{"capabilities":true}`. An empty server returns `{"sessions":[]}` in structured data and `[]` in text. Each live row includes the target name and a numeric session. Check `capabilities.tools`, `capabilities.limits` and any `press_key.keys`. If `capabilities.available` is false, check again when the device is free. Discovery reads session metadata and leaves paused devices asleep.
+
+Use the returned `target` and `session` together on subsequent calls, including `stop`. A name can be reused after a device is closed. The server checks the number while holding the device lock. After reconnecting or restarting Studio, fetch fresh numbers. They are scoped to one running server.
+
+The examples below show the `params` for individual `tools/call` requests. Replace the sample target names, session numbers and UI fields with values from your own server.
+
+```json
+{"name":"snapshot","arguments":{"target":"pixel","session":17,"selector":{"actionable":true},"limit":30}}
+```
+
+Filters combine exact `id`, `label`, `value`, `role`, `actionable` and `focused` criteria. Role matching ignores ASCII case. Filtering precedes pagination. On `tap_element` and `tap_and_observe`, `selector` requires one visible match by default. A disabled element or an ambiguous result stops the tap. Narrow the selector or choose an explicit zero-based `occurrence`. Use `strict:false` only when the first match is acceptable. On vphone, use a label or pixel coordinates for taps.
+
+### Find an item and confirm an action
+
+```json
+{"name":"scroll_until","arguments":{"target":"pixel","session":17,"selector":{"id":"checkout"},"x":480,"y":1400,"to_x":480,"to_y":420,"max_swipes":4,"timeout_ms":8000}}
+```
+
+Choose gesture coordinates in screenshot pixels inside the scrollable area. The tool checks the current screen first, never taps, and returns `found`, `swipes`, `reason`, `observation` and the last successful `snapshot`. The stop reasons are `matched`, `unchanged`, `max_swipes`, `timeout` and `observation_error`. An unchanged visible tree is a useful stopping signal even when a list has no explicit end marker. Defaults are five swipes, 300 ms per swipe and a 10 s search budget. Limits are 20 swipes and 60 s. With `max_swipes:0` the tool only inspects the current screen. Outstanding driver reads may finish after the deadline.
+
+```json
+{"name":"tap_and_observe","arguments":{"target":"pixel","session":17,"selector":{"id":"checkout","role":"button"},"expect":{"visible":{"id":"order_confirmation"}},"timeout_ms":8000}}
+```
+
+Check `tapped` and `matched` separately. A spinner can change the screen before the confirmation appears. After an acknowledged tap, a timeout or lost read yields `tapped:true` with `observation_error`. Continue with `wait_for` or inspect the current screen. Never repeat the tap solely because the confirmation was lost.
+
+```json
+{"name":"wait_for","arguments":{"target":"pixel","session":17,"expect":{"absent":{"id":"progress"}},"timeout_ms":5000}}
+```
+
+Use one of `visible`, `absent`, `enabled` or `disabled` per expectation. A `value` filter can check an exact state. The probe checks the visible tree independently of page size. An incomplete tree cannot prove absence. A failed `wait_for` deadline returns `EXPECTATION_TIMEOUT`.
+
+### Use platform controls
+
+On Android, request `android_action` with `action` set to `list`. Each entry in `actions` includes an `inputSchema` for its `arguments` object. The emulator exposes up to 72 controls. Physical devices exclude emulator-only operations. Older callers can keep sending a `value` string instead of `arguments`.
+
+```json
+{"name":"android_action","arguments":{"target":"pixel","session":17,"action":"gps","arguments":{"latitude":48.85,"longitude":2.35}}}
+```
+
+On x86Sim, request `x86sim_action` with `tool` set to `list`. The managed server binds the phone to the session. Pass only the fields advertised for that tool. Both platform catalogs are available while paused.
+
+```json
+{"name":"x86sim_action","arguments":{"target":"iphone","session":18,"tool":"list"}}
+```
+
+Use `check_x86sim` before troubleshooting boot. Review `diagnosis.failed_checks`, `warnings` and `next_check`, then inspect the selected phone's `diagnosis`. Host checks can warn about a memory limit even when a running phone has a working display and input. Unknown observations are `null`. Check the desired app with `wait_for` after the phone becomes interactive.
+
+### Run a check across devices
+
+```json
+{"name":"run_matrix","arguments":{"targets":["pixel","iphone"],"sessions":{"pixel":17,"iphone":18},"preflight":true,"steps":[{"name":"wait_for","arguments":{"expect":{"visible":{"label":"Welcome"}},"timeout_ms":5000}}]}}
+```
+
+**Preflight validates and then runs the steps.** It checks arguments and known platform restrictions for all targets before starting, then pins the observed sessions. It cannot predict an app's state or guarantee the driver will remain connected. Inspect `results` for each target's outcome. A failed `tap_and_observe` expectation stops that target's sequence. Use `only` to scope a step to selected targets.
+
+### Recover from a failed call
+
+When `isError` is true, read `structuredContent.error` on modern clients. It carries `code`, `target`, `phase`, `effect` and `retryable`. The text contains the human-readable detail. The effect refers to the requested operation.
+
+| Code | Recovery |
+|---|---|
+| `NO_SESSION`, `SESSION_CHANGED` | Read `sessions` again and verify the intended device before acting. |
+| `AMBIGUOUS_SELECTOR`, `ELEMENT_NOT_FOUND`, `ELEMENT_DISABLED` | Inspect a fresh snapshot and refine the filter or wait for the control. |
+| `INVALID_ARGUMENT`, `UNSUPPORTED_OPERATION` | Check the tool schema and target capabilities. |
+| `MANUAL_CONTROL` | Wait until the person releases the device in Studio. |
+| `STUDIO_BUSY` | Retry after a delay when `retryable` is true. |
+| `EXECUTION_FAILED` | If `effect` is `unknown`, inspect the device before taking further action. A lost reply can follow an accepted action. |
+
+## Improvement tracker
+
+The original 15 priorities below include future acceptance tests. The status column distinguishes shipped behavior from remaining work. Partial items still need short-lived references and parent filters (3), a matching Android boot diagnosis (5), container detection (6), simulation steps in matrices (9), or snapshot deltas (11).
+
+## P0 · Make actions dependable
+
+| # | Status | Goal | What the agent gains | Acceptance test |
+|---|---|---|---|---|
+| 1 | Available | Add optional `capabilities` to each `sessions` row, alongside its session identifier | Discover supported operations, argument schemas, engine restrictions and reasons for unavailable actions. Distinguish managed tools from native-only tools. | An attached Android phone excludes emulator GPS simulation. A Wear OS emulator advertises rotary input when supported. A paused session remains paused during discovery. |
+| 2 | Available | Add `outputSchema`, `structuredContent` and typed errors | Preserve existing text while returning stable fields such as `code`, `phase`, `target`, `retryable` and `effect`. Start with `sessions`, `snapshot` and `run_matrix`. | A missing target produces `NO_SESSION`. A dropped connection after a tap produces `effect: unknown` and no automatic replay. An old client still gets its text or PNG. |
+| 3 | Partial | Extend `snapshot` and `tap_element` with selectors and short-lived references | Select by ID, role, label, parent or explicit occurrence. Bind references to the session and observed screen. Offer a strict mode for ambiguous matches. | On a list with two “Delete” buttons, strict mode reports two candidates. A reference captured before a reorder or reconnect cannot delete the wrong row. |
+| 4 | Available | Add `expect` to `tap_and_observe` and `wait_for` | Check a meaningful outcome such as an element appearing, disappearing, becoming enabled or changing value. Preserve separate action and observation results. | A tap starts a spinner. Only the expected confirmation completes the step. On timeout, report the last observation and perform exactly one tap. |
+| 5 | Partial | Extend `wait_ready` and add a read-only boot diagnosis to `check_x86sim` and Android startup reports | Separate missing image, insufficient memory, process start, home screen, input availability and app readiness. Report the last successful phase and a suggested check. | A running process with an unresponsive input service never qualifies as interactive. A missing runtime is reported before a long wait. No reset, download or reboot occurs during diagnosis. |
+
+The [MCP tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) describes structured results and compatibility with text clients. Use object envelopes for lists and accurate annotations for operations with predictable effects. An action dispatcher that can mutate a device must not be advertised as read-only.
+
+## P1 · Reduce round trips during real tests
+
+| # | Status | Goal | What the agent gains | Acceptance test |
+|---|---|---|---|---|
+| 6 | Partial | Add `scroll_until` | Search a list in a specified container with a direction, deadline, gesture cap and end-of-list detection. | Stop when the requested item appears or the list stops moving. Return the item reference and gesture count. |
+| 7 | Planned | Add `fill_form` | Resolve fields, clear or replace text, support Unicode where available and verify each ordinary value. Keep secure input out of returned data and logs. | Enter “Zoë García” and “東京” unchanged on a supported backend. Report unsupported input before changing a field. Never echo a password. |
+| 8 | Available | Add typed `arguments` to `android_action` and normalize discovery with `x86sim_action` | Replace guesswork around strings such as GPS coordinates and sensor triples. Keep the existing Android `value` format for old clients. | The agent discovers latitude and longitude ranges, submits numbers and gets a field-specific error for invalid values before dispatch. |
+| 9 | Partial | Extend `run_matrix` with preflight and assertions | Validate every step against each target before acting. Support `tap_and_observe`, typed conditions and explicitly allowed simulation actions. Reuse `only` for platform differences. | An unsupported watch operation is caught before any other target is modified. An assertion failure identifies the target, step, expected state and observed state. |
+| 10 | Planned | Expose progress and cooperative cancellation to MCP clients | Surface boot, image installation and matrix progress outside Studio. Stop at a safe boundary and report completed work. | Cancelling after step 3 prevents step 4, leaves attached devices online and reports any action still in flight. |
+| 11 | Partial | Add `snapshot` filters and an optional delta mode | Request only actionable elements, a subtree, or added, removed and changed elements since a previous tag. | Changing one cart quantity returns the single change. An expired baseline yields a documented full snapshot. Preserve the existing `unchanged` behavior. |
+
+For long calls, follow the negotiated MCP version for [progress](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress) and [cancellation](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation). Reserve cancellation for work the implementation can actually stop.
+
+## P2 · Explain failures and compare platforms
+
+| # | Status | Goal | What the agent gains | Acceptance test |
+|---|---|---|---|---|
+| 12 | Planned | Add `device_stats` and `diagnose_failure` | Combine Android and x86Sim metrics, foreground app, last successful step, failure screenshot and optional scoped logs. Label guest and host measurements separately. | An app crash and a missing element produce different reports. Missing measurements stay null. Logs remain opt-in. |
+| 13 | Planned | Add `compare_screens` | Compare semantic labels, control states and relative layout between Android and Apple. Use masked pixel differences for a same-device baseline. | A missing checkout button is flagged across platforms even with different screen sizes. A clock change inside an ignored area is skipped. |
+| 14 | Planned | Add scoped test conditions to `run_matrix` | Set supported conditions such as GPS, network speed, battery or theme for a test and restore the previous values where the backend permits. | A failed test runs cleanup and reports every setting it could not restore. Conditions without a reliable reset require explicit opt-in or a disposable target. |
+| 15 | Available | Add a session guard to managed mutations | Let an agent supply the expected session number when acting on a named target. Reuse Studio’s existing matrix session checks. | Reusing the name `pixel-1` for another device invalidates a queued tap and returns `SESSION_CHANGED`. |
+
+## Regression checks
+
+Record MCP calls per successful flow, response bytes, median and p95 completion time, incorrect selections, duplicate taps and failures with a usable diagnosis. Require zero duplicate taps and zero actions on a replaced session in the fault-injection tests. Compare latency only on the same host, image and boot state.

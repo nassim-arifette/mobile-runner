@@ -14,6 +14,38 @@ pub enum Engine {
 pub struct Installation {
     pub bin: String,
     pub distro: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    optimized: Option<bool>,
+}
+
+impl Installation {
+    /// Keep the optimization profile specific to the selected x86Sim launcher.
+    /// WSL does not inherit arbitrary Windows environment variables.
+    pub fn x86sim_command(&self) -> Result<Command> {
+        let profile = match env::var("X86SIM_MOBILE_RUNNER").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            Err(env::VarError::NotPresent) => self.optimized,
+            _ => anyhow::bail!("X86SIM_MOBILE_RUNNER must be 0 or 1"),
+        };
+        let Some(enabled) = profile else {
+            return command(self.distro.as_deref(), &self.bin);
+        };
+        let value = if enabled { "1" } else { "0" };
+        #[cfg(windows)]
+        {
+            let mut cmd = command(self.distro.as_deref(), "/usr/bin/env")?;
+            cmd.arg(format!("X86SIM_MOBILE_RUNNER={value}"))
+                .arg(&self.bin);
+            Ok(cmd)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new(&self.bin);
+            cmd.env("X86SIM_MOBILE_RUNNER", value);
+            Ok(cmd)
+        }
+    }
 }
 
 impl Engine {
@@ -38,9 +70,15 @@ impl Engine {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if let Ok(distro) = env::var(self.variable("DISTRO")) {
+            if saved.distro.as_ref() != Some(&distro) {
+                saved.optimized = None;
+            }
             saved.distro = Some(distro);
         }
         if let Ok(bin) = env::var(self.variable("BIN")) {
+            if saved.bin != bin {
+                saved.optimized = None;
+            }
             saved.bin = bin;
         }
         saved
@@ -82,6 +120,9 @@ impl Engine {
             cfg!(any(windows, target_os = "linux")),
             "{name} requires Linux or WSL2"
         );
+        let optimized = matches!(self, Self::X86Sim)
+            && matches!(args, [flag, _, profile] if flag == "--use" && profile == "--optimized");
+        let args = if optimized { &args[..2] } else { args };
         let (archive, existing) = match args {
             [] => (None, None),
             [flag, bin] if flag == "--use" => (None, Some(bin)),
@@ -146,10 +187,17 @@ impl Engine {
             path
         };
         fs::create_dir_all(proc::home())?;
-        let install = Installation { bin, distro };
+        let install = Installation {
+            bin,
+            distro,
+            optimized: optimized.then_some(true),
+        };
         let mut tmp = tempfile::NamedTempFile::new_in(proc::home())?;
         serde_json::to_writer(&mut tmp, &install)?;
         tmp.persist(self.settings())?;
+        if optimized {
+            println!("Enabled the x86Sim fork's Mobile Runner profile. Reconfigure without --optimized to disable it.");
+        }
         println!(
             "Configured {name} at {}. Restart Studio to use it.",
             install.bin

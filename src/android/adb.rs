@@ -99,7 +99,7 @@ impl Android {
 // ADB's smart socket runs on the host. A shell v2 request consumes one
 // connection, but avoids spawning adb and its two pipe readers for each poll,
 // gesture and screenshot. Keep the SDK client for non-local transports.
-fn local_adb_port() -> Option<u16> {
+pub(super) fn local_adb_port() -> Option<u16> {
     if std::env::var("MOBILE_ANDROID_ADB_DIRECT").as_deref() == Ok("0")
         || std::env::var_os("ANDROID_ADB_SERVER_ADDRESS").is_some()
     {

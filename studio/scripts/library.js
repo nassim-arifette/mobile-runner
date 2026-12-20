@@ -109,9 +109,15 @@ function catalogItems() {
         startDevice("boot_vphone", { path: vm.path, target: nextName("vphone") }, vm.name, label),
     });
   }
-  const phone = discovered.x86simPhone;
-  if (discovered.x86sim && phone &&
-      !sessions.some((c) => c.engine === "x86Sim" && c.profile === phone)) {
+  const inventory = x86.inventory?.phones || [];
+  const savedApple = new Set(inventory.filter(xUsable).map((d) => d.name));
+  if (!x86.inventory) {
+    if (discovered.x86simPhone) savedApple.add(discovered.x86simPhone);
+    if (prefs.data.lastX86Sim) savedApple.add(prefs.data.lastX86Sim);
+  }
+  if (discovered.x86sim) for (const phone of savedApple) {
+    if (sessions.some((c) => c.engine === "x86Sim" && c.profile === phone)) continue;
+    const model = inventory.find((d) => d.name === phone)?.model;
     saved.push({
       kind: "saved",
       startKey: phone,
@@ -119,8 +125,9 @@ function catalogItems() {
       defaultName: phone,
       name: storedName("x86sim:" + phone) || phone,
       ios: true,
-      version: "Simulator",
-      sub: $("x86simBackend").textContent,
+      x86sim: true,
+      version: model ? xPlatform(model) : "Simulator",
+      sub: model ? model + " · x86Sim" : $("x86simBackend").textContent,
       hint: [phone, $("x86simBackend").textContent].join(" · "),
       tag: phone,
       engine: $("x86simBackend").textContent,
@@ -366,16 +373,22 @@ function renderCatalog() {
   renderDeviceTabs();
   markPresence();
 }
-// The stage when nothing runs: checking, couldn't check, first run, or
-// up to three one-click starts. No illustration, one clear next step.
+const homeX86 = pickRow({
+  icon: "apple", title: "Apple simulators · x86Sim",
+  sub: "Choose or create a simulator to run here", action: "Choose",
+  run: () => openX86("Devices", "", null, homeX86),
+});
+homeX86.id = "homeX86";
+homeX86.setAttribute("aria-controls", "x86Dialog");
+// Give x86Sim its own place even when an iPhone VM is also installed.
 function renderEmpty() {
-  // The first Android and the first iPhone, then both together, then
-  // more saved devices up to three rows.
   const pool = lastCatalog.saved;
   const firstAndroid = pool.find((item) => !item.ios);
-  const firstIphone = pool.find((item) => item.ios);
-  const pair = !!(firstAndroid && firstIphone && discovered.avds.length);
-  const saved = [firstAndroid, firstIphone].filter(Boolean);
+  const firstIphone = pool.find((item) => item.ios && !item.x86sim);
+  const simulator = pool.find((item) => item.x86sim && item.startKey === prefs.data.lastX86Sim) ||
+    pool.find((item) => item.x86sim);
+  const pair = !!(firstAndroid && (firstIphone || simulator) && discovered.avds.length);
+  const saved = [firstAndroid, firstIphone, simulator].filter(Boolean);
   for (const item of pool) if (saved.length < (pair ? 2 : 3) && !saved.includes(item)) saved.push(item);
   const firstRun = scanned && !scanFailed && !lastCatalog.saved.length && !lastCatalog.adb.length;
   const sdk = !!discovered.androidReady;
@@ -392,7 +405,7 @@ function renderEmpty() {
       ? "Checking this computer…"
       : firstRun
         ? sdk
-          ? "Create an Android emulator, connect a phone over USB, or set up an iPhone in Setup."
+          ? "Create an emulator or simulator, or connect a phone over USB."
           : "Nothing to start yet. Setup shows what this computer can run and the one command for each engine."
         : "Its live screen appears here. Tests and connected agents use the same devices.";
   $("emptyRetry").hidden = !scanFailed;
@@ -423,7 +436,7 @@ function renderEmpty() {
         icon: "android", title: "Set up Android", sub: "Install the Android SDK with one command",
         action: "Set up", run: () => openSetup("rowAndroid"),
       }));
-    quick.append(pickRow({
+    if (!discovered.x86sim) quick.append(pickRow({
       icon: "apple", title: "Set up an iPhone", sub: "iPhone VM, simulator or Appium · see what fits this computer",
       action: "Set up", run: () => openSetup("rowIphone"),
     }));
@@ -437,6 +450,7 @@ function renderEmpty() {
       pending: starting.has(item.startKey),
       run: () => item.run(),
     }));
+  if (discovered.x86sim && !simulator) quick.append(homeX86);
   if (pair)
     quick.append(pickRow({
       icon: "phone", title: "Android and iPhone together", sub: "Start one of each, side by side",

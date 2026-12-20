@@ -9,7 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     env,
     fs::{self, File, TryLockError},
-    net::TcpListener,
+    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -79,6 +79,41 @@ fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)>
         return Ok((port, locks));
     }
     bail!("QMP or control port unavailable; choose another port or use attach_vphone")
+}
+
+// The Unix launcher forwards extra QEMU arguments. Reserve the port in the
+// same namespace as QMP so an explicit QMP port cannot claim the display.
+#[cfg(unix)]
+fn reserve_vnc_port(dir: &Path) -> Result<(u16, File)> {
+    fs::create_dir_all(dir)?;
+    for port in 5900u16..=5999 {
+        let lock = lock_file(&dir.join(format!("vphone-{port}.lock")))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok((port, lock));
+        }
+    }
+    bail!("no loopback VNC port available in 5900..=5999")
+}
+
+fn configure_vnc(cmd: &mut Command, locks: &mut Vec<File>) -> Option<SocketAddr> {
+    #[cfg(unix)]
+    if matches!(
+        env::var("MOBILE_VPHONE_VNC").ok().as_deref().map(str::trim),
+        Some("auto" | "1" | "true")
+    ) {
+        let (port, lock) = reserve_vnc_port(&home().join("locks")).ok()?;
+        locks.push(lock);
+        cmd.args(["-vnc", &format!("127.0.0.1:{}", port - 5900)]);
+        return Some(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    #[cfg(not(unix))]
+    let _ = (cmd, locks);
+    super::vnc::configured_address()
 }
 
 // canonicalize() produces verbatim Windows paths. PowerShell's -File parser
@@ -195,7 +230,7 @@ impl Vphone {
     /// Persistent VMs stay warm on detach. Disposable instances belong to this runner.
     pub fn boot(vm: &Path, port: Option<u16>, disposable: bool) -> Result<(Self, u16)> {
         let (vm, launcher) = resolve_paths(vm, disposable)?;
-        let (port, locks) = reserve_ports(&home().join("locks"), port)?;
+        let (port, mut locks) = reserve_ports(&home().join("locks"), port)?;
         #[cfg(target_os = "linux")]
         let replica = disposable
             .then(|| crate::vphone_linux_worker::Worker::prepare(&vm, &launcher))
@@ -230,10 +265,11 @@ impl Vphone {
         #[cfg(target_os = "linux")]
         let settings = replica.as_ref().map_or(settings, |r| r.path());
         configure_guest(&mut cmd, settings, &launcher)?;
+        let display = configure_vnc(&mut cmd, &mut locks);
 
         #[cfg(target_os = "linux")]
         if let Some(replica) = replica {
-            return Self::start_replica(replica, cmd, port, &vm, locks);
+            return Self::start_replica(replica, cmd, port, &vm, locks, display);
         }
         let mut child = cmd.spawn()?;
         #[cfg(windows)]
@@ -249,7 +285,7 @@ impl Vphone {
                     "vphone launcher exited with {status}"
                 );
             }
-            match Self::attach(&endpoint, Some(control.clone())) {
+            match Self::attach_display(&endpoint, Some(control.clone()), display) {
                 Ok(mut phone) => {
                     phone.mark_started(&vm, locks);
                     #[cfg(windows)]
@@ -287,6 +323,7 @@ impl Vphone {
         port: u16,
         vm: &Path,
         locks: Vec<File>,
+        display: Option<SocketAddr>,
     ) -> Result<(Self, u16)> {
         // Pin the selected transport. A stale public socket with the same
         // CID must not override a private socket or a kernel connection.
@@ -295,7 +332,7 @@ impl Vphone {
         let until = Instant::now() + Duration::from_secs(60);
         loop {
             replica.ensure_alive()?;
-            match Self::attach(&endpoint, Some(control.clone())) {
+            match Self::attach_display(&endpoint, Some(control.clone()), display) {
                 Ok(mut phone) => {
                     replica.ensure_alive()?;
                     replica
@@ -349,6 +386,17 @@ mod tests {
         assert_eq!(display_resolution("1290x2796", true)?, "1290x2796");
         assert!(display_resolution("0x667", false).is_err());
         assert!(display_resolution("375", true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pending_vnc_ports_are_exclusive_with_qmp() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (first, _lease) = reserve_vnc_port(dir.path())?;
+        assert!(reserve_ports(dir.path(), Some(first)).is_err());
+        let (second, _lease2) = reserve_vnc_port(dir.path())?;
+        assert_ne!(first, second);
         Ok(())
     }
 

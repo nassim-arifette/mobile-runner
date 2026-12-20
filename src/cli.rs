@@ -2,10 +2,8 @@
 mod scenario;
 
 use crate::{
-    actions, build_ios,
-    fleet::{self, Fleet},
-    linux_engine::Engine,
-    mcp, proc, studio, vphone_check, x86sim,
+    actions, android, build_ios, fleet::Fleet, linux_engine::Engine, mcp, proc, studio,
+    vphone_check, x86sim,
 };
 use anyhow::{bail, Context, Result};
 use scenario::Scenario;
@@ -31,6 +29,8 @@ enum Command {
         options: Vec<String>,
     },
     BuildIos(Vec<String>),
+    Android(Vec<String>),
+    X86Sim(Vec<String>),
     Doctor,
     ListX86Sim,
     CheckX86Sim,
@@ -59,6 +59,8 @@ impl Command {
                 options: args.collect(),
             },
             Some("build-ios") => Self::BuildIos(args.collect()),
+            Some("android") => Self::Android(args.collect()),
+            Some("x86sim") => Self::X86Sim(args.collect()),
             Some("doctor") => Self::Doctor,
             Some("list-x86sim") => Self::ListX86Sim,
             Some("check-x86sim") => Self::CheckX86Sim,
@@ -105,18 +107,22 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             _ => proc::setup_script(&runtime, &options)?,
         },
         Command::BuildIos(options) => println!("{}",build_ios::run(&options)?),
+        Command::Android(options) => return android::run_native(options.into_iter()),
+        Command::X86Sim(options) => return x86sim::run_native(options.into_iter()),
         Command::Doctor => pretty(&actions::doctor())?,
         Command::ListX86Sim => pretty(&x86sim::list_phones()?)?,
         Command::CheckX86Sim => pretty(&x86sim::check_host()?)?,
         Command::InspectX86Sim(path) => pretty(&x86sim::inspect_build(&path)?)?,
         Command::CheckVphone(path) => pretty(&vphone_check::check_host(path.as_deref()))?,
-        Command::Tools => pretty(&fleet::catalog())?,
+        Command::Tools => pretty(mcp::catalog())?,
         Command::Version => println!("mobile-runner {}",env!("CARGO_PKG_VERSION")),
         Command::Help => println!(
             concat!(
-                "mobile-runner [studio | mcp [--studio | --join] | doctor | list-x86sim | ",
+                "mobile-runner [studio | mcp [--studio | --join] | doctor | ",
+                "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | list-x86sim | ",
                 "check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | ",
                 "setup ios --use LINUX_ENGINE_DIR | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | ",
+                "setup x86sim --use LINUX_PATH --optimized | ",
                 "{} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]"
             ),
             build_ios::USAGE

@@ -15,8 +15,10 @@ use anyhow::ensure;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::fs::File;
+use std::io::{BufReader, ErrorKind};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub use transport::Endpoint;
 use transport::Transport;
@@ -26,19 +28,54 @@ use transport::Transport;
 const GUEST_UI_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Debug)]
+type Connection = BufReader<Box<dyn Transport>>;
+
+#[derive(Default)]
+struct Session {
+    idle: Mutex<Option<Connection>>,
+    unlocked: AtomicBool,
+}
+
+#[derive(Clone)]
 pub struct Client {
     endpoint: Endpoint,
+    session: Arc<Session>,
     #[cfg(windows)]
-    worker: Option<std::sync::Arc<std::os::windows::io::OwnedHandle>>,
+    worker: Option<Arc<std::os::windows::io::OwnedHandle>>,
     #[cfg(target_os = "linux")]
-    worker: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+    worker: Option<Arc<std::os::fd::OwnedFd>>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+fn retryable_read(method: &str, error: &anyhow::Error) -> bool {
+    // A write can return an error after the guest has received the request.
+    // Never replay launch, unlock, input or any other mutation.
+    matches!(
+        method,
+        "apps.list" | "processes.list" | "logs.syslog" | "ui.tree" | "ui.wait"
+    ) && error.downcast_ref::<std::io::Error>().is_some_and(|io| {
+        matches!(
+            io.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        )
+    })
 }
 
 impl Client {
     pub fn new(endpoint: Endpoint) -> Self {
         Self {
             endpoint,
+            session: Arc::default(),
             #[cfg(any(windows, target_os = "linux"))]
             worker: None,
         }
@@ -129,6 +166,20 @@ impl Client {
         self.rpc_bounded(method, params, timeout, &mut budget)
     }
 
+    fn take_idle(&self, timeout: Duration) -> Option<Connection> {
+        // Release the mutex before I/O, including the liveness check.
+        let reader = self
+            .session
+            .idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()?;
+        if reader.get_ref().is_stale() || reader.get_ref().set_io_timeout(timeout).is_err() {
+            return None;
+        }
+        Some(reader)
+    }
+
     fn rpc_bounded(
         &self,
         method: &str,
@@ -141,11 +192,35 @@ impl Client {
             "params": params,
             "id": 1
         }))?;
-        let mut s = self.connect(timeout)?;
-        let body = http::post_rpc(&mut s, method, &payload, *budget)?;
+        let started = Instant::now();
+        let pooled = self.take_idle(timeout);
+        let reused = pooled.is_some();
+        let mut reader = match pooled {
+            Some(reader) => {
+                #[cfg(any(windows, target_os = "linux"))]
+                self.ensure_alive()?;
+                reader
+            }
+            None => BufReader::new(self.connect(timeout)?),
+        };
+        let (body, keep_alive) = match http::post_rpc(&mut reader, method, &payload, *budget) {
+            Err(error) if reused && retryable_read(method, &error) => {
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                drop(reader);
+                reader = BufReader::new(self.connect(remaining)?);
+                http::post_rpc(&mut reader, method, &payload, *budget)?
+            }
+            response => response?,
+        };
         *budget -= body.len();
         let mut reply: Value =
             serde_json::from_slice(&body).context("invalid JSON from vphoned")?;
+        if keep_alive {
+            *self.session.idle.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader);
+        }
         if let Some(err) = reply.get("error").filter(|v| !v.is_null()) {
             bail!("vphoned {method} failed: {err}");
         }

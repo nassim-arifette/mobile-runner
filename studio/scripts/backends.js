@@ -5,7 +5,7 @@ const BACKEND_FIELDS = {
     ["read_only", "Open as a temporary copy (changes are not saved)", false],
   ],
   attach_android: [["serial", "Device serial (from adb devices)", "emulator-5554"]],
-  start_ios: [["x86sim", "Prepared x86Sim phone name", ""]],
+  start_ios: [["x86sim", "Saved x86Sim device name", ""]],
   isim: [],
   boot_vphone: [
     ["path", "VM folder (contains Disk.img)", ""],
@@ -34,7 +34,7 @@ const BACKEND_COPY = {
   start_android: ["Start an emulator by name", "Android emulator · AVD"],
   attach_android: ["Connect over USB or ADB", "Android phone or emulator · ADB"],
   boot_vphone: ["Start an iPhone VM from a folder", "iPhone VM · vphone"],
-  start_ios: ["Start an iPhone simulator", "Prepared phone · x86Sim"],
+  start_ios: ["Start an Apple simulator", "Saved device · x86Sim"],
   isim: ["Run an iOS compatibility check", "Not real iOS · isim"],
   attach_vphone: ["Attach to a running iPhone VM", "Running VM · vphone QMP"],
   connect_ios: ["Connect an iPhone with Appium", "Local or remote server · Appium XCUITest"],

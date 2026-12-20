@@ -12,7 +12,7 @@ const ENGINE_NAMES = {
 function engineLabel(action, args) {
   if (action !== "start_ios") return ENGINE_NAMES[action] || "Device";
   if (args.isim) return "iOS compatibility check · isim";
-  if (args.x86sim) return "iPhone simulator · x86Sim";
+  if (args.x86sim) return "Apple simulator · x86Sim";
   if (args.udid) return "iPhone Simulator · Xcode";
   return args.path ? "iPhone VM" + (args.disposable ? " · temporary copy" : "") : "iPhone";
 }
@@ -316,6 +316,7 @@ async function startDevice(action, args, name, label = name) {
   if (action === "start_android") scheduleHost(800);
   try {
     await call(action, args);
+    if (action === "start_ios" && args.x86sim) setPref("lastX86Sim", args.x86sim);
     await refresh(false);
     tileDone(tile);
     announce(tile.label + " connected.");

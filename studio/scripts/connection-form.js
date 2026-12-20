@@ -92,19 +92,25 @@ function phonePicker(input) {
   const find = document.createElement("button");
   find.type = "button";
   find.className = "btn";
-  find.textContent = "Find x86Sim phones";
+  find.textContent = "Find x86Sim devices";
   const list = document.createElement("div");
   list.className = "phone-list";
   list.setAttribute("aria-live", "polite");
-  picker.append(find, list, ...hostCheck("x86sim"));
+  const manage = xButton("Browse models and runtimes", () => {
+    const view = input === $("pairPhone") ? "pairDialog" : "addDialog";
+    closeNewDevice();
+    return openX86("Devices", input.value, { input, view });
+  });
+  picker.append(find, list, ...hostCheck("x86sim"), manage);
   find.onclick = async () => {
     find.disabled = true;
-    list.textContent = "Checking local phones…";
+    list.textContent = "Checking local devices…";
     try {
-      const { phones } = JSON.parse(await call("list_x86sim"));
+      const data = JSON.parse(await call("list_x86sim"));
+      xInventory(data);
       list.replaceChildren();
-      for (const phone of phones) {
-        if (!phone.installed || !phone.name) continue;
+      for (const phone of data.phones) {
+        if (!xUsable(phone)) continue;
         const choose = document.createElement("button");
         choose.type = "button";
         choose.className = "tools-link";
@@ -117,7 +123,7 @@ function phonePicker(input) {
         };
         list.append(choose);
       }
-      if (!list.children.length) list.textContent = "No installed x86Sim phones found.";
+      if (!list.children.length) list.textContent = "No installed devices. Choose a model to create one.";
     } catch (error) {
       list.textContent = error.message;
     } finally {
@@ -191,7 +197,7 @@ function renderBackendFields() {
       if (placeholder) i.placeholder = placeholder;
       i.value = k === "avd" ? discovered.avds[0] || def : def;
       if (k === "x86sim") {
-        i.value = discovered.x86simPhone;
+        i.value = xDefaultName();
         i.placeholder = "qa";
       }
       if (k === "port" || k.endsWith("_port")) {

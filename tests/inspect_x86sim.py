@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional Linux/WSL2 test for x86Sim 0.13.2's real archive reader.
+"""Optional Linux/WSL2 test for x86Sim's real archive reader.
 
 python3 -I -B tests/inspect_x86sim.py /path/to/x86sim
 python3 -I -B tests/inspect_x86sim.py --runner /path/to/mobile-runner
@@ -36,12 +36,22 @@ def bundle(path, platform, cpu=0x0100000C):
     return path
 
 
+TARGETS = {
+    2: "ios_device", 3: "tvos_device", 4: "watchos_device", 7: "ios_simulator",
+    8: "tvos_simulator", 9: "watchos_simulator", 11: "visionos_device", 12: "visionos_simulator",
+}
+
+
 def fixtures(root):
     sim = bundle(root / "Sim.app", 7)
     archive = root / "Device.xcarchive"
     device = bundle(archive / "Products/Applications/Device.app", 2)
     yield sim, "simulator app", 7
     yield archive, "xcarchive", 2
+    for platform, target in TARGETS.items():
+        if platform not in (2, 7):
+            app = bundle(root / (target + ".app"), platform)
+            yield app, "simulator app" if target.endswith("_simulator") else "device app", platform
     for suffix, app, folder, kind, platform in (
         ("ipa", device, "Payload", "ipa", 2),
         ("zip", sim, "Build/Products", "zip archive", 7),
@@ -101,8 +111,7 @@ def check(exe, root, scratch, runner):
                 row["scope"] = report.get("scope")
                 ok = ok and row["scope"] == "metadata_only" and "app" not in report
                 row["target"] = report["target_platform"]
-                expected_target = "ios_device" if platform == 2 else "ios_simulator"
-                ok = ok and row["target"] == expected_target
+                ok = ok and row["target"] == TARGETS[platform]
                 if artifact.name == "Universal.Simulator.zip":
                     ok = (ok and report["format"] == "zip" and binary["extra_architectures"] == ["x86_64"]
                           and "device build" not in str(report["notes"]))

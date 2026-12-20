@@ -55,10 +55,15 @@ def fake_emulator(args):
                 record("console", serial, command)
                 if command == "help event mouse":
                     sock.sendall(b"event mouse X Y Z STATE\r\n")
+                elif command == "kill":
+                    (Path.home() / (serial + ".stop")).touch()
+                    sock.sendall(b"OK\r\n")
+                    return
                 elif command.startswith("screenrecord screenshot "):
                     path = Path(command.split(" ", 2)[2]) / "frame.png"
                     path.write_bytes(frame(serial))
-                elif not command.startswith(("event mouse ", "avd stop", "avd start")):
+                elif not command.startswith(("event mouse ", "avd stop", "avd start", "power capacity ", "geo fix ",
+                                             "sensor set acceleration ", "power ac ", "sms send ")):
                     sock.sendall(b"KO: unsupported command\r\n")
                     continue
                 sock.sendall(b"OK\r\n")
@@ -186,7 +191,30 @@ class AndroidTest(unittest.TestCase):
                 return reply["content"][0]
 
             for i, (target, serial) in enumerate(zip(targets, serials)):
+                controls = json.loads(tool("android_action", action="list")["text"])
+                self.assertTrue(controls["emulator"])
+                schemas = {entry["action"]: entry["inputSchema"] for entry in controls["actions"]}
+                self.assertEqual(schemas["gps"]["properties"]["latitude"], {"type": "number", "minimum": -90, "maximum": 90})
+                self.assertEqual(schemas["charger"]["properties"]["enabled"]["type"], "boolean")
+                tool("android_action", action="battery", value=str(50 + i))
+                tool("android_action", action="gps", value="48.85, 2.35")
+                tool("android_action", action="gps", arguments={"latitude": -33.85, "longitude": 151.2})
+                tool("android_action", action="acceleration", arguments={"x": 0.1, "y": -1, "z": 9.81})
+                tool("android_action", action="charger", arguments={"enabled": False})
+                tool("android_action", action="sms", arguments={"number": "+33123", "message": "Hello 東京"})
+                self.assertTrue(owner.tool("android_action", target=target, action="gps", value="1, 2\nkill")["isError"])
                 tool("pause_device")
+                paused_catalog = owner.tool("android_action", target=target, action="list")
+                self.assertEqual(paused_catalog["structuredContent"], controls)
+                for args in ({"arguments": {"latitude": 91, "longitude": 0}},
+                             {"arguments": {"latitude": 1, "longitude": 0}, "value": "1, 0"}):
+                    error = owner.tool("android_action", target=target, action="gps", **args)
+                    self.assertTrue(error["isError"])
+                    self.assertIn("arguments", error["content"][0]["text"])
+                    detail = error["structuredContent"]["error"]
+                    self.assertEqual((detail["code"], detail["target"], detail["effect"]),
+                                     ("INVALID_ARGUMENT", target, "none"))
+                self.assertEqual(json.loads(tool("android_stats")["text"]), {"paused": True})
                 tool("tap", x=i, y=100)  # Implicit resume before input.
                 tool("swipe", x=i, y=100, to_x=i, to_y=200, duration_ms=20)
                 self.assertIn(serial, tool("source")["text"])
@@ -208,15 +236,18 @@ class AndroidTest(unittest.TestCase):
             self.assertEqual((peak, active), (2, 0))
             for i, serial in enumerate(serials):
                 commands = [e[2] for e in events if e[:2] == ["console", serial]]
-                self.assertEqual(commands[:-1], [
-                    "help event mouse", "avd stop", "avd start",
+                self.assertEqual(commands[:-2], [
+                    "help event mouse", f"power capacity {50 + i}", "geo fix 2.35 48.85",
+                    "geo fix 151.2 -33.85", "sensor set acceleration 0.1:-1:9.81", "power ac off",
+                    "sms send +33123 Hello 東京", "avd stop", "avd start",
                     f"event mouse {i} 100 0 1", f"event mouse {i} 100 0 0",
                     f"event mouse {i} 100 0 1", f"event mouse {i} 200 0 1",
                     f"event mouse {i} 200 0 0", "event mouse 20 30 0 1", "event mouse 20 30 0 0",
                 ])
-                self.assertTrue(commands[-1].startswith("screenrecord screenshot "))
-                # Boot, probe, two XML requests and shutdown. No ADB on the gesture path.
-                self.assertEqual(sum(e[:2] == ["adb", serial] for e in events), 5)
+                self.assertTrue(commands[-2].startswith("screenrecord screenshot "))
+                self.assertEqual(commands[-1], "kill")
+                # Only boot, device metadata and the two XML requests use ADB.
+                self.assertEqual(sum(e[:2] == ["adb", serial] for e in events), 4)
 
 
 if __name__ == "__main__":

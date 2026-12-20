@@ -87,6 +87,9 @@ class Adb(socketserver.StreamRequestHandler):
                 self.wfile.write(packet(2, reply) + packet(3, b"\x01"))
                 return
             out = reply.encode()
+        elif command == "screencap" and serial in ("raw", "transparent"):
+            alpha = 255 if serial == "raw" else 0
+            out = struct.pack("<IIII", 2, 1, 1, 0) + bytes([255, 0, 0, alpha, 0, 255, 0, alpha])
         elif command == "screencap -p":
             out = b"invalid" if serial == "bad-frame" else frame(serial)
             if serial == "transition" and self.server.calls.count((serial, command)) == 1:
@@ -373,6 +376,20 @@ class AndroidSocketTest(unittest.TestCase):
         self.tool("wait_for", label="Saved", stable_ms=50, poll_ms=80, timeout_ms=3000)
         self.assertEqual(len(self.calls), 3)
 
+    def test_raw_screencap_avoids_png_roundtrip_and_transparent_frames_fall_back(self):
+        for target in ("raw", "transparent"):
+            self.tool("attach_android", serial=target, target=target)
+            self.calls.clear()
+            png = base64.b64decode(self.tool("screenshot", target=target)["data"], validate=True)
+            if target == "raw":
+                self.assertEqual(self.calls, [(target, "screencap")])
+                self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack_from(">II", png, 16), (2, 1))
+            else:
+                self.assertEqual(self.calls, [(target, "screencap"), (target, "screencap -p")])
+                self.assertEqual(png, frame(target))
+            self.tool("stop", target=target)
+
     def test_isolated_devices_and_binary_output(self):
         for target in ("alpha", "beta"):
             self.tool("attach_android", serial=target, target=target)
@@ -396,7 +413,8 @@ class AndroidSocketTest(unittest.TestCase):
             self.assertTrue(commands[0].startswith("echo M="))
             self.assertEqual(commands[1:], [
                 "input tap 1 2", "input swipe 2 3 4 5 20", "input keyevent KEYCODE_BACK",
-                "input text 'a%sb'", "dump", "dump", "dump", "dump", "input tap 20 30", "screencap -p",
+                "input text 'a%sb'", "dump", "dump", "dump", "dump", "input tap 20 30",
+                "screencap", "screencap -p",
             ])
 
     def test_matrix_wait_reuses_only_its_immediate_match(self):

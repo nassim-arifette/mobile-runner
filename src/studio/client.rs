@@ -27,7 +27,7 @@ fn joined_timeout(name: &str, args: &Value) -> Duration {
     match name {
         // A joined client may wait behind the entire Studio boot queue.
         "start_android" | "start_pair" => Duration::from_secs((BOOT_QUEUE as u64 + 1) * 1800 + 60),
-        "start_ios" | "create_android_avd" => Duration::from_secs(3600),
+        "start_ios" | "create_android_avd" | "android_images" => Duration::from_secs(3600),
         "wait_ready" => default.max(wait(args) + Duration::from_secs(60)),
         "run_matrix" => {
             // Preserve the hour for other actions. The longest target sets
@@ -95,7 +95,23 @@ impl Client {
         let result = request.send_json(json!({"name":name,"arguments":args}));
         let r = match result {
             Ok(r) => r,
-            Err(ureq::Error::Status(_, r)) => anyhow::bail!("{}", r.into_string()?),
+            Err(ureq::Error::Status(status, r)) => {
+                // Joined agents need the same distinctions as the Studio owner.
+                // Never infer a safe retry from text supplied by a device.
+                let code = match status {
+                    409 => Some("MANUAL_CONTROL"),
+                    503 => Some("STUDIO_BUSY"),
+                    403 => Some("STUDIO_ACCESS_DENIED"),
+                    400 => r.header("X-Mobile-Error-Code"),
+                    _ => None,
+                }
+                .map(str::to_owned);
+                let message = r.into_string()?;
+                if let Some(code) = code {
+                    return Err(crate::tool_error::preflight(&code, message));
+                }
+                anyhow::bail!("{message}")
+            }
             Err(e) => return Err(e.into()),
         };
         let image = r.header("Content-Type") == Some("image/png");

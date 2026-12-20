@@ -49,6 +49,9 @@ class Remote(BaseHTTPRequestHandler):
         elif body["script"] == "mobile: tap":
             # Both devices must reach this point before either can complete.
             self.server.taps.append((self.path, body["args"][0]))
+            if getattr(self.server, "drop_tap", False):
+                self.close_connection = True
+                return
             self.server.barrier.wait(timeout=8)
             self.reply(None)
         else:
@@ -157,6 +160,92 @@ class ProtocolTest(unittest.TestCase):
             self.assertIs(phone["appium:usePreinstalledWDA"], True)
             self.assertNotIn("appium:derivedDataPath", phone)
             self.assertNotIn("appium:usePreinstalledWDA", other)
+
+    def test_contract_by_protocol_version(self):
+        for version in ("2024-11-05", "2025-06-18", "2025-11-25"):
+            with self.subTest(version=version), contextlib.ExitStack() as stack:
+                agent = Agent("--studio", {})
+                stack.callback(agent.close)
+                agent.studio_url()
+                self.assertEqual(agent.request("initialize", {"protocolVersion": version})["protocolVersion"], version)
+                tools = {t["name"]: t for t in agent.request("tools/list", {})["tools"]}
+                result = agent.tool("sessions", capabilities=True)
+                self.assertEqual(result["content"], [{"type":"text", "text":"[]"}])
+                refusal = agent.tool("snapshot", target="missing")
+                self.assertTrue(refusal["isError"])
+                self.assertIn("has no session", refusal["content"][0]["text"])
+                if version == "2024-11-05":
+                    self.assertNotIn("structuredContent", result)
+                    self.assertNotIn("structuredContent", refusal)
+                    self.assertNotIn("outputSchema", tools["sessions"])
+                    self.assertNotIn("annotations", tools["sessions"])
+                    continue
+                self.assertEqual(result["structuredContent"], {"sessions":[]})
+                self.assertEqual(refusal["structuredContent"]["error"], {
+                    "code":"NO_SESSION", "target":"missing", "effect":"none",
+                    "phase":"preflight", "retryable":False,
+                })
+                for name in ("sessions", "snapshot", "run_matrix", "tap_and_observe", "check_x86sim",
+                             "start_ios", "start_android", "scroll_until", "android_action", "x86sim_action",
+                             "tap", "stop", "android_images", "create_android_avd", "clone_vphone"):
+                    self.assertEqual(tools[name]["outputSchema"]["type"], "object")
+                for name in ("android_action", "x86sim_action", "android_images", "run_matrix", "stop"):
+                    self.assertFalse(tools[name]["annotations"]["readOnlyHint"])
+                self.assertTrue(tools["sessions"]["annotations"]["readOnlyHint"])
+                self.assertNotIn("outputSchema", tools["screenshot"])
+                self.assertIn("session", tools["tap"]["inputSchema"]["properties"])
+                self.assertNotIn("session", tools["start_ios"]["inputSchema"]["properties"])
+                self.assertIn("sessions", tools["run_matrix"]["inputSchema"]["properties"])
+
+    def test_invalid_call_envelopes_return_protocol_errors_before_dispatch(self):
+        agent = Agent("--studio", {})
+        self.addCleanup(agent.close)
+        agent.studio_url()
+        for params in ({"name": "unknown_tool"}, {"name": "sessions", "arguments": []},
+                       {"arguments": {}}, {"name": "stop", "arguments": "main"}):
+            agent.seq += 1
+            agent.send({"id": agent.seq, "method": "tools/call", "params": params})
+            reply = json.loads(agent.proc.stdout.readline())
+            self.assertEqual(reply["id"], agent.seq)
+            self.assertEqual(reply["error"]["code"], -32602)
+            self.assertNotIn("result", reply)
+        self.assertEqual(agent.tool("sessions")["structuredContent"]["sessions"], [])
+
+    def test_reused_target_cannot_receive_an_old_sessions_action(self):
+        with self.server() as (owner, remote, url), contextlib.ExitStack() as stack:
+            peer = Agent("--join", {"MOBILE_STUDIO_URL": url})
+            stack.callback(peer.close)
+            remote.barrier = threading.Barrier(1)
+            owner.tool("connect_ios", target="desk", device="phone-a")
+            rows = peer.tool("sessions", capabilities=True)
+            self.assertEqual(json.loads(rows["content"][0]["text"]), rows["structuredContent"]["sessions"])
+            row, = rows["structuredContent"]["sessions"]
+            self.assertIn("tap", row["capabilities"]["tools"])
+            self.assertNotIn("android_action", row["capabilities"]["tools"])
+            old = row["session"]
+            self.assertNotIn("isError", owner.tool("stop", target="desk", session=old))
+            owner.tool("connect_ios", target="desk", device="phone-b")
+            current, = owner.tool("sessions")["structuredContent"]["sessions"]
+            self.assertNotIn("capabilities", current)
+            self.assertNotEqual(current["session"], old)
+            for agent in (owner, peer):
+                reply = agent.tool("tap", target="desk", session=old, x=42, y=84)
+                self.assertEqual(reply["structuredContent"]["error"]["code"], "SESSION_CHANGED")
+                self.assertEqual(reply["structuredContent"]["error"]["effect"], "none")
+                bad = agent.tool("tap", target="desk", session=current["session"], x=10)
+                self.assertEqual(bad["structuredContent"]["error"]["code"], "INVALID_ARGUMENT")
+                rejected = agent.tool("run_matrix", targets=["desk"], preflight=True, steps=[
+                    {"name":"tap", "arguments":{"x":4,"y":12}},
+                    {"name":"tap", "arguments":{"x":4}},
+                ])
+                self.assertTrue(rejected["isError"])
+            self.assertEqual(remote.taps, [])
+            remote.drop_tap = True
+            dropped = peer.tool("tap", target="desk", session=current["session"], x=42, y=84)
+            self.assertTrue(dropped["isError"])
+            self.assertEqual(dropped["structuredContent"]["error"]["effect"], "unknown")
+            self.assertFalse(dropped["structuredContent"]["error"]["retryable"])
+            self.assertEqual(remote.taps, [("/session/phone-b/execute/sync", {"x":21, "y":42})])
 
     def test_broken_output_closes_server_with_stdin_still_open(self):
         with subprocess.Popen([BINARY, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

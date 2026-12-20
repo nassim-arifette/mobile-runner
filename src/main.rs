@@ -16,6 +16,7 @@ mod proc;
 mod profile;
 mod snapshot;
 mod studio;
+mod tool_error;
 mod vphone;
 mod vphone_check;
 #[cfg(target_os = "linux")]

@@ -94,7 +94,7 @@ fn reader_startup_only_retries_rejected_socket_connections() -> Result<()> {
     let server = thread::spawn(move || -> Result<()> {
         let (mut shell, service) = reader_service(&listener)?;
         let name = service
-            .strip_prefix("shell,v2,raw:am instrument -w -e socket ")
+            .strip_prefix("shell,v2,raw:am instrument -w -e protocol 2 -e socket ")
             .and_then(|s| s.strip_suffix(" org.mobilerunner.ui/.Reader"))
             .context("missing instrumentation command")?;
         assert!(name.starts_with("mr-ui-"));
@@ -116,9 +116,9 @@ fn reader_startup_only_retries_rejected_socket_connections() -> Result<()> {
         second.write_all(b"\0\0\0\x04<r/>")?;
         Ok(())
     });
-    let mut reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2))?;
+    let mut reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false)?;
     assert_eq!(
-        reader.read(Duration::from_secs(2))?.as_deref(),
+        reader.read(Duration::from_secs(2), true)?.as_deref(),
         Some("<r/>")
     );
     server.join().unwrap()
@@ -145,7 +145,7 @@ fn reader_startup_detects_shell_exit_during_stalled_socket_handshake() -> Result
             Ok(())
         });
         let start = Instant::now();
-        let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20));
+        let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20), false);
         let elapsed = start.elapsed();
         let _ = done.send(());
         server.join().unwrap()?;
@@ -173,7 +173,7 @@ fn reader_startup_reports_invalid_socket_status_without_replay() -> Result<()> {
         probe.write_all(b"????")?;
         Ok(())
     });
-    let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2)) else {
+    let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false) else {
         bail!("accepted malformed socket status");
     };
     server.join().unwrap()?;
@@ -193,7 +193,7 @@ fn reader_startup_never_echoes_a_rejected_service() -> Result<()> {
         shell.write_all(format!("FAIL{:04x}{service}", service.len()).as_bytes())?;
         Ok(())
     });
-    let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2)) else {
+    let Err(error) = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false) else {
         bail!("accepted rejected instrumentation");
     };
     server.join().unwrap()?;
@@ -277,7 +277,9 @@ fn reader_launches(
     let mut ready = false;
     loop {
         let (mut socket, service) = reader_service(listener)?;
-        if let Some(rest) = service.strip_prefix("shell,v2,raw:am instrument -w -e socket ") {
+        if let Some(rest) =
+            service.strip_prefix("shell,v2,raw:am instrument -w -e protocol 2 -e socket ")
+        {
             let name = rest
                 .strip_suffix(" org.mobilerunner.ui/.Reader")
                 .context("missing reader component")?;
@@ -316,7 +318,7 @@ fn reader_startup_launches_again_after_a_slow_ui_automation() -> Result<()> {
         })
     });
     let start = Instant::now();
-    let reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(20))?;
+    let reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(20), false)?;
     assert!(reader.data.is_some());
     assert!(
         start.elapsed() < Duration::from_secs(5),
@@ -347,7 +349,7 @@ fn reader_startup_reports_a_missing_reader_without_launching_again() -> Result<(
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
         Ok(())
     });
-    let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20));
+    let result = UiReader::connect(port, "emulator-5554", Duration::from_secs(20), false);
     let _ = done.send(());
     server.join().unwrap()?;
     let Err(error) = result else {
@@ -368,6 +370,10 @@ fn reader_pair() -> Result<(UiReader, TcpStream)> {
     server.set_read_timeout(Some(Duration::from_secs(2)))?;
     Ok((
         UiReader {
+            fast_poll: true,
+            taps: false,
+            extended: false,
+            mut4: false,
             _instrument: AdbSocket {
                 socket: socket.try_clone()?,
                 deadline,
@@ -386,10 +392,48 @@ fn ui_reader_fetches_new_frames_across_window_changes() -> Result<()> {
         let xml = expected.unwrap_or_default().as_bytes();
         server.write_all(&(xml.len() as u32).to_be_bytes())?;
         server.write_all(xml)?;
-        assert_eq!(reader.read(timeout)?.as_deref(), expected);
+        assert_eq!(reader.read(timeout, false)?.as_deref(), expected);
         let mut request = [0];
         server.read_exact(&mut request)?;
         assert_eq!(request, [1]);
+    }
+    Ok(())
+}
+
+#[test]
+fn instrumented_taps_require_opt_in_and_never_resend_after_lost_ack() -> Result<()> {
+    let (mut reader, mut server) = reader_pair()?;
+    let timeout = Duration::from_secs(2);
+    assert!(reader.tap(1, 2, timeout).is_err());
+    reader.taps = true;
+    server.write_all(&[1])?;
+    reader.tap(216, 384, timeout)?;
+    let mut request = [0; 9];
+    server.read_exact(&mut request)?;
+    assert_eq!(request, [3, 0, 0, 0, 216, 0, 0, 1, 128]);
+    server.shutdown(std::net::Shutdown::Write)?;
+    assert!(reader.tap(1, 2, timeout).is_err());
+    assert!(reader.tap(1, 2, timeout).is_err());
+    server.read_exact(&mut request)?;
+    assert_eq!(request, [3, 0, 0, 0, 1, 0, 0, 0, 2]);
+    drop(reader);
+    assert_eq!(server.read(&mut request)?, 0);
+    Ok(())
+}
+
+#[test]
+fn only_immediate_polls_use_the_negotiated_reader_command() -> Result<()> {
+    let (mut reader, mut server) = reader_pair()?;
+    for (fast, poll, expected) in [(true, true, 2), (true, false, 1), (false, true, 1)] {
+        reader.fast_poll = fast;
+        server.write_all(b"\0\0\0\x04<r/>")?;
+        assert_eq!(
+            reader.read(Duration::from_secs(2), poll)?.as_deref(),
+            Some("<r/>")
+        );
+        let mut request = [0];
+        server.read_exact(&mut request)?;
+        assert_eq!(request, [expected]);
     }
     Ok(())
 }
@@ -401,12 +445,186 @@ fn ui_reader_rejects_bad_frames_without_reusing_the_stream() -> Result<()> {
         server.write_all(bad)?;
         server.shutdown(std::net::Shutdown::Write)?;
         let timeout = Duration::from_secs(2);
-        assert!(reader.read(timeout).is_err());
+        assert!(reader.read(timeout, true).is_err());
         assert!(reader
-            .read(timeout)
+            .read(timeout, false)
             .unwrap_err()
             .to_string()
             .contains("disconnected"));
+    }
+    Ok(())
+}
+
+#[test]
+fn instrumented_input_and_exact_wait_roundtrips() -> Result<()> {
+    let (mut reader, mut server) = reader_pair()?;
+    reader.taps = true;
+    reader.extended = true;
+    reader.mut4 = true;
+    let timeout = Duration::from_secs(2);
+
+    server.write_all(&[1, 1, 1])?;
+    reader.swipe(10, 20, 30, 40, 200, timeout)?;
+    reader.key(66, timeout)?;
+    assert!(reader.type_text("hi", timeout)?);
+
+    let mut swipe_req = [0u8; 21];
+    server.read_exact(&mut swipe_req)?;
+    assert_eq!(swipe_req[0], 4);
+    assert_eq!(i32::from_be_bytes(swipe_req[1..5].try_into().unwrap()), 10);
+    assert_eq!(
+        i32::from_be_bytes(swipe_req[17..21].try_into().unwrap()),
+        200
+    );
+
+    let mut key_req = [0u8; 5];
+    server.read_exact(&mut key_req)?;
+    assert_eq!(key_req[0], 5);
+    assert_eq!(i32::from_be_bytes(key_req[1..5].try_into().unwrap()), 66);
+
+    let mut text_req = [0u8; 7];
+    server.read_exact(&mut text_req)?;
+    assert_eq!(text_req[0], 6);
+    assert_eq!(i32::from_be_bytes(text_req[1..5].try_into().unwrap()), 2);
+    assert_eq!(&text_req[5..7], b"hi");
+
+    // Event-driven wait and exact tap share the same label encoding.
+    let xml = b"<hierarchy><node text=\"Go\"/></hierarchy>";
+    server.write_all(&[1])?;
+    server.write_all(&(xml.len() as u32).to_be_bytes())?;
+    server.write_all(xml)?;
+    server.write_all(&[1])?;
+    assert_eq!(
+        reader.wait_for_exact("Go", Duration::from_secs(1))?,
+        Some(String::from_utf8_lossy(xml).into_owned())
+    );
+    assert!(reader.tap_exact("Go", timeout)?);
+    let mut wait_req = [0u8; 11];
+    server.read_exact(&mut wait_req)?;
+    assert_eq!(wait_req[0], 7);
+    assert_eq!(&wait_req[9..11], b"Go");
+    let mut tap_exact_req = [0u8; 7];
+    server.read_exact(&mut tap_exact_req)?;
+    assert_eq!(tap_exact_req[0], 8);
+    assert_eq!(&tap_exact_req[5..7], b"Go");
+    Ok(())
+}
+
+#[test]
+fn mut3_never_sends_preview_or_ambiguous_text_commands() -> Result<()> {
+    let (mut reader, mut server) = reader_pair()?;
+    reader.taps = true;
+    reader.extended = true;
+    let timeout = Duration::from_secs(2);
+    assert!(reader.preview_fast(Some(256), None, timeout)?.is_none());
+    assert!(!reader.type_text("Go", timeout)?);
+    server.write_all(b"\0\0\0\x04<r/>")?;
+    assert_eq!(reader.read(timeout, false)?.as_deref(), Some("<r/>"));
+    let mut command = [0];
+    server.read_exact(&mut command)?;
+    assert_eq!(command, [1]);
+    Ok(())
+}
+
+#[test]
+fn text_can_fall_back_only_before_injection() -> Result<()> {
+    let (mut reader, mut server) = reader_pair()?;
+    reader.taps = true;
+    reader.extended = true;
+    reader.mut4 = true;
+    let timeout = Duration::from_secs(2);
+    server.write_all(&[0, 2, 255])?;
+    assert!(!reader.type_text("東京", timeout)?);
+    assert!(reader.type_text("東京", timeout).is_err());
+    assert!(reader.type_text("東京", timeout).is_err());
+    for _ in 0..3 {
+        let mut request = [0; 11];
+        server.read_exact(&mut request)?;
+        assert_eq!(&request[..5], &[6, 0, 0, 0, 6]);
+        assert_eq!(&request[5..], "東京".as_bytes());
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_requires_a_reference_and_keeps_native_dimensions() -> Result<()> {
+    use crate::capture::Frame;
+    let (mut reader, mut server) = reader_pair()?;
+    reader.taps = true;
+    reader.extended = true;
+    reader.mut4 = true;
+    let timeout = Duration::from_secs(2);
+    let png = Frame::Rgb {
+        w: 1,
+        h: 1,
+        rgb: vec![4, 5, 6],
+    }
+    .png()?;
+    server.write_all(&[1])?;
+    server.write_all(&1234u64.to_be_bytes())?;
+    server.write_all(&2u32.to_be_bytes())?;
+    server.write_all(&2u32.to_be_bytes())?;
+    server.write_all(&(png.len() as u32).to_be_bytes())?;
+    server.write_all(&png)?;
+    let Some(Frame::PreviewReady {
+        tag,
+        native,
+        png: actual,
+    }) = reader.preview_fast(Some(1), None, timeout)?
+    else {
+        bail!("missing guest screenshot");
+    };
+    assert_eq!(native, Some((2, 2)));
+    assert_eq!(actual, png);
+    let mut request = [0; 14];
+    server.read_exact(&mut request)?;
+    assert_eq!(&request[..6], &[9, 0, 0, 0, 1, 0]);
+    server.write_all(&[0])?;
+    assert!(matches!(
+        reader.preview_fast(Some(1), Some(&tag), timeout)?,
+        Some(Frame::Unchanged)
+    ));
+    server.read_exact(&mut request)?;
+    assert_eq!(request[5], 1);
+    assert_eq!(&request[6..], &1234u64.to_be_bytes());
+    server.write_all(&[0])?;
+    assert!(reader.preview_fast(None, None, timeout).is_err());
+    Ok(())
+}
+
+#[test]
+fn older_apks_keep_their_supported_reader_features() -> Result<()> {
+    for (greeting, expected) in [
+        (b"MUI1", (false, false, false, false)),
+        (b"MUI2", (true, false, false, false)),
+        (b"MUT2", (true, true, false, false)),
+        (b"MUT3", (true, true, true, false)),
+        (b"MUT4", (true, true, true, true)),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || -> Result<_> {
+            let (mut shell, service) = reader_service(&listener)?;
+            let name = service
+                .strip_prefix(
+                    "shell,v2,raw:am instrument -w -e protocol 2tap -e preview 1 -e socket ",
+                )
+                .and_then(|s| s.strip_suffix(" org.mobilerunner.ui/.Reader"))
+                .context("missing instrumentation protocol")?;
+            shell.write_all(b"OKAY")?;
+            let (mut data, service) = reader_service(&listener)?;
+            assert_eq!(service, format!("localabstract:{name}"));
+            data.write_all(b"OKAY")?;
+            data.write_all(greeting)?;
+            Ok((shell, data))
+        });
+        let reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), true)?;
+        assert_eq!(
+            (reader.fast_poll, reader.taps, reader.extended, reader.mut4),
+            expected
+        );
+        let _streams = server.join().unwrap()?;
     }
     Ok(())
 }

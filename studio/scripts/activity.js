@@ -26,7 +26,7 @@ const BLOCKED_NOTE_MS = 5000;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const ACTOR_NAMES = { mcp: "AI agent", run: "Test scenario", agent: "Unknown agent", studio: "You" };
 const ACTIVITY_ICONS = {
-  tap: "tap", tap_element: "tap", tap_and_observe: "tap", swipe: "swipe", type_text: "keyboard",
+  tap: "tap", tap_element: "tap", tap_and_observe: "tap", swipe: "swipe", scroll_until: "swipe", type_text: "keyboard",
   press_key: "keyboard", wait_for: "wait", wait_ready: "wait", screenshot: "camera", snapshot: "eye",
   source: "eye", logcat: "logs", device_logs: "logs", vphone_logs: "logs", install: "install",
   reload_app: "refresh", launch: "launch", run_matrix: "play", start_pair: "phone", start_android: "phone",

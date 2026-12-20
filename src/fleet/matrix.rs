@@ -1,11 +1,12 @@
 //! Validate an entire matrix before starting any thread. Workers run in
 //! parallel across targets and sequentially under each target's runner lock.
 
-use super::{batch_result, progress::Tracker, Fleet, Gate, Slot};
+use super::{batch_result, progress::Tracker, valid_target, Capabilities, Fleet, Gate, Slot};
 use crate::{
     actions::{self, Reply, Runner},
     evidence::{self, Report},
     snapshot::Snapshot,
+    tool_error,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -47,11 +48,13 @@ pub(super) struct Matrix {
     /// the page tells its own run from another one on the same target.
     #[schemars(skip)]
     request: Option<String>,
-    /// Studio: the session number (`sessions[].session`) each of these
-    /// targets had when the test was set up. A target with another session
-    /// now (its name went to another device) runs no step.
-    #[schemars(skip)]
+    /// Expected session numbers from sessions, keyed by target. A replacement
+    /// device under the same name will never receive the steps.
     sessions: Option<BTreeMap<String, u64>>,
+    /// Check all step arguments and known engine restrictions before running
+    /// any step. Pin the checked sessions until dispatch. This is not a dry run.
+    #[serde(default)]
+    preflight: bool,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -75,6 +78,10 @@ impl MatrixStep {
             self.arguments.is_object() && self.arguments.get("target").is_none(),
             "put target selection in only, outside arguments"
         );
+        ensure!(
+            self.arguments.get("session").is_none(),
+            "put expected session numbers in the matrix sessions map"
+        );
         if let Some(only) = &self.only {
             ensure!(
                 !only.is_empty() && only.iter().all(|t| targets.contains(t)),
@@ -90,6 +97,7 @@ impl MatrixStep {
                     | "tap"
                     | "swipe"
                     | "tap_element"
+                    | "tap_and_observe"
                     | "wait_for"
                     | "type_text"
                     | "press_key"
@@ -115,10 +123,15 @@ impl Matrix {
         if let Some(snapshot) = &self.snapshot {
             snapshot.validate()?;
         }
-        for step in &self.steps {
+        for (i, step) in self.steps.iter().enumerate() {
             step.validate(&self.targets)?;
+            if self.preflight {
+                actions::validate_step(&step.name, &step.arguments)
+                    .with_context(|| format!("step {} ({})", i + 1, step.name))?;
+            }
         }
         for target in &self.targets {
+            ensure!(valid_target(target), "invalid target name");
             ensure!(
                 self.steps.iter().any(|step| step.applies_to(target)),
                 "no steps apply to target {target:?}"
@@ -137,6 +150,10 @@ impl Matrix {
             ensure!(
                 sessions.keys().all(|t| self.targets.contains(t)),
                 "sessions must name only targets of this run"
+            );
+            ensure!(
+                sessions.values().all(|&id| id > 0),
+                "session numbers must be positive"
             );
         }
         Ok(())
@@ -174,6 +191,9 @@ impl Matrix {
             }
             if let Err(e) = result {
                 row = json!({"target":name, "ok":false, "failed_step":i+1, "tool":step.name, "error":format!("{e:#}")});
+                if let Some(code) = tool_error::code(&e) {
+                    row["code"] = json!(code);
+                }
                 break;
             }
             completed += 1;
@@ -200,9 +220,18 @@ impl Matrix {
 }
 
 impl Fleet {
-    pub(super) fn matrix(&self, matrix: Matrix, gate: Option<&Gate>) -> Result<Reply> {
-        matrix.validate()?;
-        let targets = self.matrix_targets(&matrix)?;
+    pub(super) fn matrix(&self, mut matrix: Matrix, gate: Option<&Gate>) -> Result<Reply> {
+        matrix
+            .validate()
+            .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
+        let targets = self.matrix_targets(&matrix.targets)?;
+        if matrix.preflight {
+            self.preflight_matrix(
+                &targets,
+                &matrix.steps,
+                matrix.sessions.get_or_insert_with(BTreeMap::new),
+            )?;
+        }
         let run = MatrixExecution {
             fleet: self,
             matrix: &matrix,
@@ -235,18 +264,60 @@ impl Fleet {
         Ok(result.into())
     }
 
-    fn matrix_targets<'a>(&self, matrix: &'a Matrix) -> Result<Vec<(&'a str, Slot)>> {
+    fn matrix_targets<'a>(&self, targets: &'a [String]) -> Result<Vec<(&'a str, Slot)>> {
         let slots = self.slots.lock().unwrap();
-        matrix
-            .targets
+        targets
             .iter()
             .map(|key| {
-                let slot = slots
-                    .get(key)
-                    .with_context(|| format!("unknown target {key}"))?;
+                let slot = slots.get(key).ok_or_else(|| {
+                    tool_error::preflight("NO_SESSION", format!("unknown target {key}"))
+                })?;
                 Ok((key.as_str(), slot.clone()))
             })
             .collect()
+    }
+
+    /// Hold one device lock at a time. Pin the observed sessions so a
+    /// replacement after validation can never receive a validated step.
+    fn preflight_matrix(
+        &self,
+        targets: &[(&str, Slot)],
+        steps: &[MatrixStep],
+        sessions: &mut BTreeMap<String, u64>,
+    ) -> Result<()> {
+        for &(name, ref slot) in targets {
+            let runner = slot.lock().unwrap();
+            let engine = runner
+                .engine()
+                .ok_or_else(|| tool_error::no_session(name))?;
+            let (id, guest) = {
+                let watch = self.watch();
+                let session = watch
+                    .sessions
+                    .get(name)
+                    .ok_or_else(|| tool_error::no_session(name))?;
+                (session.id, watch.has_guest(name))
+            };
+            if *sessions.entry(name.to_owned()).or_insert(id) != id {
+                return Err(tool_error::preflight(
+                    "SESSION_CHANGED",
+                    format!("target {name:?} has a new session. Refresh sessions before retrying"),
+                ));
+            }
+            let capabilities = Capabilities::new(engine, runner.serial().as_deref(), guest);
+            for (i, step) in steps.iter().enumerate().filter(|(_, s)| s.applies_to(name)) {
+                capabilities
+                    .validate(&step.name, &step.arguments)
+                    .map_err(|e| {
+                        tool_error::invalid(format!(
+                            "target {name:?}, step {} ({}): {e:#}",
+                            i + 1,
+                            step.name
+                        ))
+                    })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -274,8 +345,10 @@ impl MatrixExecution<'_> {
         // the same name). That device runs none of these steps.
         let expected = self.matrix.sessions.as_ref().and_then(|s| s.get(name));
         if let Some(&expected) = expected {
-            if self.fleet.session_id(name) != Some(expected) {
+            let actual = self.fleet.session_id(name);
+            if actual != Some(expected) {
                 return json!({"target": name, "ok": false, "completed": 0,
+                              "code": if actual.is_some() { "SESSION_CHANGED" } else { "NO_SESSION" },
                               "error": format!("{name} has a new session since this test was set up, so no step ran. Select it again to test it")});
             }
         }

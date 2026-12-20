@@ -288,6 +288,7 @@ fn a_matrix_runs_only_on_the_sessions_it_was_set_up_for() {
     // The name went to another device: no step runs and no progress starts.
     let reply = run(json!({"sessions": {"pixel-1": id + 1}, "request": "studio-b"}));
     let row = &reply["results"][0];
+    assert_eq!(row["code"], "SESSION_CHANGED");
     assert_eq!(
         (
             &reply["ok"],
@@ -314,6 +315,14 @@ fn a_matrix_runs_only_on_the_sessions_it_was_set_up_for() {
             json!({"sessions": {"other": 1}}),
             "sessions must name only targets",
         ),
+        (
+            json!({"sessions": {"pixel-1": 0}}),
+            "session numbers must be positive",
+        ),
+        (
+            json!({"steps":[{"name":"tap","arguments":{"session":id,"x":1,"y":2}}]}),
+            "put expected session numbers in the matrix sessions map",
+        ),
     ] {
         let error_text = run(extra.clone())["error"]
             .as_str()
@@ -324,6 +333,7 @@ fn a_matrix_runs_only_on_the_sessions_it_was_set_up_for() {
     // A target with no session at all is not the one the test was set up for.
     fleet.watch().end_session("pixel-1");
     let reply = run(json!({"sessions": {"pixel-1": id}}));
+    assert_eq!(reply["results"][0]["code"], "NO_SESSION");
     assert_eq!(reply["results"][0]["completed"], json!(0));
     assert!(reply["results"][0]["error"]
         .as_str()

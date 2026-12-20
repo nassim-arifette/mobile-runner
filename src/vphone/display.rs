@@ -31,7 +31,48 @@ impl Vphone {
         Ok(path)
     }
 
+    pub fn preview_capture(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<capture::Frame> {
+        self.capture_display(Some((max_width, previous)))
+    }
+
     pub fn capture(&mut self) -> Result<capture::Frame> {
+        self.capture_display(None)
+    }
+
+    fn capture_display(
+        &mut self,
+        preview: Option<(Option<u32>, Option<&str>)>,
+    ) -> Result<capture::Frame> {
+        if let Some(vnc) = self.vnc.as_mut() {
+            let (max_width, previous) = preview.unwrap_or_default();
+            match vnc.grab(max_width, previous) {
+                Ok(None) => return Ok(capture::Frame::Unchanged),
+                Ok(Some(update)) => {
+                    let super::vnc::VncFrame { w, h, rgb, tag } = update;
+                    self.size = (w, h);
+                    let frame = capture::Frame::Rgb { w, h, rgb };
+                    if self.startup.needs_display() {
+                        self.startup
+                            .observe(frame.vphone_installing()?, Instant::now());
+                    }
+                    if preview.is_none() {
+                        return Ok(frame);
+                    }
+                    return Ok(match frame.preview(max_width, None)? {
+                        Some((_, png, native)) => capture::Frame::PreviewReady { tag, png, native },
+                        None => capture::Frame::Unchanged,
+                    });
+                }
+                // A failed read can leave a partial update on the wire. Retire
+                // this display and continue on the independent QMP connection.
+                Err(_) => self.vnc = None,
+            }
+        }
+
         // Move compression off QEMU's main loop. Large screens use the bounded PNG path.
         let (w, h) = self.size;
         if u64::from(w) * u64::from(h) < (crate::proc::LIMIT as u64 - 64) / 3 {

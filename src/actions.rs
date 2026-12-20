@@ -4,12 +4,15 @@ mod discovery;
 mod guest;
 mod interaction;
 mod matrix;
+mod scroll;
+mod selectors;
 mod startup;
 mod tools;
 mod wait;
 
 pub use discovery::doctor;
 pub(crate) use matrix::MatrixRun;
+pub(crate) use selectors::{validate_android_text, validate_step};
 pub use tools::{catalog, LocalIos};
 pub(crate) use tools::{tool_kind, ToolKind};
 
@@ -23,7 +26,7 @@ enum Device {
     Android(Box<Android>),
     Isim(Box<Isim>),
     Remote(Appium),
-    Vphone(Vphone),
+    Vphone(Box<Vphone>),
     X86Sim(Box<X86Sim>),
 }
 
@@ -114,7 +117,7 @@ impl Runner {
             }),
             Device::Remote(_) => Some("iOS · Appium".to_string()),
             Device::Isim(d) => Some(format!("Compatibility · isim · {}", d.preset)),
-            Device::X86Sim(d) => Some(format!("iOS · x86Sim · {}", d.phone)),
+            Device::X86Sim(d) => Some(d.detail()),
         })
     }
 
@@ -162,6 +165,7 @@ impl Runner {
         match self.device.as_ref() {
             Some(Device::Android(a)) => a.paused,
             Some(Device::Vphone(v)) => v.paused,
+            Some(Device::X86Sim(d)) => d.paused,
             _ => false,
         }
     }
@@ -170,6 +174,7 @@ impl Runner {
         match self.device.as_mut() {
             Some(Device::Android(a)) if a.paused => a.resume(),
             Some(Device::Vphone(v)) if v.paused => v.resume(),
+            Some(Device::X86Sim(d)) if d.paused => d.pause(false),
             _ => Ok(()),
         }
     }
@@ -192,6 +197,7 @@ impl Runner {
         match self.device.as_mut() {
             Some(Device::Android(a)) => a.pause().is_ok(),
             Some(Device::Vphone(v)) if !v.booting() => v.pause().is_ok(),
+            Some(Device::X86Sim(d)) => d.pause(true).is_ok(),
             _ => false,
         }
     }
@@ -202,7 +208,7 @@ impl Runner {
             Device::Vphone(v) => v.pause()?,
             Device::Remote(_) => bail!("pause_device is not supported on remote Appium"),
             Device::Isim(_) => bail!("pause is unavailable for isim"),
-            Device::X86Sim(_) => bail!("pause is unavailable for x86Sim"),
+            Device::X86Sim(d) => d.pause(true)?,
         }
         Ok(json!({"paused":true}).into())
     }
@@ -214,7 +220,7 @@ impl Runner {
             Device::Vphone(v) => v.resume()?,
             Device::Remote(_) => bail!("resume_device is not supported on remote Appium"),
             Device::Isim(_) => bail!("resume is unavailable for isim"),
-            Device::X86Sim(_) => bail!("resume is unavailable for x86Sim"),
+            Device::X86Sim(d) => d.pause(false)?,
         }
         Ok(json!({"resumed":true}).into())
     }
@@ -285,5 +291,39 @@ mod tests {
         assert_eq!(runner.last_active, idle);
         assert!(runner.call("screenshot", json!({})).is_err());
         assert!(runner.last_active > idle);
+    }
+
+    #[test]
+    fn discovery_and_invalid_ui_calls_do_not_resume_a_paused_device() {
+        let mut runner = Runner::test_android(Android::test("fixture", true, None));
+        let idle = runner.last_active;
+        for (name, args) in [
+            ("android_action", json!({"action":"list"})),
+            ("android_stats", json!({})),
+        ] {
+            assert!(runner.call(name, args).is_ok());
+            assert_eq!(runner.last_active, idle);
+        }
+        for (name, args) in [
+            ("snapshot", json!({"limit":0})),
+            ("wait_for", json!({"expect":{"visible":{}}})),
+            ("tap_element", json!({"selector":{}})),
+            ("tap_and_observe", json!({"x":2,"y":1,"label":"Save"})),
+            (
+                "scroll_until",
+                json!({"x":3,"y":3,"to_x":3,"to_y":3,"selector":{"label":"Café"}}),
+            ),
+            ("tap", json!({"x":2})),
+        ] {
+            let Err(error) = runner.call(name, args) else {
+                panic!("{name} accepted invalid arguments")
+            };
+            assert_eq!(
+                crate::tool_error::code(&error),
+                Some("INVALID_ARGUMENT"),
+                "{name}"
+            );
+            assert!(runner.is_paused());
+        }
     }
 }

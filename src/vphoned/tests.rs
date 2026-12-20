@@ -3,7 +3,7 @@
 use super::{Client, Endpoint};
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread;
 use std::time::Duration;
@@ -121,6 +121,90 @@ fn app_guest(pages: Vec<Value>) -> Result<(Client, thread::JoinHandle<Result<()>
             .map(|page| ("apps.list", json!({"id":1, "result":page})))
             .collect(),
     )
+}
+
+#[test]
+fn keep_alive_reuses_the_bridge_and_rechecks_after_lock_or_launch_failure() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let server = thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = listener.accept()?;
+        drop(listener);
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(socket.try_clone()?);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        assert_eq!(line, "CONNECT 1339\n");
+        socket.write_all(b"OK 1339\n")?;
+        let awake = json!({"locked":false,"screen_off":false});
+        let replies = [
+            ("screen.unlock", awake.clone()),
+            ("apps.launch", json!({"frontmost_verified":true,"pid":101})),
+            ("apps.launch", json!({"frontmost_verified":true,"pid":102})),
+            ("input.button", json!({})),
+            ("screen.unlock", awake.clone()),
+            ("apps.launch", json!({"frontmost_verified":false})),
+            ("screen.unlock", awake),
+            ("apps.launch", json!({"frontmost_verified":true,"pid":103})),
+            ("ui.tap_element", Value::Null),
+        ];
+        for (expected, reply) in replies {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_ne!(reader.read_until(b'\n', &mut head)?, 0);
+            }
+            let headers = std::str::from_utf8(&head)?;
+            assert!(headers.contains("Connection: keep-alive"));
+            let len: usize = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse()?;
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body)?;
+            let request: Value = serde_json::from_slice(&body)?;
+            assert_eq!(request["method"], expected);
+            if reply.is_null() {
+                break;
+            }
+            let response = json!({"id":1,"result":reply}).to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", response.len(), response)?;
+        }
+        Ok(())
+    });
+    let client = Client::new(Endpoint::Tcp(addr));
+    assert_eq!(client.launch("dev.example.one", true)?["pid"], 101);
+    assert_eq!(client.clone().launch("dev.example.two", true)?["pid"], 102);
+    client.button("power")?;
+    assert!(client.launch("dev.example.three", true).is_err());
+    assert_eq!(client.launch("dev.example.four", true)?["pid"], 103);
+    let lost = client.tap_label("Save λ").unwrap_err();
+    assert!(format!("{lost:#}").contains("incomplete HTTP response headers"));
+    server.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn lost_rpc_reply_allows_retrying_only_observations() {
+    let reset = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+    for method in [
+        "apps.list",
+        "ui.tree",
+        "processes.list",
+        "ui.wait",
+        "logs.syslog",
+    ] {
+        assert!(super::retryable_read(method, &reset));
+    }
+    for method in [
+        "apps.launch",
+        "screen.unlock",
+        "input.paste",
+        "ui.tap_element",
+        "future.tool",
+    ] {
+        assert!(!super::retryable_read(method, &reset));
+    }
 }
 
 #[test]

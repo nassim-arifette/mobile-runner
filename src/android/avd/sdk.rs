@@ -99,11 +99,12 @@ fn profile_priority(id: &str) -> u8 {
     }
 }
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default)]
 struct Profile<'a> {
     id: &'a str,
     name: &'a str,
     oem: &'a str,
+    tag: &'a str,
     priority: u8,
 }
 
@@ -128,13 +129,23 @@ fn parse_device_profiles(text: &str) -> Vec<serde_json::Value> {
             current.name = name.trim();
         } else if let Some(oem) = line.strip_prefix("OEM :") {
             current.oem = oem.trim();
+        } else if let Some(tag) = line.strip_prefix("Tag :") {
+            current.tag = tag.trim();
         }
     }
     if !current.id.is_empty() && !current.name.is_empty() {
         profiles.push(current);
     }
     profiles.sort_by_key(|p| (p.priority, p.name));
-    profiles.into_iter().map(|p| serde_json::json!(p)).collect()
+    profiles
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id, "name": p.name, "oem": p.oem, "tag": p.tag,
+                "family": super::library::family(p.id, p.tag), "priority": p.priority
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -157,8 +168,19 @@ mod tests {
         assert_eq!(
             profiles[2],
             serde_json::json!({
-                "id": "tablet", "name": "Café", "oem": "日本", "priority": 3
+                "id": "tablet", "name": "Café", "oem": "日本", "priority": 3,
+                "family": "Tablet", "tag": ""
             })
         );
+    }
+
+    #[test]
+    fn a_profile_tag_applies_only_to_its_own_device() {
+        let rows = parse_device_profiles(
+            "id: 1 or \"watch\"\nName: Watch\nTag : android-wear\nid: 2 or \"phone\"\nName: Phone",
+        );
+        assert_eq!(rows[0]["family"], "Phone");
+        assert_eq!(rows[1]["family"], "Wear OS");
+        assert_eq!(rows[1]["tag"], "android-wear");
     }
 }

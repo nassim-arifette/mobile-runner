@@ -1,7 +1,8 @@
-"""Run from the repo root with python3 tests/shared_studio.py BINARY AVD.
+"""Run from the repo root with python3 tests/shared_studio.py BINARY AVD [2|3].
 
 Requires a stopped test AVD and artifacts/counter.apk from tests/counter/build.sh.
-Starts three disposable guests and saves their final screens in artifacts/.
+Starts three disposable guests by default. Choose two on smaller hosts.
+Save their final screens in artifacts/.
 """
 import base64
 import contextlib
@@ -31,18 +32,21 @@ def call(agent, name, **args):
         value = str(path)
     else:
         value = json.loads(item["text"])
+        expected = {"sessions": value} if name == "sessions" else value
+        if result.get("structuredContent") != expected:
+            raise RuntimeError(f"{name} returned inconsistent text and structured data")
         if isinstance(value, dict) and value.get("ok") is False:
             raise RuntimeError(f"{name}: {redact(value)}")
     print(target, name, f"{time.monotonic() - start:.2f}s", redact(value), flush=True)
     return value
 
 
-def run(avd):
+def run(avd, count=3):
     if not Path("artifacts/counter.apk").is_file():
         raise SystemExit("Build the fixture with bash tests/counter/build.sh first")
     steps = json.loads(Path("examples/android-counter.json").read_text())
     matrix = next(s["arguments"] for s in steps if s["name"] == "run_matrix")
-    targets = ["a", "b", "c"]
+    targets = ["a", "b", "c"][:count]
     matrix["targets"] = targets
     with contextlib.ExitStack() as stack:
         # Real emulators: the SDK may live in the runner home, so the owner keeps
@@ -56,19 +60,35 @@ def run(avd):
             stack.callback(agents[target].close)
         pool = stack.enter_context(ThreadPoolExecutor(len(targets)))
 
+        sessions = {}
+
         def parallel(name, **args):
-            return list(pool.map(lambda t: call(agents[t], name, target=t, **args), targets))
+            def invoke(target):
+                guard = {"session": sessions[target]} if sessions else {}
+                return call(agents[target], name, target=target, **guard, **args)
+            return list(pool.map(invoke, targets))
 
         started = parallel("start_android", avd=avd, read_only=True)
         if len({s["serial"] for s in started}) != len(targets):
             raise RuntimeError("Two Studio sessions share a serial")
+        for row in call(owner, "sessions", capabilities=True):
+            if "tap_and_observe" not in row["capabilities"]["tools"]:
+                raise RuntimeError("Android session did not advertise tap_and_observe")
+            sessions[row["target"]] = row["session"]
+        if set(sessions) != set(targets):
+            raise RuntimeError("Studio and its clients disagree on active targets")
         print("After startup", resources(owner.proc.pid))
-        call(owner, "run_matrix", **matrix)
-        call(agents["a"], "tap_element", target="a", label="Count 0")
+        call(owner, "run_matrix", preflight=True, sessions=sessions, **matrix)
+        receipt = call(agents["a"], "tap_and_observe", target="a", session=sessions["a"],
+                       selector={"label": "Count 0", "actionable": True},
+                       expect={"visible": {"label": "Count 1"}}, timeout_ms=15000)
+        if not receipt.get("tapped") or not receipt.get("matched"):
+            raise RuntimeError("Expected one confirmed counter tap")
 
         def check(target):
             label = "Count 1" if target == "a" else "Count 0"
-            call(agents[target], "wait_for", target=target, label=label, timeout_ms=30000)
+            call(agents[target], "wait_for", target=target, session=sessions[target],
+                 expect={"visible": {"label": label}}, timeout_ms=30000)
 
         list(pool.map(check, targets))
         parallel("screenshot")
@@ -79,7 +99,8 @@ def run(avd):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("2", "3")):
         raise SystemExit(__doc__)
+    count = int(sys.argv.pop()) if len(sys.argv) == 4 else 3
     from protocol import Agent  # consumes the binary path
-    run(sys.argv[1])
+    run(sys.argv[1], count)

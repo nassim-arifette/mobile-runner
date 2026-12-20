@@ -128,7 +128,7 @@ impl Isim {
                 && preset.bytes().all(|c| c.is_ascii_alphanumeric()),
             "expected an isim device preset, for example iphone15"
         );
-        let Installation { bin, distro } = Engine::Isim.resolve()?;
+        let Installation { bin, distro, .. } = Engine::Isim.resolve()?;
         let mut command = linux_engine::command(distro.as_deref(), "python3")?;
         command.args([
             "-I",
@@ -248,14 +248,19 @@ impl Isim {
         let (x, y) = row.center();
         self.act(format!("tap {x} {y}"))
     }
-    pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
+    fn gesture_scale(&mut self) -> Result<f64> {
+        if let Some(scale) = self.scale {
+            return Ok(scale);
+        }
         let tree = self.tree()?;
-        let scale = self.scale(&tree)?;
+        self.scale(&tree)
+    }
+    pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
+        let scale = self.gesture_scale()?;
         self.act(format!("tap {} {}", x as f64 / scale, y as f64 / scale))
     }
     pub fn swipe(&mut self, x: i32, y: i32, tx: i32, ty: i32, ms: u32) -> Result<()> {
-        let tree = self.tree()?;
-        let scale = self.scale(&tree)?;
+        let scale = self.gesture_scale()?;
         let point = |v: i32| v as f64 / scale;
         self.act(format!(
             "drag {} {} {} {} {}",

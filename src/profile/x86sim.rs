@@ -32,7 +32,7 @@ struct Phone {
 
 fn read_report() -> Option<Report> {
     let install = linux_engine::Engine::X86Sim.resolve().ok()?;
-    let mut cmd = linux_engine::command(install.distro.as_deref(), &install.bin).ok()?;
+    let mut cmd = install.x86sim_command().ok()?;
     let bytes = proc::output(
         cmd.args(["device", "list", "--json"]),
         Duration::from_secs(8),

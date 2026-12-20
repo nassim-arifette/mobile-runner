@@ -36,7 +36,7 @@ function attachCardPresence(c, { view, takeAction, backAction }) {
   };
   // R2-10: what the strip says about a refused call: whose, and what kind.
   const BLOCKED_NOUNS = {
-    tap: "tap", tap_element: "tap", tap_and_observe: "tap", swipe: "swipe", type_text: "typing",
+    tap: "tap", tap_element: "tap", tap_and_observe: "tap", swipe: "swipe", scroll_until: "scroll", type_text: "typing",
     press_key: "key press", wait_for: "wait", install: "install", reload_app: "reload", launch: "launch",
     run_matrix: "test", screenshot: "screenshot", snapshot: "screen read", source: "screen read",
   };

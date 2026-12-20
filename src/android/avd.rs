@@ -1,6 +1,9 @@
 //! Device metadata, installed system images and virtual device templates.
 
+mod library;
 mod sdk;
+
+pub use library::{images, run_native, BootOptions};
 
 use super::valid_name;
 use crate::proc::{output, output_with_input, sdk_roots};
@@ -11,6 +14,8 @@ use std::{path::Path, time::Duration};
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct DeviceInfo {
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<&'static str>,
     pub android_version: Option<String>,
     pub api: Option<u32>,
     // The SDK image name can differ from the runtime SDK_INT on previews.
@@ -21,6 +26,8 @@ pub struct DeviceInfo {
     pub avd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_reader: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap_backend: Option<&'static str>,
 }
 
 impl DeviceInfo {
@@ -207,6 +214,16 @@ fn avd_home_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join(".android").join("avd"))
 }
 
+pub(super) fn avd_has_quickboot(avd: &str) -> bool {
+    avd_home_dir().is_some_and(|d| {
+        d.join(format!("{avd}.avd"))
+            .join("snapshots")
+            .join("default_boot")
+            .join("ram.img")
+            .is_file()
+    })
+}
+
 pub fn avd_info(avd: &str) -> DeviceInfo {
     let mut info = DeviceInfo {
         avd: Some(avd.to_string()),
@@ -221,6 +238,7 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
     };
     let mut mfr = String::new();
     let mut dev = String::new();
+    let mut tag = String::new();
     let mut w = None::<String>;
     let mut h = None::<String>;
     for line in text.lines() {
@@ -231,6 +249,7 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
         match k {
             "hw.device.manufacturer" => mfr = v.to_string(),
             "hw.device.name" => dev = v.to_string(),
+            "tag.id" => tag = v.to_string(),
             "hw.lcd.width" => w = Some(v.to_string()),
             "hw.lcd.height" => h = Some(v.to_string()),
             "abi.type" if !v.is_empty() => info.abi = Some(v.to_string()),
@@ -249,6 +268,12 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
     }
     if !dev.is_empty() {
         info.model = pretty_device_name(&mfr, &dev);
+        let family = library::image_family(&tag);
+        info.family = Some(if matches!(family, "Phone" | "Other") {
+            library::family(&dev, "")
+        } else {
+            family
+        });
     }
     if let (Some(w), Some(h)) = (w, h) {
         info.screen = Some(format!("{w}×{h}"));
@@ -290,6 +315,7 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
             serde_json::json!({
                 "name": name,
                 "model": info.model,
+                "family": info.family,
                 "android_version": info.android_version,
                 "api": info.api,
                 "image_version": info.image_version,
@@ -320,9 +346,7 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
         };
         for api_dir in apis.flatten() {
             let api_name = api_dir.file_name().to_string_lossy().to_string();
-            let Some((api, minor)) = image_api(&api_name) else {
-                continue;
-            };
+            let (api, minor) = image_api(&api_name).unwrap_or_default();
             let Ok(variants) = std::fs::read_dir(api_dir.path()) else {
                 continue;
             };
@@ -337,13 +361,14 @@ pub fn installed_system_images() -> Vec<serde_json::Value> {
                         continue;
                     }
                     let pkg = format!("system-images;{api_name};{variant};{abi}");
-                    if seen.insert(pkg.clone()) {
+                    if library::valid_package(&pkg) && seen.insert(pkg.clone()) {
                         out.push(serde_json::json!({
                             "package": pkg,
                             "api": api,
                             "api_minor": minor,
                             "android_version": api_to_android(api).unwrap_or(""),
                             "variant": variant,
+                            "family": library::image_family(&variant),
                             "abi": abi
                         }));
                     }
@@ -437,24 +462,35 @@ pub fn create_avd(
             download,
             "system image {pkg} is not installed (pass download: true to install via sdkmanager)"
         );
-        let mut sdk = sdk_command("sdkmanager");
-        sdk.args(["--install", &pkg]);
-        // An agent may download packages under a license the developer has
-        // reviewed. Only interactive setup may prompt for additional terms.
-        output(&mut sdk, Duration::from_secs(1200)).with_context(|| {
-            format!(
-                "failed to download {pkg}. Check SDK licenses using mobile-runner setup android"
-            )
-        })?;
-        ensure!(
-            installed_system_images()
-                .iter()
-                .any(|img| img["package"] == pkg),
-            "image {pkg} was skipped. Run sdkmanager interactively to review the required license"
-        );
+        library::download(&pkg)?;
     }
+    create_template(name, device, &pkg)
+}
+
+pub fn create_template(name: &str, device: &str, pkg: &str) -> Result<DeviceInfo> {
+    ensure!(
+        valid_name(name) && !matches!(name, "." | ".."),
+        "invalid AVD name"
+    );
+    ensure!(
+        library::valid_package(pkg),
+        "select a system image from android_images"
+    );
+    ensure!(
+        installed_system_images()
+            .iter()
+            .any(|img| img["package"] == pkg),
+        "install this image with android_images first"
+    );
+    ensure!(
+        list_device_profiles().iter().any(|p| p["id"] == device),
+        "select an SDK profile from device_catalog"
+    );
+    let platform = pkg.split(';').nth(1).unwrap();
+    let version = platform.trim_start_matches("android-");
+    let api = image_api(platform).unwrap_or_default().0;
     let mut avd = sdk_command("avdmanager");
-    avd.args(["create", "avd", "-n", name, "-k", &pkg, "-d", device]);
+    avd.args(["create", "avd", "-n", name, "-k", pkg, "-d", device]);
     output_with_input(&mut avd, Duration::from_secs(60), b"no\n")
         .with_context(|| format!("failed to create AVD {name}"))?;
     if api >= 35 {
@@ -462,7 +498,7 @@ pub fn create_avd(
         // SDK's 800 MiB Pixel default can fill up during Android 17 setup.
         let home = avd_home_dir().context("missing AVD home")?;
         if version.contains('.') {
-            fix_new_target(&home.join(format!("{name}.ini")), &version)?;
+            fix_new_target(&home.join(format!("{name}.ini")), version)?;
         }
         let cfg = home.join(format!("{name}.avd")).join("config.ini");
         let original = std::fs::read_to_string(&cfg).context("read new AVD config")?;

@@ -5,12 +5,16 @@ mod adb;
 mod avd;
 mod boot;
 mod console;
+mod controls;
 mod input;
 mod readiness;
 mod ui;
 
 use adb::UiReader;
-pub use avd::{avd_info, catalog, create_avd, delete_avd, discover_avds, running_avds, DeviceInfo};
+pub use avd::{
+    avd_info, catalog, create_avd, create_template, delete_avd, discover_avds, images, run_native,
+    running_avds, BootOptions, DeviceInfo,
+};
 pub use boot::boot_parallelism;
 use console::Console;
 pub use readiness::Readiness;
@@ -24,6 +28,12 @@ use std::{
     time::{Duration, Instant},
 };
 use wait_timeout::ChildExt;
+
+pub(crate) fn is_emulator_serial(serial: &str) -> bool {
+    serial.strip_prefix("emulator-").is_some_and(|s| {
+        !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) && s.parse::<u16>().is_ok()
+    })
+}
 
 pub fn adb() -> Command {
     Command::new(sdk_tool("platform-tools", "adb"))
@@ -82,7 +92,7 @@ impl Android {
     }
 
     pub(crate) fn host_pid(&self) -> Option<u32> {
-        self.owned.as_ref().map(|child| child.0.id())
+        self.owned.as_ref().map(|child| child.child.id())
     }
 
     /// Whether this session started the emulator and its process has exited,
@@ -90,7 +100,7 @@ impl Android {
     pub fn emulator_exited(&mut self) -> bool {
         self.owned
             .as_mut()
-            .is_some_and(|child| matches!(child.0.try_wait(), Ok(Some(_))))
+            .is_some_and(|child| matches!(child.child.try_wait(), Ok(Some(_))))
     }
 
     /// A device as `attach` or `start` leaves it, without adb. `owned` is the
@@ -143,6 +153,12 @@ impl Android {
         Ok(())
     }
 
+    fn disconnect_reader(&mut self) {
+        self.ui_reader = None;
+        self.info.ui_reader = None;
+        self.info.tap_backend = None;
+    }
+
     pub fn pause(&mut self) -> Result<()> {
         ensure!(
             self.serial.starts_with("emulator-"),
@@ -151,10 +167,12 @@ impl Android {
         if !self.paused {
             self.emu(&["avd", "stop"])?;
             self.paused = true;
+            if let Some(child) = &self.owned {
+                child.trim_memory();
+            }
         }
         Ok(())
     }
-
     pub fn resume(&mut self) -> Result<()> {
         if self.paused {
             self.emu(&["avd", "start"])?;
@@ -162,19 +180,25 @@ impl Android {
         }
         Ok(())
     }
-
     pub fn stop(&mut self) -> Result<()> {
         self.ui_reader = None;
         if let Some(c) = &mut self.owned {
-            if c.0.try_wait()?.is_some() {
+            if c.child.try_wait()?.is_some() {
                 return Ok(());
             }
         }
         if self.owned.is_some() {
-            self.text(&["emu", "kill"])?;
+            if self.console.is_some() {
+                let _ = self.emu(&["kill"]);
+            } else {
+                self.text(&["emu", "kill"])?;
+            }
             if let Some(c) = &mut self.owned {
                 let seconds = if self.save_snapshot { 60 } else { 8 };
-                let stopped = c.0.wait_timeout(Duration::from_secs(seconds))?.is_some();
+                let stopped = c
+                    .child
+                    .wait_timeout(Duration::from_secs(seconds))?
+                    .is_some();
                 ensure!(
                     stopped || !self.save_snapshot,
                     "emulator still shutting down with Quick Boot enabled"

@@ -5,6 +5,143 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// Exact comparisons against the fields returned by snapshot. Combine fields
+/// to narrow a match. Role names use ASCII case-insensitive comparison.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Filter {
+    id: Option<String>,
+    role: Option<String>,
+    label: Option<String>,
+    value: Option<String>,
+    actionable: Option<bool>,
+    focused: Option<bool>,
+}
+
+impl Filter {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let fields = [&self.id, &self.role, &self.label, &self.value];
+        if fields.iter().all(|v| v.is_none()) && self.actionable.is_none() && self.focused.is_none()
+        {
+            return Err(crate::tool_error::invalid(
+                "supply at least one selector field",
+            ));
+        }
+        // A clipped field ends in a synthetic ellipsis at position 193.
+        // It must never be treated as an exact match.
+        for field in fields.into_iter().flatten() {
+            if field.is_empty() || field.chars().count() > 192 {
+                return Err(crate::tool_error::invalid(
+                    "selector text must contain 1–192 characters",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn matches(&self, row: &Value) -> bool {
+        let exact = |field: &Option<String>, key: &str| {
+            field
+                .as_deref()
+                .is_none_or(|s| row[key].as_str() == Some(s))
+        };
+        exact(&self.id, "id")
+            && exact(&self.label, "label")
+            && exact(&self.value, "value")
+            && self.role.as_deref().is_none_or(|s| {
+                row["role"]
+                    .as_str()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(s))
+            })
+            && self
+                .actionable
+                .is_none_or(|a| a == (row["action"] == true && row["disabled"] != true))
+            && self.focused.is_none_or(|f| f == (row["focused"] == true))
+    }
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selector {
+    #[serde(flatten)]
+    filter: Filter,
+    /// Require exactly one match. Defaults to true unless occurrence is given.
+    strict: Option<bool>,
+    /// Pick this zero-based match in screen order. Incompatible with strict=true.
+    occurrence: Option<usize>,
+}
+
+impl Selector {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.filter.validate()?;
+        if self.strict == Some(true) && self.occurrence.is_some() {
+            return Err(crate::tool_error::invalid(
+                "choose strict or occurrence, not both",
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn strict(&self) -> bool {
+        self.strict.unwrap_or(self.occurrence.is_none())
+    }
+}
+
+/// Wait for a matching visible row, for its absence or for its enabled state.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Expectation {
+    Visible(Filter),
+    Absent(Filter),
+    Enabled(Filter),
+    Disabled(Filter),
+}
+
+impl Expectation {
+    pub(crate) fn filter(&self) -> &Filter {
+        match self {
+            Self::Visible(f) | Self::Absent(f) | Self::Enabled(f) | Self::Disabled(f) => f,
+        }
+    }
+    pub(crate) fn satisfied(&self, observation: &Value) -> Result<bool> {
+        let found = observation["matches"] != 0;
+        if matches!(self, Self::Absent(_)) {
+            ensure!(
+                found || observation["truncated"] != true,
+                "cannot confirm absence from a truncated UI tree"
+            );
+            Ok(!found)
+        } else {
+            Ok(found)
+        }
+    }
+}
+
+/// An internal probe reads exactly the same tree as the returned page. It
+/// never uses coordinates from a cached page or treats pagination as absence.
+#[derive(Clone)]
+pub(crate) enum Probe {
+    Tap(Selector),
+    Expect(Expectation),
+    Scroll(Filter),
+}
+
+impl Probe {
+    fn matches(&self, row: &Value) -> bool {
+        match self {
+            Self::Tap(s) => s.filter.matches(row),
+            Self::Scroll(filter) => filter.matches(row),
+            Self::Expect(e) => {
+                e.filter().matches(row)
+                    && match e {
+                        Expectation::Enabled(_) => row["disabled"] != true,
+                        Expectation::Disabled(_) => row["disabled"] == true,
+                        _ => true,
+                    }
+            }
+        }
+    }
+}
+
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
@@ -14,14 +151,20 @@ pub struct Snapshot {
     offset: Option<usize>,
     /// Number to return, 1–250.
     limit: Option<usize>,
+    /// Filter visible elements before applying offset and limit.
+    selector: Option<Filter>,
+    #[serde(skip)]
+    pub(crate) probe: Option<Probe>,
 }
 
 impl Snapshot {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            (1..=250).contains(&self.limit.unwrap_or(80)),
-            "snapshot limit must be 1–250"
-        );
+        if let Some(selector) = &self.selector {
+            selector.validate()?;
+        }
+        if !(1..=250).contains(&self.limit.unwrap_or(80)) {
+            return Err(crate::tool_error::invalid("snapshot limit must be 1–250"));
+        }
         Ok(())
     }
 
@@ -33,10 +176,46 @@ impl Snapshot {
     ) -> Value {
         let offset = self.offset.unwrap_or_default();
         let limit = self.limit.unwrap_or(80);
-        let mut iter = nodes.skip(offset);
-        let elements: Vec<_> = iter.by_ref().take(limit).collect();
+        let mut elements = Vec::new();
+        let mut count = 0usize;
+        let mut matches = 0usize;
+        let mut matched = None;
+        let occurrence = match &self.probe {
+            Some(Probe::Tap(s)) => s.occurrence.unwrap_or_default(),
+            _ => 0,
+        };
+        let mut more = false;
+        // The visible list can move below the first page of a long tree.
+        // Leave the public page tag unchanged for snapshot.previous.
+        let mut screen = matches!(&self.probe, Some(Probe::Scroll(_))).then(DefaultHasher::new);
+        for row in nodes {
+            if let Some(hash) = &mut screen {
+                row.hash(hash);
+            }
+            if self.probe.as_ref().is_some_and(|p| p.matches(&row)) {
+                if matches == occurrence {
+                    matched = Some(row.clone());
+                }
+                matches += 1;
+            }
+            if more || self.selector.as_ref().is_some_and(|f| !f.matches(&row)) {
+                continue;
+            }
+            if count < offset {
+                count += 1;
+                continue;
+            }
+            if elements.len() == limit {
+                more = true;
+                if self.probe.is_none() {
+                    break;
+                }
+            } else {
+                elements.push(row);
+            }
+        }
         let mut page = json!({"engine":engine,"offset":offset});
-        if iter.next().is_some() {
+        if more {
             page["next_offset"] = json!(offset.saturating_add(limit));
         }
         if upstream_truncated {
@@ -47,9 +226,23 @@ impl Snapshot {
         page.hash(&mut digest);
         let tag = format!("{:016x}", digest.finish());
         if self.previous.as_deref() == Some(&tag) {
-            return json!({"tag":tag,"unchanged":true});
+            page = json!({"tag":tag,"unchanged":true});
+        } else {
+            page["tag"] = Value::String(tag);
         }
-        page["tag"] = Value::String(tag);
+        if self.probe.is_some() {
+            let mut observation = json!({"matches":matches});
+            if let Some(hash) = screen {
+                observation["screen_tag"] = json!(format!("{:016x}", hash.finish()));
+            }
+            if let Some(row) = matched {
+                observation["element"] = row;
+            }
+            if upstream_truncated {
+                observation["truncated"] = json!(true);
+            }
+            page["observation"] = observation;
+        }
         page
     }
 }
@@ -219,14 +412,18 @@ pub fn guest(tree: Value, options: &Snapshot) -> Result<Value> {
             let role = get("role");
             let secure = role.to_ascii_lowercase().contains("secure") || n["secure"] == true;
             // vphoned activation coordinates are in points. QMP takes pixels.
-            element(
+            let mut row = element(
                 role,
                 get("identifier"),
                 get("label"),
                 get("value"),
                 n["clickable"] == true,
                 secure,
-            )
+            )?;
+            if n["enabled"] == false {
+                row["disabled"] = json!(true);
+            }
+            Some(row)
         });
     Ok(options.page("vphone", nodes, tree["truncated"] == true))
 }

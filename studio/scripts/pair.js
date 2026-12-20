@@ -61,7 +61,7 @@ function populatePair() {
   }));
   options("pairIos", phones);
   $("pairDisposable").checked = false;
-  $("pairPhone").value = discovered.x86simPhone;
+  $("pairPhone").value = xDefaultName();
   $("pairPhoneOptions").replaceChildren(phonePicker($("pairPhone")));
   updatePair();
 }
@@ -85,7 +85,7 @@ function updatePairHint() {
     issues.push(discovered.localIos === "simulator"
       ? "Install an iOS Simulator in Xcode and run mobile-runner setup ios."
       : "Prepare a local vphone VM or configure x86Sim or isim in Setup.");
-  if (x86sim && !$("pairPhone").value.trim()) issues.push("Enter a prepared x86Sim phone name.");
+  if (x86sim && !$("pairPhone").value.trim()) issues.push("Enter a saved x86Sim device name.");
   let hint = "Android uses a disposable copy. Changes on iOS persist. Each device gets its own agent ID.";
   if (isim) hint = isimHint;
   if (!$("pairDisposable").disabled) {
@@ -149,6 +149,7 @@ $("pairForm").onsubmit = async (e) => {
   try {
     const result = JSON.parse(await call("start_pair", args));
     const results = Array.isArray(result.results) ? result.results : [];
+    if (ios.x86sim && results[1]?.ok) setPref("lastX86Sim", ios.x86sim);
     await refresh(false);
     // Results come back as [android, ios].
     sides.forEach(([retryLabel, tile, retry], i) => {
@@ -216,7 +217,12 @@ $("inspectBuildForm").onsubmit = async (e) => {
     const data = JSON.parse(await call("inspect_x86sim", { path }));
     if (seq !== inspection) return;
     const summary = document.createElement("strong");
-    const platform = { ios_simulator: "iOS Simulator", ios_device: "iOS device" }[data.target_platform];
+    const platform = {
+      ios_simulator: "iOS Simulator", ios_device: "iOS device",
+      tvos_simulator: "tvOS Simulator", tvos_device: "tvOS device",
+      watchos_simulator: "watchOS Simulator", watchos_device: "watchOS device",
+      visionos_simulator: "visionOS Simulator", visionos_device: "visionOS device",
+    }[data.target_platform];
     summary.textContent = (platform || "Mixed or other platforms") + " · ." + data.format + " · " + data.binary_count + (data.binary_count === 1 ? " binary" : " binaries");
     buildReport.replaceChildren(summary);
     const line = (text) => {

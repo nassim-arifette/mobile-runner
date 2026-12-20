@@ -6,6 +6,7 @@ mod display;
 mod launch;
 mod qmp;
 mod readiness;
+mod vnc;
 
 #[cfg(target_os = "linux")]
 pub(crate) use catalog::linux_engine;
@@ -22,6 +23,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+use vnc::VncClient;
 
 pub struct Vphone {
     #[cfg(windows)]
@@ -29,12 +31,13 @@ pub struct Vphone {
     #[cfg(target_os = "linux")]
     worker: Option<Box<crate::vphone_linux_worker::Worker>>,
     // Keep ownership even when the VM disappears before the agent detaches.
-    // Guest API calls use a new connection and must never reach the next VM.
+    // Guest API connections must never reach the next VM.
     _port_leases: Vec<File>,
     pub paused: bool,
     pub vm: Option<Value>,
     startup: Startup,
     qmp: Qmp,
+    vnc: Option<VncClient>,
     vphoned: Option<vphoned::Client>,
     size: (u32, u32),
     frames: tempfile::TempDir,
@@ -75,6 +78,7 @@ impl Vphone {
             vm: None,
             startup: Startup::Attached,
             qmp,
+            vnc: None,
             vphoned,
             size: (0, 0),
             frames: capture::directory()?,
@@ -83,6 +87,14 @@ impl Vphone {
     }
 
     pub fn attach(endpoint: &str, control: Option<String>) -> Result<Self> {
+        Self::attach_display(endpoint, control, vnc::configured_address())
+    }
+
+    fn attach_display(
+        endpoint: &str,
+        control: Option<String>,
+        display: Option<std::net::SocketAddr>,
+    ) -> Result<Self> {
         let qmp = Qmp::connect(endpoint)?;
         let vphoned = match control {
             Some(spec) if !spec.trim().is_empty() => {
@@ -92,6 +104,7 @@ impl Vphone {
         };
         let mut phone = Self::new(qmp, vphoned)?;
         phone.paused = phone.qmp.handshake()?;
+        phone.vnc = display.and_then(|addr| VncClient::connect(addr, Duration::from_secs(2)).ok());
         phone.capture()?;
         Ok(phone)
     }
@@ -129,6 +142,10 @@ impl Vphone {
         if !self.paused {
             self.qmp.command("stop", json!({}))?;
             self.paused = true;
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(worker) = &self.worker {
+                worker.trim_memory();
+            }
         }
         Ok(())
     }

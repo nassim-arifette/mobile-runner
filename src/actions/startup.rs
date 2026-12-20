@@ -54,7 +54,7 @@ impl LocalIos {
                 !simulator && !vm,
                 "choose x86sim, a vphone VM or a local Xcode simulator"
             );
-            ensure!(!phone.trim().is_empty(), "x86Sim phone name required");
+            ensure!(!phone.trim().is_empty(), "x86Sim device name required");
             return Ok(LocalEngine::X86Sim(phone));
         }
         ensure!(
@@ -184,7 +184,7 @@ impl Runner {
         let disposable = a.disposable.unwrap_or(false);
         let (phone, port) = Vphone::boot(Path::new(&a.path), a.port, disposable)?;
         let (endpoint, control) = phone.endpoints(port);
-        self.device = Some(Device::Vphone(phone));
+        self.device = Some(Device::Vphone(Box::new(phone)));
         let mut reply =
             json!({"engine":"vphone","endpoint":endpoint,"control":control,"coordinates":"pixels"});
         if disposable {
@@ -207,7 +207,7 @@ impl Runner {
                 }
             }
         }
-        self.device = Some(Device::Vphone(phone));
+        self.device = Some(Device::Vphone(Box::new(phone)));
         Ok(json!({"engine":"vphone","coordinates":"pixels"}).into())
     }
 
@@ -217,6 +217,7 @@ impl Runner {
             &a.avd,
             a.window.unwrap_or(false),
             a.read_only.unwrap_or(false),
+            a.options.unwrap_or_default(),
         )?;
         let result = json!({"serial":d.serial,"owned":true,"info":d.info});
         self.device = Some(Device::Android(Box::new(d)));

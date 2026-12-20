@@ -10,7 +10,7 @@ export HOME="$tmp/home with spaces" MOBILE_X86SIM_PRINT_PATH=1
 export X86SIM_DATA="$tmp/data" X86SIM_CACHE="$tmp/cache"
 export XDG_DATA_HOME="$tmp/xdg" XDG_CACHE_HOME="$tmp/xdg-cache" XDG_CONFIG_HOME="$tmp/config"
 base="$HOME/.local/lib/x86sim"
-target="$base/0.13.2"
+target="$base/0.18.0"
 
 reject() {
     local reason=$1
@@ -63,6 +63,8 @@ with open(sys.argv[1]) as log:
 assert "tools" in replies[1]["capabilities"]
 inventory = replies[2]["structuredContent"]
 assert inventory["devices"] == inventory["runtimes"] == []
+assert all(any(m.startswith(family) for m in inventory["models"])
+           for family in ["iPhone", "iPad", "Apple TV", "Apple Watch", "Apple Vision Pro"])
 PY
 test -z "$(ls -A "$X86SIM_DATA/runtimes")"
 printf 'changed' >> "$exe"

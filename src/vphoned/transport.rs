@@ -12,8 +12,80 @@ use std::time::Duration;
 
 const GUEST_PORT: u32 = 1339;
 
-pub(super) trait Transport: Read + Write + Send {}
-impl<T: Read + Write + Send> Transport for T {}
+pub(super) trait Transport: Read + Write + Send {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()>;
+    fn is_stale(&self) -> bool;
+}
+
+impl Transport for TcpStream {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+
+    fn is_stale(&self) -> bool {
+        if self.set_nonblocking(true).is_err() {
+            return true;
+        }
+        // EOF, an error, or unsolicited bytes all make the stream unsuitable.
+        let idle = matches!(self.peek(&mut [0u8; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        self.set_nonblocking(false).is_err() || !idle
+    }
+}
+
+#[cfg(unix)]
+fn socket_is_stale(socket: &impl std::os::fd::AsRawFd) -> bool {
+    let mut descriptor = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: the socket outlives this nonblocking poll of one valid descriptor.
+    unsafe { libc::poll(&mut descriptor, 1, 0) != 0 }
+}
+
+#[cfg(unix)]
+impl Transport for std::os::unix::net::UnixStream {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+
+    fn is_stale(&self) -> bool {
+        socket_is_stale(self)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Transport for File {
+    fn set_io_timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let tv = libc::timeval {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
+        };
+        for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+            // SAFETY: File owns the AF_VSOCK descriptor and tv is valid throughout the call.
+            if unsafe {
+                libc::setsockopt(
+                    self.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    opt,
+                    (&tv as *const libc::timeval).cast(),
+                    std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+                )
+            } < 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn is_stale(&self) -> bool {
+        socket_is_stale(self)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Endpoint {
@@ -106,8 +178,7 @@ impl Endpoint {
                 let mut s = TcpStream::connect_timeout(addr, timeout)
                     .with_context(|| format!("connecting to vphoned bridge at {addr}"))?;
                 s.set_nodelay(true)?;
-                s.set_read_timeout(Some(timeout))?;
-                s.set_write_timeout(Some(timeout))?;
+                s.set_io_timeout(timeout)?;
                 hybrid_handshake(&mut s)?;
                 Ok(Box::new(s))
             }
@@ -115,8 +186,7 @@ impl Endpoint {
             Self::Unix(path) => {
                 let mut s = std::os::unix::net::UnixStream::connect(path)
                     .with_context(|| format!("connecting to vphoned socket {}", path.display()))?;
-                s.set_read_timeout(Some(timeout))?;
-                s.set_write_timeout(Some(timeout))?;
+                s.set_io_timeout(timeout)?;
                 hybrid_handshake(&mut s)?;
                 Ok(Box::new(s))
             }
@@ -186,23 +256,7 @@ fn connect_af_vsock(cid: u32, port: u32, timeout: Duration) -> Result<std::fs::F
                     .with_context(|| format!("setting AF_VSOCK credit window (option {opt})"));
             }
         }
-        let tv = libc::timeval {
-            tv_sec: timeout.as_secs() as libc::time_t,
-            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
-        };
-        for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-            if libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                opt,
-                (&tv as *const libc::timeval).cast(),
-                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            ) < 0
-            {
-                return Err(std::io::Error::last_os_error())
-                    .with_context(|| format!("setting AF_VSOCK I/O timeout (option {opt})"));
-            }
-        }
+        file.set_io_timeout(timeout)?;
         let addr = SockAddrVm {
             svm_family: AF_VSOCK as libc::sa_family_t,
             svm_reserved1: 0,

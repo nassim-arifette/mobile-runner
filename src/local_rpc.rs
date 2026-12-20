@@ -29,25 +29,57 @@ pub fn wsl(distro: Option<&str>) -> Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(windows)]
+fn drive_path(path: &str) -> Option<(char, String)> {
+    let &[drive, b':', b'\\' | b'/', ..] = path.as_bytes() else {
+        return None;
+    };
+    if !drive.is_ascii_alphabetic() || path.contains(char::is_control) {
+        return None;
+    }
+    Some((
+        char::from(drive.to_ascii_lowercase()),
+        path[2..].replace('\\', "/"),
+    ))
+}
+
+#[cfg(windows)]
+fn translate_drive_path(distro: Option<&str>, path: &str) -> Result<String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    type Mounts = HashMap<(Option<String>, char), String>;
+    static MOUNTS: LazyLock<Mutex<Mounts>> = LazyLock::new(Default::default);
+    let (drive, suffix) = drive_path(path).context("use an app on a local Windows drive")?;
+    let key = (distro.map(str::to_owned), drive);
+    if let Some(root) = MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(format!("{root}{suffix}"));
+    }
+    // Resolve the actual path once per drive and distribution. Cache only
+    // a verified drive prefix, since WSL can have custom mount locations.
+    let mut cmd = wsl(distro)?;
+    cmd.args(["wslpath", "-a", "-u", "--", path]);
+    let output = String::from_utf8(proc::output(&mut cmd, Duration::from_secs(20))?)?;
+    let linux = output.trim_end_matches(['\r', '\n']);
+    ensure!(
+        linux.starts_with('/') && !linux.contains(char::is_control),
+        "invalid wslpath response"
+    );
+    if let Some(root) = linux.strip_suffix(&suffix).filter(|r| r.starts_with('/')) {
+        MOUNTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, root.to_owned());
+    }
+    Ok(linux.to_owned())
+}
+
 pub fn app_path(path: &Path, _distro: Option<&str>) -> Result<String> {
     let path = path.canonicalize()?;
     let path = path.to_str().context("app path must be UTF-8")?;
     #[cfg(windows)]
     {
         let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-        ensure!(
-            path.as_bytes().get(1) == Some(&b':'),
-            "use an app on a local Windows drive"
-        );
-        let mut cmd = wsl(_distro)?;
-        cmd.args(["wslpath", "-a", "-u", "--", path]);
-        let output = String::from_utf8(proc::output(&mut cmd, Duration::from_secs(20))?)?;
-        let linux = output.trim_end_matches(['\r', '\n']);
-        ensure!(
-            linux.starts_with('/') && !linux.contains(char::is_control),
-            "invalid wslpath response"
-        );
-        Ok(linux.to_owned())
+        translate_drive_path(_distro, path)
     }
     #[cfg(not(windows))]
     Ok(path.to_owned())
@@ -123,7 +155,7 @@ pub struct Rpc {
 
 impl Rpc {
     pub fn spawn(mut command: Command) -> Result<Self> {
-        let mut child = OwnedChild(
+        let mut child = OwnedChild::from_child(
             command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -131,8 +163,14 @@ impl Rpc {
                 .spawn()
                 .context("starting simulator bridge")?,
         );
-        let mut input = child.0.stdin.take().context("local simulator stdin")?;
-        let mut output = BufReader::new(child.0.stdout.take().context("local simulator stdout")?);
+        let mut input = child.child.stdin.take().context("local simulator stdin")?;
+        let mut output = BufReader::new(
+            child
+                .child
+                .stdout
+                .take()
+                .context("local simulator stdout")?,
+        );
         let (send, requests) = mpsc::sync_channel(1);
         let (replies, receive) = mpsc::sync_channel(1);
         thread::Builder::new()
@@ -183,7 +221,7 @@ impl Rpc {
             // A gesture or install may already have run. Never re-send it, or
             // let a late response belong to the next command on this session.
             self.send.take();
-            let _ = self.child.0.kill();
+            let _ = self.child.child.kill();
         }
         result
     }
@@ -192,7 +230,7 @@ impl Drop for Rpc {
     fn drop(&mut self) {
         // EOF lets the server release its leases. OwnedChild reaps it if stuck.
         self.send.take();
-        let _ = self.child.0.wait_timeout(Duration::from_millis(750));
+        let _ = self.child.child.wait_timeout(Duration::from_millis(750));
     }
 }
 
@@ -226,5 +264,18 @@ mod tests {
             assert_eq!(output, b"gesture\n");
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn translate_windows_drive_path_fast() {
+        assert_eq!(
+            drive_path(r"C:\Users\alice\東京\App.ipa"),
+            Some(('c', "/Users/alice/東京/App.ipa".into()))
+        );
+        assert_eq!(drive_path(r"D:\"), Some(('d', "/".into())));
+        assert_eq!(drive_path(r"\\server\share\a.ipa"), None);
+        assert_eq!(drive_path(r"D:relative.ipa"), None);
+        assert_eq!(drive_path("C:\\bad\nname.ipa"), None);
     }
 }

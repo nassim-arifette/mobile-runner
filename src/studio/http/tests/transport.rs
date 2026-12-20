@@ -194,6 +194,81 @@ fn answer(stream: &mut std::net::TcpStream) -> (u16, String) {
     )
 }
 
+#[test]
+fn rejected_headers_never_invite_the_client_to_send_a_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = desk_with(&[]);
+    let (host, token) = serve_with(&dir.path().join("prefs.json"), dir.path(), desk.clone());
+    // Admission must not mask malformed requests with a 503.
+    let running: Vec<_> = (0..CALLS_MAX)
+        .map(|_| CallSlot::take(&desk).unwrap())
+        .collect();
+    // Send only headers. Asking for the reader would send an interim 100,
+    // then tie up a worker until the client supplied the body.
+    for (method, path, length, status) in [
+        ("POST", "/control", 1025, 400),
+        ("POST", "/keep-awake", 1025, 400),
+        ("POST", "/profile", 1025, 400),
+        ("POST", "/preview", 2049, 400),
+        ("PUT", "/prefs", 65537, 400),
+        ("POST", "/x86sim", 128 * 1024 + 1, 400),
+        ("POST", "/call", 1024 * 1024 + 1, 400),
+        ("POST", "/upload", 256 * 1024 * 1024 + 1, 400),
+        ("DELETE", "/control", 42, 405),
+        ("DELETE", "/keep-awake", 42, 405),
+        ("DELETE", "/prefs", 42, 405),
+    ] {
+        let mut stream = std::net::TcpStream::connect(&host).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Mobile-Token: {token}\r\n\
+             Origin: http://{host}\r\nContent-Type: application/json\r\n\
+             Expect: 100-continue\r\nContent-Length: {length}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        assert_eq!(answer(&mut stream).0, status, "{method} {path}");
+    }
+    assert!(events(&desk).is_empty());
+    drop(running);
+    assert_eq!(desk.calls.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn truncated_json_cannot_commit_a_valid_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("prefs.json");
+    let desk = desk_with(&["pixel-λ"]);
+    let (host, token) = serve_with(&prefs, dir.path(), desk.clone());
+    for (method, path, body) in [
+        (
+            "POST",
+            "/control",
+            r#"{"target":"pixel-λ","owner":"human"}"#,
+        ),
+        ("PUT", "/prefs", r#"{"theme":"dark"}"#),
+        ("POST", "/call", r#"{"name":"sessions"}"#),
+    ] {
+        let mut stream = std::net::TcpStream::connect(&host).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Mobile-Token: {token}\r\n\
+             Expect: 100-continue\r\nContent-Length: 512\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        assert_eq!(answer(&mut stream).0, 100);
+        stream.write_all(body.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(answer(&mut stream).0, 400, "{path}");
+    }
+    assert!(!prefs.exists());
+    assert_eq!(desk.held()["held"], json!([]));
+    assert!(events(&desk).is_empty());
+}
+
 /// tiny_http is patched (third_party/tiny_http/PATCHED.md): the
 /// connection that carries an unread body discards it, not the HTTP
 /// worker that answered. Requests that declare a body and never send it

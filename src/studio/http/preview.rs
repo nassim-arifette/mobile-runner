@@ -1,18 +1,25 @@
 //! Bound capture and image encoding separately from HTTP input and boot work.
 //! Each Studio owns its pool. A new session cannot reuse the previous device's frame.
 
-use super::{
-    read_limited, send, CallSlot, Fleet, Header, Preview, Request, Response, Router, StatusCode,
-    TEXT,
-};
+use super::{body, reply::response, send, CallSlot, Fleet, Request, Router, TEXT};
 use anyhow::Result;
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    io::Cursor,
     sync::{mpsc, Arc, Mutex, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant},
 };
+use tiny_http::Header;
+
+#[derive(Deserialize)]
+struct Preview {
+    target: String,
+    previous: Option<String>,
+    max_width: Option<u32>,
+    #[serde(default)]
+    live: bool,
+}
 
 const WORKERS: usize = 4;
 const QUEUE: usize = 16;
@@ -44,10 +51,10 @@ impl PreviewPool {
     pub(super) fn submit(&self, mut req: Request, router: &Router<'_>) {
         let preview = match parse(&mut req) {
             Ok(preview) => preview,
-            Err(e) => return send(req, 400, TEXT, format!("{e:#}").into_bytes()),
+            Err(e) => return send(req, 400, TEXT, format!("{e:#}")),
         };
         let Some(slot) = CallSlot::take(router.desk) else {
-            return send(req, 503, TEXT, b"Studio is busy, retry later".to_vec());
+            return send(req, 503, TEXT, "Studio is busy, retry later");
         };
         let job = Job {
             req,
@@ -58,18 +65,13 @@ impl PreviewPool {
         if let Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) =
             self.0.get_or_init(workers).try_send(job)
         {
-            send(
-                job.req,
-                503,
-                TEXT,
-                b"Preview queue busy, retry later".to_vec(),
-            );
+            send(job.req, 503, TEXT, "Preview queue busy, retry later");
         }
     }
 }
 
 fn parse(req: &mut Request) -> Result<Preview> {
-    let preview: Preview = serde_json::from_slice(&read_limited(req.as_reader(), 2048)?)?;
+    let preview: Preview = body::json(req, 2048)?;
     anyhow::ensure!(
         preview.max_width.is_none_or(|w| (1..=8192).contains(&w)),
         "max_width must be between 1 and 8192"
@@ -92,8 +94,8 @@ fn workers() -> mpsc::SyncSender<Job> {
                 let result = capture(&job.fleet, &job.preview, &cache);
                 match result {
                     Ok(Some(frame)) => frame.respond(job.req),
-                    Ok(None) => send(job.req, 204, "text/plain", vec![]),
-                    Err(e) => send(job.req, 400, TEXT, format!("{e:#}").into_bytes()),
+                    Ok(None) => send(job.req, 204, "text/plain", ""),
+                    Err(e) => send(job.req, 400, TEXT, format!("{e:#}")),
                 }
             });
     }
@@ -145,18 +147,7 @@ fn capture(fleet: &Fleet, p: &Preview, cache: &Cache) -> Result<Option<Arc<Frame
 
 impl Frame {
     fn respond(&self, req: Request) {
-        // tiny_http writes the slice synchronously. The cache and all pending
-        // readers can share one PNG allocation without holding the cache lock.
-        let mut res = Response::new(
-            StatusCode(200),
-            vec![],
-            Cursor::new(self.png.as_slice()),
-            Some(self.png.len()),
-            None,
-        );
-        res.add_header(Header::from_bytes("Content-Type", "image/png").unwrap());
-        res.add_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
-        res.add_header(Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+        let mut res = response(200, "image/png", &self.png);
         res.add_header(Header::from_bytes("X-Mobile-Frame", self.tag.as_str()).unwrap());
         if let Some((w, h)) = self.native {
             res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
@@ -169,6 +160,39 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_png_keeps_studio_policy_and_native_dimensions() {
+        let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+        let host = server.server_addr().to_ip().unwrap();
+        let worker = thread::spawn(move || {
+            let frame = Frame {
+                captured: Instant::now(),
+                tag: "pixel-frame".into(),
+                png: vec![1, 2, 3],
+                native: Some((1080, 1920)),
+            };
+            frame.respond(server.recv().unwrap());
+        });
+        let reply = ureq::get(&format!("http://{host}/preview"))
+            .timeout(Duration::from_secs(5))
+            .call()
+            .unwrap();
+        worker.join().unwrap();
+        for (header, expected) in [
+            ("Content-Type", "image/png"),
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Content-Security-Policy", super::super::reply::studio_csp()),
+            ("X-Mobile-Frame", "pixel-frame"),
+            ("X-Mobile-Width", "1080"),
+            ("X-Mobile-Height", "1920"),
+        ] {
+            assert_eq!(reply.header(header), Some(expected), "{header}");
+        }
+    }
 
     #[test]
     fn preview_cache_is_scoped_to_session_and_width_and_bypassed_for_live_input() {

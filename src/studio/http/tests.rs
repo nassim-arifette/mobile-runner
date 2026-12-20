@@ -1,8 +1,15 @@
 use super::*;
+use super::{
+    calls::upload_target,
+    reply::{header_policy, meta_csp, studio_csp},
+    routes::{page, ACTIVITY_PAGE},
+};
 use crate::studio::{
     tests::{desk_of, desk_with, events, REFUSED},
-    Client, STUDIO,
+    Client, ACTIVITY_MAX, STUDIO,
 };
+use serde_json::Value;
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 mod coordination;

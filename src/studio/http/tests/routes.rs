@@ -426,6 +426,13 @@ fn uploads_go_to_the_target_named_exactly() {
         upload(&[("X-Mobile-Target-Uri", "pixel%2")]),
         (400, "invalid X-Mobile-Target-Uri".into())
     );
+    // Reject malformed names before accepting a file or recording its target.
+    for bad in ["%0A", &"a".repeat(81)] {
+        assert_eq!(
+            upload(&[("X-Mobile-Target-Uri", bad)]),
+            (400, "invalid target name".into())
+        );
+    }
     // Without the encoded header, the plain one applies as before.
     assert_eq!(
         upload(&[("X-Mobile-Target", "pixel-1")]),

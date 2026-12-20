@@ -44,6 +44,47 @@ fn matrix(value: Value) -> Matrix {
     serde_json::from_value(value).unwrap()
 }
 
+#[test]
+fn matrix_schema_lists_only_steps_that_accept_preflight() {
+    let catalog = crate::fleet::catalog();
+    let tools = catalog.as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "run_matrix").unwrap();
+    let fields = &tool["inputSchema"]["definitions"]["MatrixStep"]["properties"];
+    let names = fields["name"]["enum"]
+        .as_array()
+        .expect("enumerate matrix steps");
+    let cases = [
+        ("wait_ready", json!({})),
+        ("install", json!({"path":"example.apk"})),
+        ("launch", json!({"id":"org.example"})),
+        ("tap", json!({"x":0,"y":1})),
+        ("swipe", json!({"x":0,"y":1,"to_x":2,"to_y":3})),
+        ("tap_element", json!({"label":"Café"})),
+        ("tap_and_observe", json!({"x":4,"y":4})),
+        ("wait_for", json!({"label":"東京"})),
+        ("type_text", json!({"text":"test"})),
+        ("press_key", json!({"key":"home"})),
+    ];
+    assert_eq!(names.len(), cases.len());
+    assert_eq!(fields["arguments"]["type"], "object");
+    for (name, args) in cases {
+        assert!(names.contains(&json!(name)), "{name}");
+        let mut m = matrix(json!({"targets":["a"], "preflight":true,
+            "steps":[{"name":name,"arguments":args}]}));
+        m.validate().unwrap();
+        m.steps[0].arguments["extra"] = json!(0);
+        assert!(m.validate().is_err(), "{name} accepted an unknown argument");
+        m.preflight = false;
+        m.validate()
+            .expect("without preflight the target reports bad arguments");
+    }
+    for tool in tools {
+        let name = &tool["name"];
+        let m = matrix(json!({"targets":["a"], "steps":[{"name":name,"arguments":{}}]}));
+        assert_eq!(m.validate().is_ok(), names.contains(name), "{name}");
+    }
+}
+
 /// The `progress` of `target` in `sessions`, with clocks checked and
 /// zeroed.
 fn progress(fleet: &Fleet, target: &str) -> Value {

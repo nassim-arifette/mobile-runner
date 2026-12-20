@@ -1,11 +1,39 @@
 //! Guest input and synchronization after a gesture.
 
 use super::Android;
-use anyhow::{bail, ensure, Result};
+use crate::tool_error::invalid;
+use anyhow::{ensure, Result};
 use std::{
+    sync::LazyLock,
     thread,
     time::{Duration, Instant},
 };
+
+// Name, ADB key constant and instrumentation code, in discovery order.
+const KEYS: [(&str, &str, i32); 8] = [
+    ("home", "KEYCODE_HOME", 3),
+    ("back", "KEYCODE_BACK", 4),
+    ("recents", "KEYCODE_APP_SWITCH", 187),
+    ("power", "KEYCODE_POWER", 26),
+    ("volume_up", "KEYCODE_VOLUME_UP", 24),
+    ("volume_down", "KEYCODE_VOLUME_DOWN", 25),
+    ("enter", "KEYCODE_ENTER", 66),
+    ("backspace", "KEYCODE_DEL", 67),
+];
+
+pub(crate) static KEY_NAMES: LazyLock<[&str; KEYS.len()]> =
+    LazyLock::new(|| KEYS.map(|(name, ..)| name));
+
+pub(crate) fn validate_text(text: &str) -> Result<()> {
+    if !text.bytes().all(|b| matches!(b, 32..=126)) || text.contains("%s") {
+        return Err(invalid("use printable ASCII without literal %s"));
+    }
+    Ok(())
+}
+
+fn shell_text(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''").replace(' ', "%s"))
+}
 
 fn needs_input_sync(owned: bool, api: Option<u32>, windows: bool, reader: bool) -> bool {
     // On WHPX the first hierarchy can arrive before the main activity
@@ -37,7 +65,9 @@ impl Android {
             }
         }
     }
-    pub fn input_text(&mut self, raw: &str, quoted: &str) -> Result<()> {
+    pub fn input_text(&mut self, raw: &str) -> Result<()> {
+        validate_text(raw)?;
+        self.resume()?;
         self.settle_input();
         let timeout = self.adb_timeout();
         if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
@@ -46,7 +76,7 @@ impl Android {
                 return Ok(());
             }
         }
-        self.text(&["shell", "input", "text", quoted])?;
+        self.text(&["shell", "input", "text", &shell_text(raw)])?;
         self.last_input = Some(Instant::now());
         Ok(())
     }
@@ -117,17 +147,11 @@ impl Android {
         Ok(())
     }
     pub fn key(&mut self, key: &str) -> Result<()> {
-        let (code, keycode) = match key {
-            "home" => ("KEYCODE_HOME", 3),
-            "back" => ("KEYCODE_BACK", 4),
-            "recents" => ("KEYCODE_APP_SWITCH", 187),
-            "power" => ("KEYCODE_POWER", 26),
-            "volume_up" => ("KEYCODE_VOLUME_UP", 24),
-            "volume_down" => ("KEYCODE_VOLUME_DOWN", 25),
-            "enter" => ("KEYCODE_ENTER", 66),
-            "backspace" => ("KEYCODE_DEL", 67),
-            _ => bail!("unsupported key: {key}"),
-        };
+        let &(_, code, keycode) = KEYS
+            .iter()
+            .find(|&&(name, ..)| name == key)
+            .ok_or_else(|| invalid(format!("unsupported key: {key}")))?;
+        self.resume()?;
         let timeout = self.adb_timeout();
         if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
             reader.key(keycode, timeout)?;
@@ -143,6 +167,14 @@ impl Android {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_shell_text_preserves_quotes_and_rejects_ambiguous_escapes() {
+        validate_text("I'm here").unwrap();
+        assert_eq!(shell_text("I'm here"), "'I'\\''m%shere'");
+        assert!(validate_text("100%safe").is_err());
+        assert!(validate_text("Café").is_err());
+    }
 
     #[test]
     fn extra_input_synchronization_is_limited_to_owned_emulators() {

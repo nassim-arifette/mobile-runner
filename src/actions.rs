@@ -12,9 +12,8 @@ mod wait;
 
 pub use discovery::doctor;
 pub(crate) use matrix::MatrixRun;
-pub(crate) use selectors::{validate_android_text, validate_step};
 pub use tools::{catalog, LocalIos};
-pub(crate) use tools::{tool_kind, ToolKind};
+pub(crate) use tools::{matrix_names, matrix_step, tool_kind, ToolKind};
 
 use self::tools::Empty;
 use crate::{android::Android, appium::Appium, isim::Isim, vphone::Vphone, x86sim::X86Sim};
@@ -294,6 +293,17 @@ mod tests {
     }
 
     #[test]
+    fn swipe_duration_accepts_inclusive_limits_and_defaults_missing_or_null() {
+        let mut args = json!({"x":2, "y":1, "to_x":4, "to_y":6});
+        let duration = |args: &Value| tools::decode::<tools::Swipe>(args).unwrap().duration_ms();
+        assert_eq!(duration(&args), 300);
+        for (ms, expected) in [(Value::Null, 300), (json!(20), 20), (json!(10_000), 10_000)] {
+            args["duration_ms"] = ms;
+            assert_eq!(duration(&args), expected);
+        }
+    }
+
+    #[test]
     fn discovery_and_invalid_ui_calls_do_not_resume_a_paused_device() {
         let mut runner = Runner::test_android(Android::test("fixture", true, None));
         let idle = runner.last_active;
@@ -305,6 +315,18 @@ mod tests {
             assert_eq!(runner.last_active, idle);
         }
         for (name, args) in [
+            ("type_text", json!({"text":"東京"})),
+            ("press_key", json!({"key":"lock"})),
+            ("android_action", json!({"action":"invalid"})),
+            (
+                "swipe",
+                json!({"x":2,"y":1,"to_x":4,"to_y":6,"duration_ms":19}),
+            ),
+            (
+                "scroll_until",
+                json!({"x":2,"y":1,"to_x":4,"to_y":6,"duration_ms":10001,
+                                      "selector":{"label":"Café ☕"}}),
+            ),
             ("snapshot", json!({"limit":0})),
             ("wait_for", json!({"expect":{"visible":{}}})),
             ("tap_element", json!({"selector":{}})),
@@ -323,7 +345,8 @@ mod tests {
                 Some("INVALID_ARGUMENT"),
                 "{name}"
             );
-            assert!(runner.is_paused());
+            assert!(runner.is_paused(), "{name}");
+            assert_eq!(runner.last_active, idle, "{name}");
         }
     }
 }

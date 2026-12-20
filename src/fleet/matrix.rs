@@ -60,10 +60,18 @@ pub(super) struct Matrix {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MatrixStep {
+    #[schemars(schema_with = "step_name_schema")]
     name: String,
+    #[schemars(with = "serde_json::Map<String, Value>")]
     arguments: Value,
     /// Run only on these members of the matrix, e.g. for platform-specific installs.
     only: Option<Vec<String>>,
+}
+
+fn step_name_schema(gen: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+    let mut schema = gen.subschema_for::<String>().into_object();
+    schema.enum_values = Some(actions::matrix_names().map(Value::from).collect());
+    schema.into()
 }
 
 impl MatrixStep {
@@ -73,7 +81,7 @@ impl MatrixStep {
             .is_none_or(|targets| targets.iter().any(|t| t == name))
     }
 
-    fn validate(&self, targets: &[String]) -> Result<()> {
+    fn validate_targets(&self, targets: &[String]) -> Result<()> {
         ensure!(
             self.arguments.is_object() && self.arguments.get("target").is_none(),
             "put target selection in only, outside arguments"
@@ -88,23 +96,6 @@ impl MatrixStep {
                 "only must be a non-empty subset of targets"
             );
         }
-        ensure!(
-            matches!(
-                self.name.as_str(),
-                "install"
-                    | "wait_ready"
-                    | "launch"
-                    | "tap"
-                    | "swipe"
-                    | "tap_element"
-                    | "tap_and_observe"
-                    | "wait_for"
-                    | "type_text"
-                    | "press_key"
-            ),
-            "unsupported matrix step: {}",
-            self.name
-        );
         Ok(())
     }
 }
@@ -124,9 +115,10 @@ impl Matrix {
             snapshot.validate()?;
         }
         for (i, step) in self.steps.iter().enumerate() {
-            step.validate(&self.targets)?;
+            step.validate_targets(&self.targets)?;
+            let validate = actions::matrix_step(&step.name)?;
             if self.preflight {
-                actions::validate_step(&step.name, &step.arguments)
+                validate(&step.arguments)
                     .with_context(|| format!("step {} ({})", i + 1, step.name))?;
             }
         }

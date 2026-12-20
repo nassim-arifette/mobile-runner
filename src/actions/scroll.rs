@@ -70,13 +70,11 @@ impl Runner {
     pub(super) fn scroll_until(&mut self, a: ScrollUntil) -> Result<Reply> {
         a.selector.validate()?;
         let gesture = a.gesture;
-        let duration = gesture.duration_ms.unwrap_or(300);
+        let duration = gesture.duration_ms();
         let limit = a.max_swipes.unwrap_or(5);
         let timeout = a.timeout_ms.unwrap_or(10_000);
-        if limit > 20 || timeout > 60_000 || !(20..=10_000).contains(&duration) {
-            return Err(invalid(
-                "use max_swipes 0–20, timeout_ms 0–60000 and duration_ms 20–10000",
-            ));
+        if limit > 20 || timeout > 60_000 {
+            return Err(invalid("use max_swipes 0–20 and timeout_ms 0–60000"));
         }
         if gesture.x == gesture.to_x && gesture.y == gesture.to_y {
             return Err(invalid(

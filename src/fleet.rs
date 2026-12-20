@@ -200,16 +200,15 @@ pub fn catalog() -> Value {
     }));
     tools.push(json!({
         "name": "run_matrix",
-        "description": concat!(
-            "Run ordered steps in parallel on 1–8 active targets. Supported steps include ",
-            "wait_ready, install, launch, tap, swipe, tap_element, tap_and_observe, wait_for, type_text and ",
-            "press_key. Use the only field to restrict a step to specific targets. Each ",
+        "description": format!(concat!(
+            "Run ordered steps in parallel on 1–8 active targets. Supported steps are {}. ",
+            "Use the only field to restrict a step to specific targets. Each ",
             "target must have at least one applicable step. Set preflight=true to validate ",
             "all steps and target compatibility before execution. Stops each target at its first ",
             "failure. Add an empty snapshot object for a compact view of each successful ",
             "target. Set evidence.when to failure or always to save local PNGs and a step ",
             "report. Set evidence.logs to true only for trusted test devices.",
-        ),
+        ), actions::matrix_names().collect::<Vec<_>>().join(", ")),
         "inputSchema": schemars::schema_for!(matrix::Matrix),
     }));
     catalog

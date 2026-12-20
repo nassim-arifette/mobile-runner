@@ -5,22 +5,22 @@ use super::{
     Device, Reply, Runner,
 };
 use crate::snapshot::{self, Snapshot};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::time::Instant;
 
-fn android_input(text: &str) -> Result<String> {
-    super::validate_android_text(text)?;
-    Ok(format!(
-        "'{}'",
-        text.replace('\'', "'\\''").replace(' ', "%s")
-    ))
-}
-
 impl Runner {
+    /// Android checks its input vocabulary before resuming the emulator.
+    fn input_device(&mut self) -> Result<&mut Device> {
+        if !matches!(self.device, Some(Device::Android(_))) {
+            self.resume_if_paused()?;
+        }
+        self.current()
+    }
+
     pub(super) fn type_text(&mut self, a: Text) -> Result<Reply> {
-        match self.current()? {
-            Device::Android(d) => d.input_text(&a.text, &android_input(&a.text)?)?,
+        match self.input_device()? {
+            Device::Android(d) => d.input_text(&a.text)?,
             Device::Remote(d) => d.type_text(&a.text)?,
             Device::Vphone(d) => d.paste(&a.text)?,
             Device::Isim(d) => d.type_text(&a.text)?,
@@ -30,7 +30,7 @@ impl Runner {
     }
 
     pub(super) fn press_key(&mut self, a: Key) -> Result<Reply> {
-        match self.current()? {
+        match self.input_device()? {
             Device::Android(d) => d.key(&a.key)?,
             Device::Vphone(d) => d.key(&a.key)?,
             Device::Isim(d) => d.key(&a.key)?,
@@ -114,8 +114,7 @@ impl Runner {
     }
 
     pub(super) fn swipe(&mut self, a: Swipe) -> Result<Reply> {
-        let ms = a.duration_ms.unwrap_or(300);
-        ensure!((20..=10000).contains(&ms), "duration must be 20..10000 ms");
+        let ms = a.duration_ms();
         let (x, y, tx, ty) = (a.x.into(), a.y.into(), a.to_x.into(), a.to_y.into());
         match self.current()? {
             Device::Android(d) => d.swipe(x, y, tx, ty, ms)?,
@@ -198,18 +197,11 @@ mod tests {
 
     #[test]
     fn tap_requires_one_complete_target() {
-        let validate = |args| super::super::validate_step("tap_and_observe", &args);
-        assert!(validate(json!({"label":"Café"})).is_ok());
-        assert!(validate(json!({"x":0,"y":0})).is_ok());
-        assert!(validate(json!({"label":" "})).is_err());
-        assert!(validate(json!({"y":1})).is_err());
-        assert!(validate(json!({"label":"Next","x":1,"y":2})).is_err());
-    }
-
-    #[test]
-    fn android_shell_text_preserves_quotes_and_rejects_ambiguous_escapes() {
-        assert_eq!(android_input("I'm here").unwrap(), "'I'\\''m%shere'");
-        assert!(android_input("100%safe").is_err());
-        assert!(android_input("Café").is_err());
+        let validate = crate::actions::matrix_step("tap_and_observe").unwrap();
+        assert!(validate(&json!({"label":"Café"})).is_ok());
+        assert!(validate(&json!({"x":0,"y":0})).is_ok());
+        assert!(validate(&json!({"label":" "})).is_err());
+        assert!(validate(&json!({"y":1})).is_err());
+        assert!(validate(&json!({"label":"Next","x":1,"y":2})).is_err());
     }
 }

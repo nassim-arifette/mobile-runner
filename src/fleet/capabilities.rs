@@ -48,16 +48,7 @@ impl Capabilities {
                     "logcat",
                     "wait_ready",
                 ]);
-                keys = &[
-                    "home",
-                    "back",
-                    "recents",
-                    "power",
-                    "volume_up",
-                    "volume_down",
-                    "enter",
-                    "backspace",
-                ];
+                keys = &crate::android::KEY_NAMES[..];
                 limits.push("type_text accepts printable ASCII without literal %s.");
                 if !emulator {
                     limits.push("Emulator console actions and pause controls require an emulator.");
@@ -157,7 +148,7 @@ impl Capabilities {
                 );
             }
             "type_text" if self.engine == "Android" => {
-                crate::actions::validate_android_text(args["text"].as_str().unwrap_or_default())?;
+                crate::android::validate_text(args["text"].as_str().unwrap_or_default())?;
             }
             "wait_ready" if self.engine != "Android" => {
                 ensure!(

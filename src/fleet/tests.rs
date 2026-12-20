@@ -872,6 +872,10 @@ fn matrix_preflight_checks_every_target_before_the_first_step() {
     };
     for (tool, args) in [
         ("tap", json!({"x":1})),
+        (
+            "swipe",
+            json!({"x":0,"y":0,"to_x":2,"to_y":3,"duration_ms":19}),
+        ),
         ("type_text", json!({"text":"東京"})),
         ("press_key", json!({"key":"lock"})),
     ] {

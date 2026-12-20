@@ -1,6 +1,6 @@
 //! Validation and UI probes shared by single-device tools and matrix steps.
 use super::{
-    tools::{decode, App, Element, Key, Launch, Ready, Swipe, Tap, TapAndObserve, Text, Wait},
+    tools::{Element, Tap, TapAndObserve, Wait},
     Device, Reply, Runner,
 };
 use crate::{
@@ -15,35 +15,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
-pub(crate) fn validate_android_text(text: &str) -> Result<()> {
-    if !text.bytes().all(|b| matches!(b, 32..=126)) || text.contains("%s") {
-        return Err(invalid("use printable ASCII without literal %s"));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_step(name: &str, args: &Value) -> Result<()> {
-    let args = args.clone();
-    match name {
-        "wait_for" => decode::<Wait>(args)?.validate(),
-        "tap_element" => decode::<Element>(args)?.validate(),
-        "tap_and_observe" => decode::<TapAndObserve>(args)?.validate(),
-        "swipe" => {
-            if !(20..=10000).contains(&decode::<Swipe>(args)?.duration_ms.unwrap_or(300)) {
-                return Err(invalid("duration must be 20..10000 ms"));
-            }
-            Ok(())
-        }
-        "tap" => decode::<Tap>(args).map(drop),
-        "wait_ready" => decode::<Ready>(args).map(drop),
-        "install" => decode::<App>(args).map(drop),
-        "launch" => decode::<Launch>(args).map(drop),
-        "press_key" => decode::<Key>(args).map(drop),
-        "type_text" => decode::<Text>(args).map(drop),
-        _ => Err(invalid(format!("unsupported matrix step: {name}"))),
-    }
-}
 
 impl Wait {
     pub(super) fn validate(&self) -> Result<()> {
@@ -82,7 +53,7 @@ impl Element {
 }
 
 impl TapAndObserve {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if self.timeout_ms.is_some_and(|t| t > 15_000) {
             return Err(invalid("timeout_ms must be 0–15000"));
         }
@@ -305,6 +276,7 @@ fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::tools::{decode, matrix_step};
 
     #[test]
     fn strict_and_indexed_taps_resolve_against_the_current_tree() -> Result<()> {
@@ -362,6 +334,8 @@ mod tests {
 
     #[test]
     fn preflight_checks_both_action_and_observation() {
+        let tap = matrix_step("tap_and_observe").unwrap();
+        let wait = matrix_step("wait_for").unwrap();
         for bad in [
             json!({"selector":{"label":"A","strict":true,"occurrence":0}}),
             json!({"selector":{"label":"A","unknown":true}}),
@@ -369,17 +343,9 @@ mod tests {
             json!({"selector":{"label":"A"},"expect":{"visible":{}}}),
             json!({"x":3,"y":4,"label":"A"}),
         ] {
-            assert!(validate_step("tap_and_observe", &bad).is_err(), "{bad}");
+            assert!(tap(&bad).is_err(), "{bad}");
         }
-        assert!(validate_step(
-            "wait_for",
-            &json!({"expect":{"enabled":{"label":"Confirm"}}})
-        )
-        .is_ok());
-        assert!(validate_step(
-            "wait_for",
-            &json!({"expect":{"visible":{"id":"ok"}},"label":"Confirm"})
-        )
-        .is_err());
+        assert!(wait(&json!({"expect":{"enabled":{"label":"Confirm"}}})).is_ok());
+        assert!(wait(&json!({"expect":{"visible":{"id":"ok"}},"label":"Confirm"})).is_err());
     }
 }

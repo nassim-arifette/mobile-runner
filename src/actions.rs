@@ -891,8 +891,26 @@ impl Runner {
         }
         Ok(done())
     }
-    pub fn preview(&mut self, live: bool) -> Result<crate::capture::Frame> {
-        let frame = self.frame()?;
+    pub fn preview_since(
+        &mut self,
+        live: bool,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<crate::capture::Frame> {
+        let frame = match self.current()? {
+            Device::Android(d) => d.preview_capture(max_width, previous)?,
+            Device::Vphone(d) => {
+                let booting = d.booting();
+                let frame = d.preview_capture(max_width, previous)?;
+                if booting && !d.booting() {
+                    self.last_active = Instant::now();
+                }
+                frame
+            }
+            Device::X86Sim(d) => d.preview_capture(max_width, previous)?,
+            Device::Remote(d) => crate::capture::Frame::Png(d.screenshot()?),
+            Device::Isim(d) => crate::capture::Frame::Png(d.screenshot()?),
+        };
         // Only explicit live monitoring keeps a visible device awake.
         if live {
             self.last_active = Instant::now();
@@ -900,20 +918,20 @@ impl Runner {
         Ok(frame)
     }
     pub(crate) fn frame(&mut self) -> Result<crate::capture::Frame> {
-        Ok(crate::capture::Frame::Png(match self.current()? {
-            Device::Android(d) => d.screenshot()?,
+        match self.current()? {
+            Device::Android(d) => d.capture(),
             Device::Vphone(d) => {
                 let booting = d.booting();
                 let frame = d.capture()?;
                 if booting && !d.booting() {
                     self.last_active = Instant::now();
                 }
-                return Ok(frame);
+                Ok(frame)
             }
-            Device::Remote(d) => d.screenshot()?,
-            Device::Isim(d) => d.screenshot()?,
-            Device::X86Sim(d) => d.screenshot()?,
-        }))
+            Device::Remote(d) => Ok(crate::capture::Frame::Png(d.screenshot()?)),
+            Device::Isim(d) => Ok(crate::capture::Frame::Png(d.screenshot()?)),
+            Device::X86Sim(d) => Ok(crate::capture::Frame::Png(d.screenshot()?)),
+        }
     }
     fn screenshot(&mut self, _: Empty) -> Result<Reply> {
         Ok(Reply::Image(self.frame()?.png()?))

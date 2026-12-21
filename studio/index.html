@@ -16041,7 +16041,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.</pre>
                 body: JSON.stringify({
                   target,
                   previous,
-                  live: Number($("fps").value) > 0,
+                  // In multi-device grids, only the focused card keeps its device awake
+                  // in Live mode so background cards can still auto-pause and reclaim RAM.
+                  live:
+                    Number($("fps").value) > 0 &&
+                    (cards.size <= 1 ||
+                      el === document.activeElement ||
+                      el.contains(document.activeElement)),
                   max_width,
                 }),
               });

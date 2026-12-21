@@ -286,7 +286,7 @@ impl Worker {
         // A kernel CID can be reused by an unrelated VM after QEMU exits.
         // The Unix endpoint is already scoped to this worker's private folder.
         if self.transport == Transport::Vhost {
-            guest.bind_worker(&self.child.as_ref().context("missing QEMU process")?.0)?;
+            guest.bind_worker(&self.child.as_ref().context("missing QEMU process")?.child)?;
         }
         Ok(())
     }
@@ -321,6 +321,8 @@ impl Worker {
                 if libc::getppid() != parent {
                     return Err(io::Error::from_raw_os_error(libc::ESRCH));
                 }
+                // Opt QEMU guest RAM and TCG buffers into Linux KSM (PR_SET_MEMORY_MERGE, Linux 6.4+).
+                let _ = libc::prctl(67, 1, 0, 0, 0);
                 Ok(())
             });
         }
@@ -337,7 +339,7 @@ impl Worker {
             .name("vphone-launch".into())
             .spawn(move || {
                 // Own the child even if the caller disappears before the handoff.
-                let child = cmd.spawn().map(OwnedChild);
+                let child = cmd.spawn().map(OwnedChild::from_child);
                 drop(cmd);
                 if send.send(child).is_ok() {
                     let _ = hold.recv();
@@ -348,9 +350,15 @@ impl Worker {
         Ok(())
     }
 
+    pub fn trim_memory(&self) {
+        if let Some(child) = &self.child {
+            child.trim_memory();
+        }
+    }
+
     pub fn ensure_alive(&mut self) -> Result<()> {
         let child = self.child.as_mut().context("missing vphone launcher")?;
-        if let Some(status) = child.0.try_wait()? {
+        if let Some(status) = child.child.try_wait()? {
             if self.transport == Transport::Vhost {
                 bail!("vphone launcher exited with {status} using kernel vsock. Check read/write access to /dev/vhost-vsock and that CID is available");
             }
@@ -362,7 +370,7 @@ impl Worker {
     pub fn wait(&mut self) -> Result<()> {
         let child = self.child.as_mut().context("missing vphone launcher")?;
         let status = child
-            .0
+            .child
             .wait_timeout(Duration::from_secs(8))?
             .context("vphone did not exit after QMP quit")?;
         ensure!(status.success(), "vphone launcher exited with {status}");
@@ -560,7 +568,7 @@ mod tests {
         .join()
         .unwrap()?;
         worker.ensure_alive()?;
-        let pid = worker.child.as_ref().unwrap().0.id();
+        let pid = worker.child.as_ref().unwrap().child.id();
         let folder = worker.path().to_owned();
         drop(worker);
         assert!(!Path::new(&format!("/proc/{pid}")).exists());

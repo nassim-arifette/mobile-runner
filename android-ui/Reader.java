@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
@@ -40,6 +41,8 @@ public final class Reader extends Instrumentation {
     private final Rect bounds = new Rect();
     private final StringBuilder boundsText = new StringBuilder(32);
     private final ByteArrayOutputStream xmlOut = new ByteArrayOutputStream(8192);
+    private final ByteArrayOutputStream pngOut = new ByteArrayOutputStream(32768);
+    private int[] pxBuf = new int[0];
     private int nodes;
     private int characters;
 
@@ -154,6 +157,14 @@ public final class Reader extends Instrumentation {
                     out.writeByte(status);
                     out.flush();
                     if (status == 2) return "done";
+                    continue;
+                }
+                if (allowTap && command == 9) {
+                    int maxWidth = in.readInt();
+                    boolean hasPrev = in.readByte() != 0;
+                    long prevHash = in.readLong();
+                    writePreview(ui, maxWidth, hasPrev, prevHash, out);
+                    out.flush();
                     continue;
                 }
                 if (command != 1 && !(fastPoll && command == 2)) return "done";
@@ -356,6 +367,64 @@ public final class Reader extends Instrumentation {
         int cx = Math.max(0, Math.min(screen.x - 1, hit.centerX()));
         int cy = Math.max(0, Math.min(screen.y - 1, hit.centerY()));
         return tap(ui, cx, cy) ? 1 : 2;
+    }
+
+    // In-guest downscaled preview with FNV-1a dirty check: sends 1 byte [0] when unchanged,
+    // avoiding full RGBA ADB transfers and host PNG encode/inflate on static Studio cards.
+    private void writePreview(UiAutomation ui, int maxWidth, boolean hasPrev, long prevHash, DataOutputStream out) throws IOException {
+        Bitmap raw = ui.takeScreenshot();
+        if (raw == null) {
+            out.writeByte(2);
+            return;
+        }
+        Bitmap shot = raw;
+        try {
+            int natW = raw.getWidth();
+            int natH = raw.getHeight();
+            if (natW <= 0 || natH <= 0) {
+                out.writeByte(2);
+                return;
+            }
+            int dstW = (maxWidth > 0 && maxWidth < natW) ? maxWidth : natW;
+            int dstH = (dstW < natW) ? Math.max(1, (int) (((long) natH * dstW + natW / 2) / natW)) : natH;
+            if (dstW < natW) {
+                shot = Bitmap.createScaledBitmap(raw, dstW, dstH, true);
+            }
+            int n = dstW * dstH;
+            if (pxBuf.length < n) pxBuf = new int[n];
+            shot.getPixels(pxBuf, 0, dstW, 0, 0, dstW, dstH);
+            long hash = 0xcbf29ce484222325L;
+            boolean anyOpaque = false;
+            for (int i = 0; i < n; i++) {
+                int p = pxBuf[i];
+                if ((p & 0xff000000) != 0) anyOpaque = true;
+                hash ^= (p & 0xffffffffL);
+                hash *= 0x100000001b3L;
+            }
+            if (!anyOpaque) {
+                out.writeByte(2);
+                return;
+            }
+            if (hasPrev && hash == prevHash) {
+                out.writeByte(0);
+                return;
+            }
+            pngOut.reset();
+            if (!shot.compress(Bitmap.CompressFormat.PNG, 100, pngOut)) {
+                out.writeByte(2);
+                return;
+            }
+            byte[] png = pngOut.toByteArray();
+            out.writeByte(1);
+            out.writeLong(hash);
+            out.writeInt(natW);
+            out.writeInt(natH);
+            out.writeInt(png.length);
+            out.write(png);
+        } finally {
+            if (shot != raw) shot.recycle();
+            raw.recycle();
+        }
     }
 
     private AccessibilityNodeInfo activeRoot(UiAutomation ui) {

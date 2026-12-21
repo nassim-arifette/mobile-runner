@@ -85,8 +85,21 @@ pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> 
     Ok(data)
 }
 
-pub struct OwnedChild(pub Child);
+pub struct OwnedChild {
+    pub child: Child,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
 impl OwnedChild {
+    pub fn from_child(child: Child) -> Self {
+        Self {
+            child,
+            #[cfg(windows)]
+            job: None,
+        }
+    }
+
     pub fn spawn_logged(cmd: &mut Command, log: Option<std::ffi::OsString>) -> Result<Self> {
         let (stdout, stderr) = match log {
             Some(path) => {
@@ -99,40 +112,139 @@ impl OwnedChild {
             }
             None => (Stdio::null(), Stdio::inherit()),
         };
-        Ok(Self(
-            cmd.stdin(Stdio::null())
-                .stdout(stdout)
-                .stderr(stderr)
-                .spawn()
-                .with_context(|| format!("starting {:?}", cmd.get_program()))?,
-        ))
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .with_context(|| format!("starting {:?}", cmd.get_program()))?;
+        #[cfg(windows)]
+        let job = attach_windows_job(&child);
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            job,
+        })
     }
+
     pub fn alive(&mut self) -> Result<()> {
-        if let Some(s) = self.0.try_wait()? {
+        if let Some(s) = self.child.try_wait()? {
             bail!("runtime exited with {s}; check its stderr");
         }
         Ok(())
     }
 
     /// Best-effort hint for the host OS to move cold pages of a paused child
-    /// process out of its active working set (Windows) or into zram/swap via
-    /// `process_madvise(MADV_PAGEOUT)` (Linux), freeing physical RAM for sibling
-    /// devices without evicting active pages permanently.
+    /// process tree (including spawned QEMU children) out of active working sets
+    /// (Windows Job Object) or into zram/swap via `process_madvise(MADV_PAGEOUT)`
+    /// (Linux `/proc/<pid>/task/*/children`), freeing physical RAM for sibling devices.
     pub fn trim_memory(&self) {
         #[cfg(windows)]
         {
+            if let Some(job) = &self.job {
+                if trim_windows_job(job) {
+                    return;
+                }
+            }
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-            // SAFETY: self.0 owns a valid process handle for the lifetime of this borrow.
+            // SAFETY: self.child owns a valid process handle for the lifetime of this borrow.
             unsafe {
-                K32EmptyWorkingSet(self.0.as_raw_handle());
+                K32EmptyWorkingSet(self.child.as_raw_handle());
             }
         }
         #[cfg(target_os = "linux")]
         {
-            pageout_anon_regions(self.0.id());
+            for pid in collect_process_tree_pids(self.child.id()) {
+                pageout_anon_regions(pid);
+            }
         }
     }
+}
+
+#[cfg(windows)]
+fn attach_windows_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // SAFETY: Win32 job object creation, configuration, and assignment to a valid child handle.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return None;
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let _ = SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        );
+        if AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0 {
+            return None;
+        }
+        Some(job)
+    }
+}
+
+#[cfg(windows)]
+fn trim_windows_job(job: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            JobObjects::{
+                JobObjectBasicProcessIdList, QueryInformationJobObject,
+                JOBOBJECT_BASIC_PROCESS_ID_LIST,
+            },
+            ProcessStatus::K32EmptyWorkingSet,
+            Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA},
+        },
+    };
+    #[repr(C)]
+    struct PidList {
+        assigned: u32,
+        in_list: u32,
+        pids: [usize; 64],
+    }
+    let mut list = PidList {
+        assigned: 0,
+        in_list: 0,
+        pids: [0; 64],
+    };
+    let _ = core::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+    // SAFETY: PidList matches JOBOBJECT_BASIC_PROCESS_ID_LIST followed by contiguous ULONG_PTRs.
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicProcessIdList,
+            std::ptr::from_mut(&mut list).cast(),
+            std::mem::size_of_val(&list) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let count = (list.in_list as usize).min(list.pids.len());
+    for &pid in &list.pids[..count] {
+        if let Ok(pid) = u32::try_from(pid) {
+            // SAFETY: handle is closed immediately after K32EmptyWorkingSet.
+            unsafe {
+                let proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, 0, pid);
+                if !proc.is_null() {
+                    K32EmptyWorkingSet(proc);
+                    CloseHandle(proc);
+                }
+            }
+        }
+    }
+    count > 0
 }
 
 /// Opt a child process into Linux Kernel Samepage Merging (`PR_SET_MEMORY_MERGE`,
@@ -156,6 +268,43 @@ pub fn enable_linux_ksm(cmd: &mut Command) {
 }
 
 #[cfg(target_os = "linux")]
+fn collect_process_tree_pids(root_pid: u32) -> Vec<u32> {
+    let mut visited = Vec::with_capacity(8);
+    let mut queue = std::collections::VecDeque::from([root_pid]);
+    while let Some(pid) = queue.pop_front() {
+        if visited.contains(&pid) || visited.len() >= 64 {
+            continue;
+        }
+        visited.push(pid);
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for entry in tasks.flatten() {
+            let Ok(children) = std::fs::read_to_string(entry.path().join("children")) else {
+                continue;
+            };
+            for token in children.split_whitespace() {
+                if let Ok(child_pid) = token.parse::<u32>() {
+                    if !visited.contains(&child_pid) {
+                        queue.push_back(child_pid);
+                    }
+                }
+            }
+        }
+    }
+    visited
+}
+
+#[cfg(target_os = "linux")]
+fn is_trimmable_vma_path(path: &str) -> bool {
+    path.is_empty()
+        || path == "[heap]"
+        || path.starts_with("[anon:")
+        || path.starts_with("/memfd:")
+        || path.ends_with("/ram.img")
+}
+
+#[cfg(target_os = "linux")]
 fn pageout_anon_regions(pid: u32) {
     let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else {
         return;
@@ -172,7 +321,7 @@ fn pageout_anon_regions(pid: u32) {
         let _dev = fields.next();
         let _inode = fields.next();
         let path = fields.next().unwrap_or("");
-        if !path.is_empty() && path != "[heap]" && !path.starts_with("[anon:") {
+        if !is_trimmable_vma_path(path) {
             continue;
         }
         let Some((lo, hi)) = range.split_once('-') else { continue };
@@ -212,9 +361,9 @@ fn pageout_anon_regions(pid: u32) {
 }
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -334,6 +483,24 @@ mod tests {
             b"no\n",
         )?;
         assert_eq!(output, b"no");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_tree_collection_includes_children_and_ram_vmas() -> Result<()> {
+        let mut child = Command::new("sleep").arg("2").spawn()?;
+        let pids = collect_process_tree_pids(std::process::id());
+        let child_pid = child.id();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(pids.contains(&std::process::id()));
+        assert!(pids.contains(&child_pid));
+        assert!(is_trimmable_vma_path(""));
+        assert!(is_trimmable_vma_path("[heap]"));
+        assert!(is_trimmable_vma_path("/memfd:qemu-ram"));
+        assert!(is_trimmable_vma_path("/home/u/.android/avd/default_boot/ram.img"));
+        assert!(!is_trimmable_vma_path("/usr/lib/x86_64-linux-gnu/libc.so.6"));
         Ok(())
     }
 }

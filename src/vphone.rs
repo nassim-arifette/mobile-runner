@@ -445,6 +445,22 @@ fn reserve_ports(dir: &Path, requested: Option<u16>) -> Result<(u16, Vec<File>)>
     bail!("QMP or control port unavailable; choose another port or use attach_vphone")
 }
 
+fn reserve_vnc_port(dir: &Path) -> Result<(u16, File)> {
+    fs::create_dir_all(dir)?;
+    for port in 5900u16..=5999 {
+        let lock = lock_file(&dir.join(format!("vphone-vnc-{port}.lock")))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok((port, lock));
+        }
+    }
+    bail!("no loopback VNC port available in 5900..=5999")
+}
+
 // An attached Linux guest may also have VM metadata via its CID. Only the
 // session that booted a VM checks installation progress or prepares its screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,6 +497,7 @@ struct VncClient {
     h: u32,
     rgb: Vec<u8>,
     has_frame: bool,
+    generation: u64,
 }
 
 impl VncClient {
@@ -560,10 +577,18 @@ impl VncClient {
             h,
             rgb: vec![0u8; (w as usize) * (h as usize) * 3],
             has_frame: false,
+            generation: 0,
         })
     }
 
-    fn grab(&mut self) -> Result<(u32, u32, Vec<u8>)> {
+    fn tag(&self) -> String {
+        format!("vnc-{}x{}-{}", self.w, self.h, self.generation)
+    }
+
+    /// Poll for dirty-rect updates without cloning the framebuffer.
+    /// Returns `Ok(true)` when at least one dirty rect updated `self.rgb`, or
+    /// `Ok(false)` when no update arrived within the incremental timeout.
+    fn poll_update(&mut self) -> Result<bool> {
         let mut req = [0u8; 10];
         req[0] = 3; // FramebufferUpdateRequest
         req[1] = u8::from(self.has_frame); // incremental after initial full frame
@@ -589,8 +614,8 @@ impl VncClient {
                             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                         ) =>
                 {
-                    // No dirty rect arrived: framebuffer is unchanged.
-                    return Ok((self.w, self.h, self.rgb.clone()));
+                    // No dirty rect arrived: framebuffer is unchanged (zero clone).
+                    return Ok(false);
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -628,14 +653,20 @@ impl VncClient {
                         }
                     }
                     self.has_frame = true;
-                    return Ok((self.w, self.h, self.rgb.clone()));
+                    if rects > 0 || self.generation == 0 {
+                        self.generation = self.generation.wrapping_add(1);
+                    }
+                    return Ok(true);
                 }
                 1 => {
                     // SetColourMapEntries
                     let mut hdr = [0u8; 5];
                     self.stream.read_exact(&mut hdr)?;
                     let n = usize::from(u16::from_be_bytes([hdr[3], hdr[4]]));
-                    std::io::copy(&mut self.stream.by_ref().take((n * 6) as u64), &mut std::io::sink())?;
+                    std::io::copy(
+                        &mut self.stream.by_ref().take((n * 6) as u64),
+                        &mut std::io::sink(),
+                    )?;
                 }
                 2 => {} // Bell
                 3 => {
@@ -648,6 +679,25 @@ impl VncClient {
                 other => bail!("unexpected VNC server message type {other}"),
             }
         }
+    }
+
+    fn grab(&mut self) -> Result<(u32, u32, Vec<u8>)> {
+        let _ = self.poll_update()?;
+        Ok((self.w, self.h, self.rgb.clone()))
+    }
+
+    /// Zero-clone preview check: returns `Ok(None)` when the framebuffer did not
+    /// change since `previous` (saving a 3-11 MiB RGB clone + hash + resize).
+    fn grab_if_changed(
+        &mut self,
+        previous: Option<&str>,
+    ) -> Result<Option<(u32, u32, Vec<u8>, String)>> {
+        let changed = self.poll_update()?;
+        let tag = self.tag();
+        if !changed && previous == Some(tag.as_str()) {
+            return Ok(None);
+        }
+        Ok(Some((self.w, self.h, self.rgb.clone(), tag)))
     }
 }
 
@@ -762,7 +812,7 @@ impl Vphone {
             );
         }
         let launcher = launcher.canonicalize()?;
-        let (port, locks) = reserve_ports(&home().join("locks"), port)?;
+        let (port, mut locks) = reserve_ports(&home().join("locks"), port)?;
         let addr = format!("127.0.0.1:{port}");
         #[cfg(target_os = "linux")]
         let replica = disposable
@@ -814,6 +864,24 @@ impl Vphone {
                 .env("CID", port.to_string());
             c
         };
+        let vnc_auto = matches!(
+            env::var("MOBILE_VPHONE_VNC").ok().as_deref().map(str::trim),
+            Some("auto" | "1" | "true")
+        );
+        let vnc_port = if vnc_auto {
+            reserve_vnc_port(&crate::proc::home().join("vphone"))
+                .ok()
+                .map(|(p, lock)| {
+                    locks.push(lock);
+                    p
+                })
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        if let Some(vp) = vnc_port {
+            cmd.args(["-vnc", &format!("127.0.0.1:{}", vp - 5900)]);
+        }
         // Shared Eco & GPU optimizations for both Linux (vphone-linux) and Windows (vphone-windows)
         let mem = env::var("MOBILE_VPHONE_MEM").unwrap_or_else(|_| "4G".to_string());
         let smp = env::var("MOBILE_VPHONE_SMP").unwrap_or_else(|_| "2".to_string());
@@ -866,6 +934,10 @@ impl Vphone {
                         phone.startup = Startup::Started;
                         phone._port_leases = locks;
                         phone.worker = Some(Box::new(replica));
+                        if let Some(vp) = vnc_port {
+                            let vnc_addr = SocketAddr::from(([127, 0, 0, 1], vp));
+                            phone.vnc = VncClient::connect(vnc_addr, Duration::from_secs(2)).ok();
+                        }
                         return Ok((phone, port));
                     }
                     Err(e) if Instant::now() >= until => {
@@ -900,6 +972,10 @@ impl Vphone {
                     d.vm = Some(read_vm_meta(&vm));
                     d.startup = Startup::Started;
                     d._port_leases = locks;
+                    if let Some(vp) = vnc_port {
+                        let vnc_addr = SocketAddr::from(([127, 0, 0, 1], vp));
+                        d.vnc = VncClient::connect(vnc_addr, Duration::from_secs(2)).ok();
+                    }
                     #[cfg(windows)]
                     if let Some(mut worker) = worker {
                         d.vphoned
@@ -1207,7 +1283,7 @@ impl Vphone {
         if !self.paused {
             let _ = self.command("stop", json!({}))?;
             self.paused = true;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if let Some(worker) = &self.worker {
                 worker.trim_memory();
             }
@@ -1228,6 +1304,34 @@ impl Vphone {
             tempfile::TempPath::try_from_path(self.frames.path().join(format!("screen.{format}")))?;
         self.command("screendump", json!({"filename": &*path, "format": format}))?;
         Ok(path)
+    }
+
+    pub fn preview_capture(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<capture::Frame> {
+        if let Some(vnc) = self.vnc.as_mut() {
+            match vnc.grab_if_changed(previous) {
+                Ok(None) => return Ok(capture::Frame::Unchanged),
+                Ok(Some((w, h, rgb, tag))) => {
+                    self.size = (w, h);
+                    let frame = capture::Frame::Rgb { w, h, rgb };
+                    if self.startup.needs_display() {
+                        self.startup
+                            .observe(frame.vphone_installing()?, Instant::now());
+                    }
+                    if let Some((_, png, native)) = frame.preview(max_width, None)? {
+                        return Ok(capture::Frame::PreviewReady { tag, png, native });
+                    }
+                    return Ok(capture::Frame::Unchanged);
+                }
+                Err(_) => {
+                    self.vnc = None;
+                }
+            }
+        }
+        self.capture()
     }
 
     pub fn capture(&mut self) -> Result<capture::Frame> {
@@ -1693,17 +1797,24 @@ mod tests {
             upd2.extend_from_slice(&0i32.to_be_bytes());
             upd2.extend_from_slice(&[0, 255, 0, 0]);
             s.write_all(&upd2)?;
+            // Frame 3: client sends incremental update request, server stays silent
+            // so client hits incremental timeout and returns None without cloning.
+            s.read_exact(&mut req)?;
+            assert_eq!(req[1], 1);
+            thread::sleep(Duration::from_millis(80));
             Ok(())
         });
 
         let mut vnc = VncClient::connect(addr, Duration::from_secs(2))?;
-        let (w, h, rgb1) = vnc.grab()?;
+        let (w, h, rgb1, tag1) = vnc.grab_if_changed(None)?.expect("initial frame");
         assert_eq!((w, h), (2, 2));
         assert_eq!(&rgb1[0..3], &[200, 10, 20]);
         assert_eq!(&rgb1[9..12], &[200, 10, 20]);
-        let (_, _, rgb2) = vnc.grab()?;
+        let (_, _, rgb2, tag2) = vnc.grab_if_changed(Some(&tag1))?.expect("dirty rect frame");
+        assert_ne!(tag1, tag2);
         assert_eq!(&rgb2[0..3], &[200, 10, 20]);
         assert_eq!(&rgb2[9..12], &[0, 255, 0]);
+        assert!(vnc.grab_if_changed(Some(&tag2))?.is_none());
         let frame = capture::Frame::Rgb { w, h, rgb: rgb2 };
         let png = frame.png()?;
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));

@@ -878,7 +878,7 @@ impl Fleet {
             };
             let mut child = command.spawn().unwrap();
             child.wait().unwrap();
-            crate::proc::OwnedChild(child)
+            crate::proc::OwnedChild::from_child(child)
         });
         Runner::test_android(crate::android::Android::test(serial, paused, owned))
     }
@@ -980,7 +980,13 @@ impl Fleet {
         watch.prune(Instant::now());
         json!({"targets": watch.progress, "now_ms": crate::studio::now_ms()})
     }
-    pub fn preview(&self, target: &str, live: bool) -> Result<Option<crate::capture::Frame>> {
+    pub fn preview_since(
+        &self,
+        target: &str,
+        live: bool,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<Option<crate::capture::Frame>> {
         let slot = self.0.lock().unwrap().get(target).cloned();
         let Some(slot) = slot else { return Ok(None) };
         let Ok(mut runner) = slot.try_lock() else {
@@ -989,7 +995,7 @@ impl Fleet {
         if runner.is_paused() || runner.engine().is_none() {
             return Ok(None);
         }
-        Ok(Some(runner.preview(live)?))
+        Ok(Some(runner.preview_since(live, max_width, previous)?))
     }
     pub fn sessions(&self) -> Value {
         let slots = self.0.lock().unwrap();

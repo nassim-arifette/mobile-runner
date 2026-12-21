@@ -336,8 +336,8 @@ fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
         bail!("x86Sim {name:?} unavailable: {reason}");
     }
     ensure!(
-        phone["paused"] != true && phone["hung"] != true,
-        "x86Sim {name:?} is paused or unresponsive"
+        phone["hung"] != true,
+        "x86Sim {name:?} is unresponsive"
     );
     Ok(phone)
 }
@@ -649,6 +649,44 @@ impl X86Sim {
         }
     }
 
+    pub fn preview_capture(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<crate::capture::Frame> {
+        if self.client.wave2 {
+            let mut args = json!({"format": "png", "settle": false});
+            if let Some(mw) = max_width {
+                args["max_width"] = json!(mw);
+            }
+            if let Some(seq) = previous
+                .and_then(|t| t.strip_prefix("x86-"))
+                .and_then(|s| s.split('-').next())
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                args["if_none_match"] = json!(seq);
+            }
+            if let Ok(reply) = self.call("screenshot", args, RPC_TIMEOUT) {
+                let sc = &reply["structuredContent"];
+                if sc["unchanged"] == true {
+                    return Ok(crate::capture::Frame::Unchanged);
+                }
+                if let Ok(png) = png_image(&reply) {
+                    if let Some(seq) = sc["seq"].as_u64() {
+                        let native = sc["native_width"]
+                            .as_u64()
+                            .zip(sc["native_height"].as_u64())
+                            .map(|(w, h)| (w as u32, h as u32));
+                        let tag = format!("x86-{seq}-{}", max_width.unwrap_or(0));
+                        return Ok(crate::capture::Frame::PreviewReady { tag, png, native });
+                    }
+                    return Ok(crate::capture::Frame::Png(png));
+                }
+            }
+        }
+        Ok(crate::capture::Frame::Png(self.screenshot()?))
+    }
+
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
         // Default scale is one pixel per point, as used by tap, swipe and snapshot.
         let reply = self.call("screenshot", json!({"format":"png"}), RPC_TIMEOUT)?;
@@ -681,7 +719,7 @@ impl X86Sim {
         if self.client.exact_tap {
             // The patched launcher resolves and presses on one fresh AX tree.
             // A lost response must never fall through to a second press.
-            let hold_ms = if self.client.wave2 { 16 } else { 40 };
+            let hold_ms = if self.client.wave2 { 35 } else { 40 };
             return self.action("tap", json!({"exact_label":label, "hold_ms":hold_ms}));
         }
         // A text target can match a substring or OCR fallback upstream. Resolve
@@ -953,6 +991,17 @@ mod tests {
         response["content"][1]["data"] =
             json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nIEND\xaeB\x60\x82"));
         assert!(png_image(&response).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn select_phone_allows_paused_standby_but_rejects_hung() -> Result<()> {
+        let list = json!({"phones":[
+            {"name":"mr-paused","id":"device-a64-mr-paused","installed":true,"paused":true,"hung":false,"state":"running"},
+            {"name":"mr-hung","id":"device-a64-mr-hung","installed":true,"paused":false,"hung":true,"state":"running"}
+        ]});
+        assert_eq!(select_phone(&list, "mr-paused")?["paused"], true);
+        assert!(select_phone(&list, "mr-hung").is_err());
         Ok(())
     }
 }

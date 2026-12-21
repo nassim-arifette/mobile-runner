@@ -198,6 +198,127 @@ const HTTP_WORKERS: usize = 4;
 /// Admitted `/call` and `/upload` requests running at once, the fleet's
 /// session limit. Beyond it Studio answers 503.
 const CALLS_MAX: usize = 64;
+const PREVIEW_WORKERS: usize = 4;
+const PREVIEW_QUEUE: usize = 16;
+const PREVIEW_CACHE_TTL: Duration = Duration::from_millis(120);
+
+#[derive(Clone)]
+struct CachedPreview {
+    captured_at: Instant,
+    tag: String,
+    bytes: Arc<Vec<u8>>,
+    native: Option<(u32, u32)>,
+}
+
+type PreviewCache = Mutex<BTreeMap<(String, Option<u32>), CachedPreview>>;
+
+fn preview_cache() -> &'static PreviewCache {
+    static CACHE: OnceLock<PreviewCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn respond_preview(req: Request, tag: String, bytes: Vec<u8>, native: Option<(u32, u32)>) {
+    let mut res = Response::from_data(bytes)
+        .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
+        .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+        .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
+    if let Some((w, h)) = native {
+        res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
+        res.add_header(Header::from_bytes("X-Mobile-Height", h.to_string()).unwrap());
+    }
+    let _ = req.respond(res);
+}
+
+struct PreviewJob {
+    req: Request,
+    fleet: Fleet,
+    preview: Preview,
+    _slot: CallSlot,
+}
+
+fn preview_pool() -> &'static mpsc::SyncSender<PreviewJob> {
+    static POOL: OnceLock<mpsc::SyncSender<PreviewJob>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<PreviewJob>(PREVIEW_QUEUE);
+        let rx = Arc::new(Mutex::new(rx));
+        for i in 0..PREVIEW_WORKERS {
+            let rx = rx.clone();
+            let _ = thread::Builder::new()
+                .name(format!("studio-preview-{i}"))
+                .spawn(move || loop {
+                    let job = {
+                        let guard = rx.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard.recv()
+                    };
+                    let Ok(PreviewJob {
+                        req,
+                        fleet,
+                        preview,
+                        _slot,
+                    }) = job
+                    else {
+                        break;
+                    };
+                    let key = (preview.target.clone(), preview.max_width);
+                    // Short-TTL server-side cache deduplicates multi-tab polls without
+                    // touching the device or holding its Runner mutex.
+                    let cached = preview_cache()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&key)
+                        .filter(|c| c.captured_at.elapsed() < PREVIEW_CACHE_TTL)
+                        .cloned();
+                    if let Some(c) = cached {
+                        if !preview.live {
+                            if preview.previous.as_deref() == Some(c.tag.as_str()) {
+                                send(req, 204, "text/plain", vec![]);
+                            } else {
+                                respond_preview(req, c.tag, (*c.bytes).clone(), c.native);
+                            }
+                            continue;
+                        }
+                    }
+                    let result = (|| -> Result<_> {
+                        let Some(frame) = fleet.preview_since(
+                            &preview.target,
+                            preview.live,
+                            preview.max_width,
+                            preview.previous.as_deref(),
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        frame.preview(preview.max_width, preview.previous.as_deref())
+                    })();
+                    match result {
+                        Ok(Some((tag, bytes, native))) => {
+                            {
+                                let mut cache = preview_cache()
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                if cache.len() >= 64 && !cache.contains_key(&key) {
+                                    cache.clear();
+                                }
+                                cache.insert(
+                                    key,
+                                    CachedPreview {
+                                        captured_at: Instant::now(),
+                                        tag: tag.clone(),
+                                        bytes: Arc::new(bytes.clone()),
+                                        native,
+                                    },
+                                );
+                            }
+                            respond_preview(req, tag, bytes, native);
+                        }
+                        Ok(None) => send(req, 204, "text/plain", vec![]),
+                        Err(e) => send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
+                    }
+                });
+        }
+        tx
+    })
+}
 
 #[allow(clippy::too_many_arguments)]
 fn route(
@@ -288,33 +409,18 @@ fn route(
         let Some(slot) = CallSlot::take(desk) else {
             return send(req, 503, TEXT, b"Studio is busy, retry later".to_vec());
         };
-        let fleet = f.clone();
-        // Detach live preview capture so slow screenshots never pin HTTP_WORKERS
-        // and starve /control, /activity, /sessions, or /call.
-        let _ = thread::Builder::new().name("studio-preview".into()).spawn(move || {
-            let _slot = slot;
-            let result = (|| -> Result<_> {
-                let Some(frame) = fleet.preview(&preview.target, preview.live)? else {
-                    return Ok(None);
-                };
-                frame.preview(preview.max_width, preview.previous.as_deref())
-            })();
-            match result {
-                Ok(Some((tag, bytes, native))) => {
-                    let mut res = Response::from_data(bytes)
-                        .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
-                        .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
-                        .with_header(Header::from_bytes("X-Mobile-Frame", tag).unwrap());
-                    if let Some((w, h)) = native {
-                        res.add_header(Header::from_bytes("X-Mobile-Width", w.to_string()).unwrap());
-                        res.add_header(Header::from_bytes("X-Mobile-Height", h.to_string()).unwrap());
-                    }
-                    let _ = req.respond(res);
-                }
-                Ok(None) => send(req, 204, "text/plain", vec![]),
-                Err(e) => send(req, 400, "text/plain", format!("{e:#}").into_bytes()),
-            }
-        });
+        // Dispatch live preview capture onto a bounded worker pool with a
+        // short-TTL frame cache instead of spawning an OS thread per frame.
+        if let Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) =
+            preview_pool().try_send(PreviewJob {
+                req,
+                fleet: f.clone(),
+                preview,
+                _slot: slot,
+            })
+        {
+            send(job.req, 503, TEXT, b"Preview queue busy, retry later".to_vec());
+        }
         return;
     }
     if req.method() != &Method::Post || req.url() != "/call" {

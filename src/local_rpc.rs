@@ -172,7 +172,7 @@ pub struct Rpc {
 
 impl Rpc {
     pub fn spawn(mut command: Command) -> Result<Self> {
-        let mut child = OwnedChild(
+        let mut child = OwnedChild::from_child(
             command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -180,8 +180,8 @@ impl Rpc {
                 .spawn()
                 .context("starting simulator bridge")?,
         );
-        let mut input = child.0.stdin.take().context("local simulator stdin")?;
-        let mut output = BufReader::new(child.0.stdout.take().context("local simulator stdout")?);
+        let mut input = child.child.stdin.take().context("local simulator stdin")?;
+        let mut output = BufReader::new(child.child.stdout.take().context("local simulator stdout")?);
         let (send, requests) = mpsc::sync_channel(1);
         let (replies, receive) = mpsc::sync_channel(1);
         thread::Builder::new()
@@ -232,7 +232,7 @@ impl Rpc {
             // A gesture or install may already have run. Never re-send it, or
             // let a late response belong to the next command on this session.
             self.send.take();
-            let _ = self.child.0.kill();
+            let _ = self.child.child.kill();
         }
         result
     }
@@ -241,7 +241,7 @@ impl Drop for Rpc {
     fn drop(&mut self) {
         // EOF lets the server release its leases. OwnedChild reaps it if stuck.
         self.send.take();
-        let _ = self.child.0.wait_timeout(Duration::from_millis(750));
+        let _ = self.child.child.wait_timeout(Duration::from_millis(750));
     }
 }
 

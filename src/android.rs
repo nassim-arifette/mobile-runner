@@ -1486,6 +1486,53 @@ impl UiReader {
         Ok(status == [1])
     }
 
+    fn preview_fast(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Option<crate::capture::Frame>> {
+        ensure!(self.extended, "UI reader does not support in-guest preview");
+        let mut request = [9u8; 14];
+        request[1..5].copy_from_slice(&(max_width.unwrap_or(0) as i32).to_be_bytes());
+        let prev_hash = previous
+            .and_then(|t| t.strip_prefix("and-"))
+            .and_then(|s| s.split('-').next())
+            .and_then(|h| u64::from_str_radix(h, 16).ok());
+        request[5] = u8::from(prev_hash.is_some());
+        request[6..14].copy_from_slice(&prev_hash.unwrap_or(0).to_be_bytes());
+        let mut data = self.begin(timeout)?;
+        data.socket.write_all(&request)?;
+        let mut status = [0u8; 1];
+        data.receive(&mut status)?;
+        match status[0] {
+            0 => {
+                self.data = Some(data);
+                Ok(Some(crate::capture::Frame::Unchanged))
+            }
+            1 => {
+                let mut meta = [0u8; 20];
+                data.receive(&mut meta)?;
+                let hash = u64::from_be_bytes(meta[0..8].try_into().unwrap());
+                let nat_w = u32::from_be_bytes(meta[8..12].try_into().unwrap());
+                let nat_h = u32::from_be_bytes(meta[12..16].try_into().unwrap());
+                let size = u32::from_be_bytes(meta[16..20].try_into().unwrap()) as usize;
+                ensure!(size > 0 && size <= crate::proc::LIMIT, "preview PNG size invalid");
+                let mut png = vec![0u8; size];
+                data.receive(&mut png)?;
+                self.data = Some(data);
+                let tag = format!("and-{hash:016x}-{nat_w}x{nat_h}-{}", max_width.unwrap_or(nat_w));
+                let native = max_width.filter(|&mw| mw > 0 && mw < nat_w).map(|_| (nat_w, nat_h));
+                Ok(Some(crate::capture::Frame::PreviewReady { tag, png, native }))
+            }
+            2 => {
+                self.data = Some(data);
+                Ok(None)
+            }
+            _ => bail!("unexpected in-guest preview status"),
+        }
+    }
+
     fn read(&mut self, timeout: Duration, poll: bool) -> Result<Option<String>> {
         let mut data = self.begin(timeout)?;
         // An exact wait can check the fresh tree while an animation is running.
@@ -1615,7 +1662,7 @@ impl Android {
     pub fn emulator_exited(&mut self) -> bool {
         self.owned
             .as_mut()
-            .is_some_and(|child| matches!(child.0.try_wait(), Ok(Some(_))))
+            .is_some_and(|child| matches!(child.child.try_wait(), Ok(Some(_))))
     }
 
     /// A device as `attach` or `start` leaves it, without adb. `owned` is the
@@ -2396,26 +2443,50 @@ impl Android {
         Ok(None)
     }
 
-    fn raw_screencap_png(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+    fn raw_screencap_rgb(&mut self, timeout: Duration) -> Result<(u32, u32, Vec<u8>)> {
         let raw = self.execute(&["exec-out", "screencap"], timeout)?;
-        encode_raw_screencap(&raw)
+        decode_raw_screencap_rgb(&raw)
     }
 
-    pub fn screenshot(&mut self) -> Result<Vec<u8>> {
+    /// Capture raw RGB pixels when possible so Studio previews can hash and
+    /// downsample before PNG encoding (avoiding wasted zlib compression and validation).
+    pub fn capture(&mut self) -> Result<crate::capture::Frame> {
         self.settle_input();
+        let timeout = self.adb_timeout();
+        if let Ok((w, h, rgb)) = self.raw_screencap_rgb(timeout) {
+            return Ok(crate::capture::Frame::Rgb { w, h, rgb });
+        }
+        Ok(crate::capture::Frame::Png(self.screenshot_png_fallback(timeout)?))
+    }
+
+    /// Fast Studio preview path: tries in-guest Reader.java `cmd=9` (1-byte unchanged
+    /// reply or pre-downscaled PNG), then falls back to raw `Frame::Rgb` or PNG.
+    pub fn preview_capture(
+        &mut self,
+        max_width: Option<u32>,
+        previous: Option<&str>,
+    ) -> Result<crate::capture::Frame> {
+        self.settle_input();
+        let timeout = self.adb_timeout();
+        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+            if let Ok(Some(frame)) = reader.preview_fast(max_width, previous, timeout) {
+                return Ok(frame);
+            }
+        }
+        if let Ok((w, h, rgb)) = self.raw_screencap_rgb(timeout) {
+            return Ok(crate::capture::Frame::Rgb { w, h, rgb });
+        }
+        Ok(crate::capture::Frame::Png(self.screenshot_png_fallback(timeout)?))
+    }
+
+    fn screenshot_png_fallback(&mut self, timeout: Duration) -> Result<Vec<u8>> {
         if self.console_capture {
             if let Ok(image) = self.emulator_png() {
                 return Ok(image);
             }
             self.console_capture = false;
         }
-        // Prefer raw RGBA8888 screencap + fast host PNG encoding over guest-side
-        // zlib (`screencap -p`), avoiding 150-350 ms of single-threaded guest CPU work.
-        let timeout = self.adb_timeout();
         let start = Instant::now();
-        if let Ok(image) = self.raw_screencap_png(timeout) {
-            return Ok(image);
-        }
         // A compositor transition can return a well-formed but transparent
         // frame. Retry the read once, never the action that preceded it.
         let args = ["exec-out", "screencap", "-p"];
@@ -2446,6 +2517,7 @@ impl Android {
         })?;
         Ok(image)
     }
+
     pub fn key(&mut self, key: &str) -> Result<()> {
         let (code, keycode) = match key {
             "home" => ("KEYCODE_HOME", 3),
@@ -2520,7 +2592,7 @@ impl Android {
     pub fn stop(&mut self) -> Result<()> {
         self.ui_reader = None;
         if let Some(c) = &mut self.owned {
-            if c.0.try_wait()?.is_some() {
+            if c.child.try_wait()?.is_some() {
                 return Ok(());
             }
         }
@@ -2532,7 +2604,7 @@ impl Android {
             }
             if let Some(c) = &mut self.owned {
                 let seconds = if self.save_snapshot { 60 } else { 8 };
-                let stopped = c.0.wait_timeout(Duration::from_secs(seconds))?.is_some();
+                let stopped = c.child.wait_timeout(Duration::from_secs(seconds))?.is_some();
                 ensure!(
                     stopped || !self.save_snapshot,
                     "emulator still shutting down with Quick Boot enabled"
@@ -2568,8 +2640,8 @@ fn first_hit<'a>(doc: &'a roxmltree::Document<'_>, label: &str) -> Option<roxmlt
 }
 
 /// Decode Android's raw `screencap` (no `-p`) RGBA8888 output (12- or 16-byte header)
-/// and encode a lossless PNG on the host CPU using fast compression.
-fn encode_raw_screencap(raw: &[u8]) -> Result<Vec<u8>> {
+/// into tight RGB24 pixels, rejecting fully transparent transition frames.
+fn decode_raw_screencap_rgb(raw: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     ensure!(raw.len() >= 16, "raw screencap header too short");
     let w = u32::from_le_bytes(raw[0..4].try_into().unwrap());
     let h = u32::from_le_bytes(raw[4..8].try_into().unwrap());
@@ -2600,6 +2672,12 @@ fn encode_raw_screencap(raw: &[u8]) -> Result<Vec<u8>> {
         rgb.push(px[2]);
     }
     ensure!(any_opaque, "raw screencap frame is fully transparent");
+    Ok((w, h, rgb))
+}
+
+#[cfg(test)]
+fn encode_raw_screencap(raw: &[u8]) -> Result<Vec<u8>> {
+    let (w, h, rgb) = decode_raw_screencap_rgb(raw)?;
     crate::capture::encode(w, h, &rgb)
 }
 

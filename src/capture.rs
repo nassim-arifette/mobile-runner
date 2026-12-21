@@ -6,6 +6,15 @@ pub enum Frame {
     Png(Vec<u8>),
     Ppm(Vec<u8>),
     Rgb { w: u32, h: u32, rgb: Vec<u8> },
+    /// Frame was confirmed unchanged on the backend (e.g., VNC dirty-rect timeout,
+    /// Android Reader.java in-guest hash match, or x86Sim ring seq match).
+    Unchanged,
+    /// Already downscaled and tagged preview PNG produced on the backend/guest.
+    PreviewReady {
+        tag: String,
+        png: Vec<u8>,
+        native: Option<(u32, u32)>,
+    },
 }
 
 pub type Preview = (String, Vec<u8>, Option<(u32, u32)>);
@@ -24,7 +33,7 @@ impl Frame {
         let (w, h, rgb) = match self {
             Self::Ppm(bytes) => ppm(bytes)?,
             Self::Rgb { w, h, rgb } => (*w, *h, rgb.as_slice()),
-            Self::Png(_) => return Ok(false),
+            Self::Png(_) | Self::Unchanged | Self::PreviewReady { .. } => return Ok(false),
         };
         let (w, h) = (u64::from(w), u64::from(h));
         if w < 300 || h < 600 || !(450 * h..=480 * h).contains(&(1000 * w)) {
@@ -76,6 +85,8 @@ impl Frame {
                 encode(w, h, rgb)
             }
             Self::Rgb { w, h, rgb } => encode(w, h, &rgb),
+            Self::PreviewReady { png, .. } => Ok(png),
+            Self::Unchanged => anyhow::bail!("cannot encode unchanged frame marker as PNG"),
         }
     }
 
@@ -87,6 +98,10 @@ impl Frame {
         previous: Option<&str>,
     ) -> Result<Option<Preview>> {
         let (w, h, rgb_owned, ppm_owned) = match self {
+            Self::Unchanged => return Ok(None),
+            Self::PreviewReady { tag, png, native } => {
+                return Ok((previous != Some(tag.as_str())).then_some((tag, png, native)));
+            }
             Self::Png(bytes) => {
                 let tag = format!("png-{:016x}", fingerprint(&bytes));
                 return Ok((previous != Some(&tag)).then_some((tag, bytes, None)));

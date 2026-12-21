@@ -136,6 +136,7 @@ impl From<Value> for Reply {
 pub struct Runner {
     device: Option<Device>,
     last_active: Instant,
+    installed_apps: std::collections::HashSet<String>,
 }
 
 enum WaitObservation {
@@ -170,20 +171,41 @@ impl<'a> MatrixRun<'a> {
             self.matched = observation.map(|screen| (wait.label, screen));
             return Ok(());
         }
-        if let ("tap_element", Some((label, WaitObservation::Xml(xml)))) = (name, last) {
-            let element: Element =
-                serde_json::from_value(args).context("invalid tool arguments")?;
-            if element.label == label {
-                let (x, y) = android::center(&xml, &label)?;
-                let Device::Android(device) = r.current()? else {
-                    bail!("Android session changed during matrix")
-                };
-                device.tap(x, y)?;
-            } else {
-                r.tap_element(element)?;
+        match (name, last) {
+            ("tap_element", Some((label, WaitObservation::Xml(xml)))) => {
+                let element: Element =
+                    serde_json::from_value(args).context("invalid tool arguments")?;
+                if element.label == label {
+                    let (x, y) = android::center(&xml, &label)?;
+                    let Device::Android(device) = r.current()? else {
+                        bail!("Android session changed during matrix")
+                    };
+                    device.tap(x, y)?;
+                } else {
+                    r.tap_element(element)?;
+                }
+                r.last_active = Instant::now();
+                return Ok(());
             }
-            r.last_active = Instant::now();
-            return Ok(());
+            ("tap_element", Some((label, WaitObservation::X86Sim(screen)))) => {
+                let element: Element =
+                    serde_json::from_value(args).context("invalid tool arguments")?;
+                if element.label == label {
+                    if let Some((x, y)) = screen.center(&label) {
+                        let Device::X86Sim(device) = r.current()? else {
+                            bail!("x86Sim session changed during matrix")
+                        };
+                        device.tap(x, y)?;
+                    } else {
+                        r.tap_element(element)?;
+                    }
+                } else {
+                    r.tap_element(element)?;
+                }
+                r.last_active = Instant::now();
+                return Ok(());
+            }
+            _ => {}
         }
         r.call(name, args)?;
         Ok(())
@@ -202,6 +224,7 @@ impl Default for Runner {
         Self {
             device: None,
             last_active: Instant::now(),
+            installed_apps: std::collections::HashSet::new(),
         }
     }
 }
@@ -621,7 +644,15 @@ impl Runner {
         Self {
             device: Some(Device::Android(Box::new(device))),
             last_active: Instant::now(),
+            installed_apps: std::collections::HashSet::new(),
         }
+    }
+    pub(crate) fn last_active(&self) -> Instant {
+        self.last_active
+    }
+    #[cfg(test)]
+    pub(crate) fn set_last_active(&mut self, at: Instant) {
+        self.last_active = at;
     }
     pub fn profile_id(&self) -> Option<&str> {
         match self.device.as_ref()? {
@@ -660,6 +691,14 @@ impl Runner {
     }
     pub fn pause_if_idle(&mut self, max_idle: Duration) -> bool {
         if self.is_paused() || self.last_active.elapsed() < max_idle {
+            return false;
+        }
+        self.pause_for_budget()
+    }
+    /// Transparently pauses a running local emulator/simulator to reclaim RAM
+    /// and VRAM for another slot in the active fleet budget.
+    pub(crate) fn pause_for_budget(&mut self) -> bool {
+        if self.is_paused() {
             return false;
         }
         match self.device.as_mut() {
@@ -863,12 +902,32 @@ impl Runner {
         Ok(json!({"engine":"appium","coordinates":"pixels","scale":scale}).into())
     }
     fn install(&mut self, a: App) -> Result<Reply> {
+        let path = Path::new(&a.path);
+        let skip_cache = std::env::var("MOBILE_SKIP_INSTALLED_CACHE").as_deref() != Ok("0");
+        let cache_key = if skip_cache
+            && path.is_file()
+            && matches!(
+                self.device,
+                Some(Device::Android(_) | Device::Vphone(_) | Device::X86Sim(_))
+            ) {
+            crate::hash::file_sha256(path).ok()
+        } else {
+            None
+        };
+        if let Some(sha) = &cache_key {
+            if self.installed_apps.contains(sha) {
+                return Ok(done());
+            }
+        }
         match self.current()? {
-            Device::Android(d) => d.install(Path::new(&a.path))?,
+            Device::Android(d) => d.install(path)?,
             Device::Remote(d) => d.install(&a.path)?,
-            Device::Vphone(d) => d.install(Path::new(&a.path))?,
-            Device::Isim(d) => d.install(Path::new(&a.path))?,
-            Device::X86Sim(d) => d.install(Path::new(&a.path))?,
+            Device::Vphone(d) => d.install(path)?,
+            Device::Isim(d) => d.install(path)?,
+            Device::X86Sim(d) => d.install(path)?,
+        }
+        if let Some(sha) = cache_key {
+            self.installed_apps.insert(sha);
         }
         Ok(done())
     }
@@ -1213,6 +1272,7 @@ impl Runner {
         }
     }
     pub fn close(&mut self) -> Result<()> {
+        self.installed_apps.clear();
         match self.device.as_mut() {
             Some(Device::Vphone(v)) if v.is_disposable() => {
                 let result = v.stop_disposable();

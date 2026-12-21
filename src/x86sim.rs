@@ -14,6 +14,7 @@ use std::{
     fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -56,6 +57,100 @@ fn app_path(path: &Path, distro: Option<&str>) -> Result<String> {
         "x86Sim expects a local .app or .xcarchive directory, or an .ipa, .zip, .tar, .tar.gz or .tgz file"
     );
     crate::local_rpc::app_path(path, distro)
+}
+
+/// On Windows WSL2, stage archive installs once into Linux-native ext4 under
+/// `$X86SIM_CACHE/mobile-runner-stage/<sha256>.<ext>` so installing the same
+/// build across N concurrent phones reads the slow 9P `/mnt/c` bridge only once.
+#[cfg(windows)]
+fn stage_app_path(path: &Path, distro: Option<&str>) -> Result<String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    let linux = app_path(path, distro)?;
+    if std::env::var("MOBILE_X86SIM_STAGE_CACHE").as_deref() == Ok("0") || !path.is_file() {
+        return Ok(linux);
+    }
+    let Ok(canonical) = path.canonicalize() else {
+        return Ok(linux);
+    };
+    let Ok(meta) = fs::metadata(&canonical) else {
+        return Ok(linux);
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let key = (
+        distro.map(str::to_owned),
+        canonical.clone(),
+        meta.len(),
+        mtime,
+    );
+    static STAGE_CACHE: LazyLock<
+        Mutex<HashMap<(Option<String>, std::path::PathBuf, u64, u64), String>>,
+    > = LazyLock::new(Default::default);
+    if let Some(hit) = STAGE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Ok(hit);
+    }
+    let Ok(sha) = crate::hash::file_sha256(&canonical) else {
+        return Ok(linux);
+    };
+    let lower = canonical
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let suffix = if lower.ends_with(".tar.gz") {
+        "tar.gz"
+    } else {
+        canonical
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap_or("ipa")
+    };
+    let Ok(mut cmd) = crate::local_rpc::wsl(distro) else {
+        return Ok(linux);
+    };
+    cmd.args([
+        "sh",
+        "-c",
+        concat!(
+            "dir=\"${X86SIM_CACHE:-$HOME/.cache/x86sim}/mobile-runner-stage\"; ",
+            "mkdir -p \"$dir\" && ",
+            "dst=\"$dir/$2.$3\"; ",
+            "if [ ! -f \"$dst\" ]; then cp -- \"$1\" \"$dst.tmp.$$\" && mv -f \"$dst.tmp.$$\" \"$dst\"; fi && ",
+            "printf '%s' \"$dst\""
+        ),
+        "stage",
+        &linux,
+        &sha,
+        suffix,
+    ]);
+    let Ok(out) = proc::output(&mut cmd, Duration::from_secs(60)) else {
+        return Ok(linux);
+    };
+    let staged = String::from_utf8(out).unwrap_or_default();
+    if staged.starts_with('/') && !staged.contains(char::is_control) {
+        let mut cache = STAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, staged.clone());
+        return Ok(staged);
+    }
+    Ok(linux)
+}
+
+#[cfg(not(windows))]
+fn stage_app_path(path: &Path, distro: Option<&str>) -> Result<String> {
+    app_path(path, distro)
 }
 
 /// Ask the configured engine to parse a trusted local artifact, even on a host
@@ -145,13 +240,14 @@ struct Mcp {
     distro: Option<String>,
     exact_tap: bool,
     wave2: bool,
+    m2: bool,
 }
 impl Mcp {
     fn open() -> Result<Self> {
         let install = LinuxEngine::X86Sim.resolve()?;
         let mut cmd = linux_engine::command(install.distro.as_deref(), &install.bin)?;
         cmd.arg("mcp");
-        let mut client =
+        let client =
             Rpc::spawn(cmd).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
         let hello = client.request(
             "initialize",
@@ -171,10 +267,15 @@ impl Mcp {
             distro: install.distro,
             exact_tap: hello["capabilities"]["experimental"]["mobileRunnerExactTap"] == true,
             wave2: hello["capabilities"]["experimental"]["mobileRunnerWave2"] == true,
+            m2: hello["capabilities"]["experimental"]["mobileRunnerM2"] == true,
         })
     }
 
-    fn call(&mut self, name: &str, args: Value, timeout: Duration) -> Result<Value> {
+    fn is_dead(&self) -> bool {
+        self.rpc.is_dead()
+    }
+
+    fn call(&self, name: &str, args: Value, timeout: Duration) -> Result<Value> {
         let result = self
             .rpc
             .request("tools/call", json!({"name":name,"arguments":args}), timeout)
@@ -192,7 +293,7 @@ impl Mcp {
         Ok(result)
     }
 
-    fn phones(&mut self, timeout: Duration) -> Result<Value> {
+    fn phones(&self, timeout: Duration) -> Result<Value> {
         let mut result = match self.call("phones_list", json!({"sample_cpu": false}), timeout) {
             Ok(r) => r,
             Err(_) => self.call("phones_list", json!({}), timeout)?,
@@ -204,22 +305,47 @@ impl Mcp {
         );
         Ok(data)
     }
+
+    /// Queries a single phone's status in O(1) when the server supports Track M2's
+    /// `phone_status` tool, falling back to `phones_list` on older launchers.
+    fn phone_status(&self, phone: &str, timeout: Duration) -> Result<Value> {
+        if self.m2 {
+            if let Ok(mut result) = self.call("phone_status", json!({"phone": phone}), timeout) {
+                let data = result["structuredContent"].take();
+                if data["phones"].is_array() {
+                    return Ok(data);
+                }
+            }
+        }
+        self.phones(timeout)
+    }
 }
 
-fn with_shared_mcp<T>(f: impl Fn(&mut Mcp) -> Result<T>) -> Result<T> {
+fn shared_mcp() -> Result<Arc<Mcp>> {
     use std::sync::{LazyLock, Mutex};
-    static SHARED: LazyLock<Mutex<Option<Mcp>>> = LazyLock::new(Default::default);
+    static SHARED: LazyLock<Mutex<Option<Arc<Mcp>>>> = LazyLock::new(Default::default);
     let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(client) = slot.as_mut() {
-        if let Ok(val) = f(client) {
-            return Ok(val);
+    if let Some(client) = slot.as_ref() {
+        if !client.is_dead() {
+            return Ok(client.clone());
         }
         *slot = None;
     }
-    let mut fresh = Mcp::open()?;
-    let val = f(&mut fresh)?;
-    *slot = Some(fresh);
-    Ok(val)
+    let fresh = Arc::new(Mcp::open()?);
+    *slot = Some(fresh.clone());
+    Ok(fresh)
+}
+
+fn with_shared_mcp<T>(f: impl Fn(&Mcp) -> Result<T>) -> Result<T> {
+    let first = shared_mcp()?;
+    match f(&first) {
+        Ok(val) => Ok(val),
+        Err(_err) if first.is_dead() => {
+            let fresh = shared_mcp()?;
+            f(&fresh)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 // Explicit check only. Starting WSL and probing Vulkan on each Studio refresh
@@ -380,7 +506,7 @@ fn lock_phone(dir: &Path, phone: &str) -> Result<File> {
 pub struct X86Sim {
     pub phone: String,
     pub paused: bool,
-    client: Mcp,
+    client: Arc<Mcp>,
     started: bool,
     last_launch: Option<String>,
     _lock: File,
@@ -398,6 +524,18 @@ impl WaitScreen {
         options.validate()?;
         Ok(options.page("x86sim", self.rows.into_iter(), self.truncated))
     }
+
+    /// Returns the cached tap coordinates for an exact visible, actionable
+    /// element so a matrix `wait_for` followed immediately by `tap_element`
+    /// skips a second AX tree walk.
+    pub(crate) fn center(&self, label: &str) -> Option<(i32, i32)> {
+        let row = self.rows.iter().find(|r| {
+            r["actionable"] == true && (r["id"] == label || r["label"] == label)
+        })?;
+        let x = row["x"].as_i64()? as i32;
+        let y = row["y"].as_i64()? as i32;
+        Some((x, y))
+    }
 }
 
 impl X86Sim {
@@ -413,7 +551,7 @@ impl X86Sim {
         let mut sim = Self {
             phone: phone.into(),
             paused: false,
-            client: Mcp::open()?,
+            client: shared_mcp()?,
             started: false,
             last_launch: None,
             _lock: lock,
@@ -421,13 +559,14 @@ impl X86Sim {
         let mut first = true;
         let mut grace = Instant::now();
         let deadline = grace + Duration::from_secs(240);
+        let mut poll_ms = 250u64;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(
                 !remaining.is_zero(),
                 "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in 240s"
             );
-            let list = sim.client.phones(remaining.min(RPC_TIMEOUT))?;
+            let list = sim.client.phone_status(phone, remaining.min(RPC_TIMEOUT))?;
             let device = select_phone(&list, phone)?;
             match device["state"].as_str() {
                 Some("off") if first => {
@@ -440,6 +579,7 @@ impl X86Sim {
                     // sim_start returns when the launcher forks. The device
                     // can still report off until the boot process registers.
                     grace = Instant::now() + Duration::from_secs(10);
+                    poll_ms = 250;
                 }
                 Some("running") if device["paused"] == true => {
                     let r = sim.call("sim_resume", json!({}), RPC_TIMEOUT)?;
@@ -448,6 +588,7 @@ impl X86Sim {
                         "x86Sim did not confirm resume"
                     );
                     grace = Instant::now();
+                    poll_ms = 100;
                 }
                 Some("running")
                     if device["home"] == true
@@ -463,8 +604,9 @@ impl X86Sim {
             }
             first = false;
             thread::sleep(
-                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+                Duration::from_millis(poll_ms).min(deadline.saturating_duration_since(Instant::now())),
             );
+            poll_ms = (poll_ms * 2).min(1000);
         }
     }
 
@@ -524,9 +666,10 @@ impl X86Sim {
     }
 
     pub fn install(&mut self, path: &Path) -> Result<()> {
+        let staged = stage_app_path(path, self.client.distro.as_deref())?;
         self.call(
             "app_install",
-            json!({"path":app_path(path, self.client.distro.as_deref())?}),
+            json!({"path": staged}),
             Duration::from_secs(180),
         )?;
         Ok(())
@@ -1003,5 +1146,19 @@ mod tests {
         assert_eq!(select_phone(&list, "mr-paused")?["paused"], true);
         assert!(select_phone(&list, "mr-hung").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn wait_screen_reuses_cached_exact_center_coordinates() {
+        let screen = WaitScreen {
+            rows: vec![
+                json!({"role":"button","label":"General","actionable":true,"x":120,"y":340}),
+                json!({"role":"text","label":"Heading","actionable":false,"x":50,"y":60}),
+            ],
+            truncated: false,
+        };
+        assert_eq!(screen.center("General"), Some((120, 340)));
+        assert_eq!(screen.center("Heading"), None);
+        assert_eq!(screen.center("Missing"), None);
     }
 }

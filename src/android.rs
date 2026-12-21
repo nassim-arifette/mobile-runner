@@ -303,17 +303,29 @@ fn running_avd(serial: &str) -> Option<String> {
 }
 
 pub fn running_avds(devices: &str) -> std::collections::BTreeMap<&str, String> {
-    devices
+    let serials: Vec<&str> = devices
         .lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let serial = parts.next()?;
-            if !serial.starts_with("emulator-") || parts.next()? != "device" {
-                return None;
-            }
-            Some((serial, running_avd(serial)?))
+            (serial.starts_with("emulator-") && parts.next()? == "device").then_some(serial)
         })
-        .collect()
+        .collect();
+    if serials.len() <= 1 {
+        return serials
+            .into_iter()
+            .filter_map(|serial| Some((serial, running_avd(serial)?)))
+            .collect();
+    }
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = serials
+            .into_iter()
+            .map(|serial| (serial, scope.spawn(move || running_avd(serial))))
+            .collect();
+        jobs.into_iter()
+            .filter_map(|(serial, handle)| Some((serial, handle.join().ok()??)))
+            .collect()
+    })
 }
 
 pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {

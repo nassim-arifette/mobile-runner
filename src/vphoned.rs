@@ -684,6 +684,18 @@ impl Client {
         Ok(serde_json::from_slice(&body).unwrap_or_else(|_| json!({"uploaded": size})))
     }
 
+    pub fn delete_guest_file(&self, guest_path: &str, timeout: Duration) -> Result<()> {
+        let uri = format!("/v1/files/content?path={}", percent_encode(guest_path));
+        let mut s = self.connect(timeout)?;
+        let head = format!(
+            "DELETE {uri} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        );
+        s.write_all(head.as_bytes())?;
+        s.flush()?;
+        let _ = read_http_response(&mut *s)?;
+        Ok(())
+    }
+
     pub fn install_ipa(&self, local: &Path) -> Result<Value> {
         let path = local.canonicalize().context("IPA path")?;
         ensure!(
@@ -693,17 +705,17 @@ impl Client {
                     .is_some_and(|e| e.eq_ignore_ascii_case("ipa")),
             "expected a local .ipa file"
         );
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("invalid IPA filename")?;
-        let guest = format!("/var/root/Library/Caches/{name}");
-        self.upload(&path, &guest, Duration::from_secs(300))?;
-        self.rpc(
+        // Use a single reusable staging path and best-effort DELETE after install
+        // so repeated multi-app installs never accumulate gigabytes in guest Caches.
+        let guest = "/var/root/Library/Caches/mobile-runner-install.ipa";
+        self.upload(&path, guest, Duration::from_secs(300))?;
+        let res = self.rpc(
             "apps.install",
             json!({"path": guest}),
             Duration::from_secs(600),
-        )
+        );
+        let _ = self.delete_guest_file(guest, Duration::from_secs(5));
+        res
     }
 
     pub fn launch(&self, bundle_id: &str, prepare_screen: bool) -> Result<Value> {
@@ -1229,6 +1241,8 @@ mod tests {
                 if method == "PUT" {
                     assert!(head_str.starts_with("PUT /v1/files/content?path="));
                     assert_eq!(body, b"FAKE-IPA-BYTES");
+                } else if method == "DELETE" {
+                    assert!(head_str.starts_with("DELETE /v1/files/content?path="));
                 } else {
                     assert!(head_str.starts_with("POST /v1/rpc HTTP/1.1"));
                     let v: Value = serde_json::from_slice(&body)?;
@@ -1414,6 +1428,7 @@ mod tests {
         let (client, server) = scripted_guest(vec![
             ("PUT", json!({"ok":true})),
             ("apps.install", json!({"id":1,"result":{"ok":true}})),
+            ("DELETE", json!({"ok":true})),
             (
                 "apps.launch",
                 json!({"id":1,"result":{"frontmost_verified":true,"pid":448}}),

@@ -43,9 +43,53 @@ pub(crate) fn root() -> Result<PathBuf> {
     Ok(std::path::absolute(proc::home().join("reports"))?)
 }
 
+fn max_reports() -> usize {
+    std::env::var("MOBILE_MAX_REPORTS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(50)
+}
+
+fn prune_old_reports(root: &Path, keep: usize) {
+    if keep == 0 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(root) else {
+        return;
+    };
+    let mut runs: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !run_name(name) {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_dir() {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((mtime, entry.path()))
+        })
+        .collect();
+    if runs.len() <= keep {
+        return;
+    }
+    runs.sort_by_key(|(mtime, _)| *mtime);
+    let drop_count = runs.len() - keep;
+    for (_, path) in runs.into_iter().take(drop_count) {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
 fn new_directory() -> Result<PathBuf> {
     let root = root()?;
     fs::create_dir_all(&root)?;
+    let keep = max_reports();
+    if keep > 0 {
+        prune_old_reports(&root, keep.saturating_sub(1));
+    }
     let mut builder = tempfile::Builder::new();
     builder.prefix("run-").rand_bytes(14);
     #[cfg(unix)]
@@ -126,15 +170,43 @@ impl Report {
         };
         let path = dir.join("report.json");
         // Do not persist input arguments, pasted text or accessibility trees.
-        // Callers can still request snapshots in the live response.
-        let mut report = result.clone();
-        report["schema"] = json!(1);
-        for row in report["results"].as_array_mut().unwrap() {
-            row.as_object_mut().unwrap().remove("snapshot");
-            if row["tool"] == "type_text" {
-                row["error"] = json!("text input failed");
+        // Callers can still request snapshots in the live response; build the
+        // sanitized report directly without cloning potentially huge snapshots.
+        let mut report = serde_json::Map::new();
+        report.insert("schema".into(), json!(1));
+        if let Some(obj) = result.as_object() {
+            for (k, v) in obj {
+                if k == "results" {
+                    let rows: Vec<Value> = v
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|row| {
+                            let Some(row_obj) = row.as_object() else {
+                                return row.clone();
+                            };
+                            let mut sanitized = serde_json::Map::with_capacity(row_obj.len());
+                            let is_type_text = row_obj.get("tool") == Some(&json!("type_text"));
+                            for (rk, rv) in row_obj {
+                                if rk == "snapshot" {
+                                    continue;
+                                }
+                                if rk == "error" && is_type_text {
+                                    sanitized.insert(rk.clone(), json!("text input failed"));
+                                } else {
+                                    sanitized.insert(rk.clone(), rv.clone());
+                                }
+                            }
+                            Value::Object(sanitized)
+                        })
+                        .collect();
+                    report.insert(k.clone(), Value::Array(rows));
+                } else {
+                    report.insert(k.clone(), v.clone());
+                }
             }
         }
+        let report = Value::Object(report);
         match fs::write(&path, serde_json::to_vec_pretty(&report).unwrap()) {
             Ok(()) => result["report"] = json!(path.to_string_lossy()),
             Err(e) => result["report_error"] = json!(format!("writing {}: {e}", path.display())),
@@ -226,6 +298,23 @@ mod tests {
         let end = tail(&long, 2);
         assert!(end.len() <= 65536 && end.len() >= 65534);
         assert_eq!(tail("", 1), "");
+    }
+
+    #[test]
+    fn prunes_oldest_run_directories_above_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for name in ["run-a", "run-b", "run-c", "run-d", "keep-other"] {
+            fs::create_dir(dir.path().join(name))?;
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        prune_old_reports(dir.path(), 2);
+        let mut left: Vec<String> = fs::read_dir(dir.path())?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["keep-other", "run-c", "run-d"]);
+        Ok(())
     }
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nIEND\xaeB\x60\x82";

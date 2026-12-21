@@ -3,10 +3,15 @@ use crate::proc::{self, OwnedChild};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, VecDeque},
     io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, SyncSender},
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, SyncSender},
+        Arc, Mutex, PoisonError,
+    },
     thread,
     time::Duration,
 };
@@ -102,13 +107,57 @@ pub fn app_path(path: &Path, _distro: Option<&str>) -> Result<String> {
     Ok(path.to_owned())
 }
 
-// Each worker has at most one outstanding request. Both writing stdin and
-// reading stdout can block, so keep both on the same deadline-bound worker.
+const MAX_TIMED_OUT_IDS: usize = 256;
+
+#[derive(Default)]
+struct Pending {
+    inflight: HashMap<u64, SyncSender<Result<Value>>>,
+    timed_out: VecDeque<u64>,
+}
+
+impl Pending {
+    fn record_timeout(&mut self, id: u64) {
+        self.inflight.remove(&id);
+        if self.timed_out.len() >= MAX_TIMED_OUT_IDS {
+            self.timed_out.pop_front();
+        }
+        self.timed_out.push_back(id);
+    }
+
+    fn take_timed_out(&mut self, id: u64) -> bool {
+        if let Some(pos) = self.timed_out.iter().position(|&x| x == id) {
+            self.timed_out.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn parse_frame(bytes: &[u8]) -> Result<Value> {
+    ensure!(
+        bytes.len() <= proc::LIMIT,
+        "local simulator response exceeds 32 MiB"
+    );
+    ensure!(
+        bytes.last() == Some(&b'\n'),
+        "local simulator disconnected mid-frame"
+    );
+    let frame: Value = serde_json::from_slice(bytes).context("invalid local RPC frame")?;
+    ensure!(
+        frame["jsonrpc"] == "2.0",
+        "invalid local simulator JSON-RPC version"
+    );
+    Ok(frame)
+}
+
+#[cfg(test)]
 struct Request {
     bytes: Vec<u8>,
     id: Option<u64>,
 }
 
+#[cfg(test)]
 fn exchange(input: &mut impl Write, output: &mut impl BufRead, req: Request) -> Result<Value> {
     input.write_all(&req.bytes)?;
     input.flush()?;
@@ -122,19 +171,7 @@ fn exchange(input: &mut impl Write, output: &mut impl BufRead, req: Request) -> 
             .by_ref()
             .take(proc::LIMIT as u64 + 1)
             .read_until(b'\n', &mut bytes)?;
-        ensure!(
-            bytes.len() <= proc::LIMIT,
-            "local simulator response exceeds 32 MiB"
-        );
-        ensure!(
-            bytes.last() == Some(&b'\n'),
-            "local simulator disconnected during request {id}"
-        );
-        let mut frame: Value = serde_json::from_slice(&bytes).context("invalid local RPC frame")?;
-        ensure!(
-            frame["jsonrpc"] == "2.0",
-            "invalid local simulator JSON-RPC version"
-        );
+        let mut frame = parse_frame(&bytes)?;
         if frame.get("id").is_none()
             && frame["method"]
                 .as_str()
@@ -155,6 +192,64 @@ fn exchange(input: &mut impl Write, output: &mut impl BufRead, req: Request) -> 
     bail!("excessive local simulator notifications")
 }
 
+fn pump_responses(mut output: impl BufRead, pending: &Mutex<Pending>, dead: &AtomicBool) {
+    let mut bytes = Vec::new();
+    let fail_reason = loop {
+        bytes.clear();
+        match output
+            .by_ref()
+            .take(proc::LIMIT as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+        {
+            Ok(0) => break "local simulator disconnected".to_owned(),
+            Ok(_) => {}
+            Err(e) => break format!("local simulator read error: {e}"),
+        }
+        let mut frame = match parse_frame(&bytes) {
+            Ok(f) => f,
+            Err(e) => break format!("{e:#}"),
+        };
+        if frame.get("id").is_none()
+            && frame["method"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("notifications/"))
+        {
+            continue;
+        }
+        let Some(id) = frame["id"].as_u64() else {
+            break "unexpected local simulator response id".to_owned();
+        };
+        let reply = if let Some(err) = frame.get("error") {
+            Err(anyhow::anyhow!(
+                "local simulator RPC error: {}",
+                diagnostic(&err["message"])
+            ))
+        } else if frame["result"].is_object() {
+            Ok(frame["result"].take())
+        } else {
+            Err(anyhow::anyhow!("invalid local simulator response"))
+        };
+        let sender = {
+            let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tx) = p.inflight.remove(&id) {
+                Some(tx)
+            } else if p.take_timed_out(id) {
+                None
+            } else {
+                break format!("unexpected local simulator response id {id}");
+            }
+        };
+        if let Some(tx) = sender {
+            let _ = tx.send(reply);
+        }
+    };
+    dead.store(true, Ordering::Release);
+    let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
+    for (_, tx) in p.inflight.drain() {
+        let _ = tx.send(Err(anyhow::anyhow!("{fail_reason}")));
+    }
+}
+
 pub fn diagnostic(text: &Value) -> String {
     text.as_str()
         .unwrap_or("missing error details")
@@ -163,11 +258,18 @@ pub fn diagnostic(text: &Value) -> String {
         .collect()
 }
 
+struct RpcInner {
+    child: Mutex<OwnedChild>,
+    stdin: Mutex<Option<ChildStdin>>,
+    pending: Mutex<Pending>,
+    dead: AtomicBool,
+    sequence: AtomicU64,
+}
+
+/// Concurrent, ID-routed JSON-RPC 2.0 client over a single local bridge process.
+/// Multiple phones can share one `Rpc` concurrently without serializing calls.
 pub struct Rpc {
-    child: OwnedChild,
-    send: Option<SyncSender<Request>>,
-    receive: Receiver<Result<Value>>,
-    sequence: u64,
+    inner: Arc<RpcInner>,
 }
 
 impl Rpc {
@@ -180,40 +282,67 @@ impl Rpc {
                 .spawn()
                 .context("starting simulator bridge")?,
         );
-        let mut input = child.child.stdin.take().context("local simulator stdin")?;
-        let mut output = BufReader::new(child.child.stdout.take().context("local simulator stdout")?);
-        let (send, requests) = mpsc::sync_channel(1);
-        let (replies, receive) = mpsc::sync_channel(1);
+        let input = child.child.stdin.take().context("local simulator stdin")?;
+        let output = BufReader::new(child.child.stdout.take().context("local simulator stdout")?);
+        let inner = Arc::new(RpcInner {
+            child: Mutex::new(child),
+            stdin: Mutex::new(Some(input)),
+            pending: Mutex::new(Pending::default()),
+            dead: AtomicBool::new(false),
+            sequence: AtomicU64::new(0),
+        });
+        let reader_inner = inner.clone();
         thread::Builder::new()
             .name("simulator-rpc".into())
             .spawn(move || {
-                for req in requests {
-                    let reply = exchange(&mut input, &mut output, req);
-                    let failed = reply.is_err();
-                    if replies.send(reply).is_err() || failed {
-                        break;
-                    }
-                }
+                pump_responses(output, &reader_inner.pending, &reader_inner.dead);
+                reader_inner
+                    .stdin
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                let _ = reader_inner
+                    .child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .child
+                    .kill();
             })?;
-        Ok(Self {
-            child,
-            send: Some(send),
-            receive,
-            sequence: 0,
-        })
+        Ok(Self { inner })
     }
-    pub fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        let send = self
-            .send
-            .as_ref()
-            .context("local simulator disconnected, start a new session")?;
+
+    pub fn is_dead(&self) -> bool {
+        self.inner.dead.load(Ordering::Acquire)
+    }
+
+    fn kill_bridge(&self) {
+        self.inner.dead.store(true, Ordering::Release);
+        self.inner
+            .stdin
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let _ = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .child
+            .kill();
+    }
+
+    pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        ensure!(
+            !self.is_dead(),
+            "local simulator disconnected, start a new session"
+        );
         let mut frame = json!({"jsonrpc":"2.0","method":method,"params":params});
         let id = if method.starts_with("notifications/") {
             None
         } else {
-            self.sequence += 1;
-            frame["id"] = json!(self.sequence);
-            Some(self.sequence)
+            let seq = self.inner.sequence.fetch_add(1, Ordering::AcqRel) + 1;
+            frame["id"] = json!(seq);
+            Some(seq)
         };
         let mut bytes = serde_json::to_vec(&frame)?;
         ensure!(
@@ -221,27 +350,92 @@ impl Rpc {
             "local simulator request exceeds 128 KiB"
         );
         bytes.push(b'\n');
-        send.try_send(Request { bytes, id })
-            .map_err(|_| anyhow::anyhow!("local RPC worker disconnected"))?;
-        let result = self
-            .receive
-            .recv_timeout(timeout)
-            .context("local RPC deadline exceeded or disconnected")
-            .and_then(|r| r);
-        if result.is_err() {
-            // A gesture or install may already have run. Never re-send it, or
-            // let a late response belong to the next command on this session.
-            self.send.take();
-            let _ = self.child.child.kill();
+
+        let rx = if let Some(seq) = id {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut pending = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            ensure!(
+                !self.is_dead(),
+                "local simulator disconnected, start a new session"
+            );
+            pending.inflight.insert(seq, tx);
+            Some(rx)
+        } else {
+            None
+        };
+
+        let write_result = {
+            let mut stdin = self
+                .inner
+                .stdin
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match stdin.as_mut() {
+                Some(w) => w.write_all(&bytes).and_then(|()| w.flush()),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "local simulator stdin closed",
+                )),
+            }
+        };
+        if let Err(err) = write_result {
+            if let Some(seq) = id {
+                self.inner
+                    .pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .inflight
+                    .remove(&seq);
+            }
+            self.kill_bridge();
+            return Err(err).context("sending local simulator RPC request");
         }
-        result
+
+        let Some(rx) = rx else {
+            return Ok(Value::Null);
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A gesture or install may already have run. Never re-send it,
+                // and track its ID so a late reply is discarded cleanly without
+                // disrupting concurrent phones sharing this bridge.
+                if let Some(seq) = id {
+                    self.inner
+                        .pending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .record_timeout(seq);
+                }
+                bail!("local RPC deadline exceeded")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("local RPC worker disconnected")
+            }
+        }
     }
 }
+
 impl Drop for Rpc {
     fn drop(&mut self) {
         // EOF lets the server release its leases. OwnedChild reaps it if stuck.
-        self.send.take();
-        let _ = self.child.child.wait_timeout(Duration::from_millis(750));
+        self.inner.dead.store(true, Ordering::Release);
+        self.inner
+            .stdin
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let _ = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .child
+            .wait_timeout(Duration::from_millis(750));
     }
 }
 
@@ -274,6 +468,35 @@ mod tests {
             assert!(exchange(&mut output, &mut invalid.as_bytes(), packet()).is_err());
             assert_eq!(output, b"gesture\n");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pump_routes_out_of_order_replies_and_ignores_late_timeouts() -> Result<()> {
+        let pending = Mutex::new(Pending::default());
+        let dead = AtomicBool::new(false);
+        let (tx1, rx1) = mpsc::sync_channel(1);
+        let (tx2, rx2) = mpsc::sync_channel(1);
+        let (tx3, rx3) = mpsc::sync_channel(1);
+        {
+            let mut p = pending.lock().unwrap();
+            p.inflight.insert(1, tx1);
+            p.inflight.insert(2, tx2);
+            p.inflight.insert(3, tx3);
+            // Simulate request 2 timing out before its late response arrives.
+            p.record_timeout(2);
+        }
+        let wire = concat!(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"phone\":\"mr-b\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"late\":true}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"phone\":\"mr-a\"}}\n",
+        );
+        pump_responses(wire.as_bytes(), &pending, &dead);
+        assert!(dead.load(Ordering::Acquire));
+        assert_eq!(rx3.recv()??["phone"], "mr-b");
+        assert_eq!(rx1.recv()??["phone"], "mr-a");
+        assert!(rx2.try_recv().is_err());
         Ok(())
     }
 

@@ -149,18 +149,17 @@ struct Job {
 }
 
 impl Job {
-    fn boots_vm(&self) -> bool {
-        matches!(
-            self.request["params"]["name"].as_str(),
-            Some("start_android" | "start_pair" | "start_ios")
-        )
-    }
-
-    #[cfg(test)]
     fn boots_android(&self) -> bool {
         matches!(
             self.request["params"]["name"].as_str(),
             Some("start_android" | "start_pair")
+        )
+    }
+
+    fn boots_ios(&self) -> bool {
+        matches!(
+            self.request["params"]["name"].as_str(),
+            Some("start_ios" | "boot_vphone" | "start_pair")
         )
     }
 
@@ -173,7 +172,7 @@ impl Job {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .take(8)
+                .take(64)
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect(),
@@ -193,27 +192,43 @@ impl Job {
     }
 }
 
-const MAX_PENDING: usize = 32;
+const MAX_PENDING: usize = 64;
 
 #[derive(Default)]
 struct Queue {
     pending: VecDeque<Job>,
     busy: HashSet<String>,
-    booting: usize,
+    booting_android: usize,
+    booting_ios: usize,
     boot_limit: usize,
+    ios_boot_limit: usize,
     eof: bool,
     failure: Option<anyhow::Error>,
 }
 
 impl Queue {
+    fn ios_limit(&self) -> usize {
+        if self.ios_boot_limit == 0 {
+            self.boot_limit.max(2)
+        } else {
+            self.ios_boot_limit
+        }
+    }
+
     // A queued matrix reserves its place on *all* its targets. Never park
     // workers on a hot target while another target has work ready.
+    // Separate Android and iOS boot budgets so an x86Sim/vPhone start never
+    // blocks behind a slow Android emulator cold boot.
     fn next_ready(&mut self) -> Option<Job> {
         let mut blocked = HashSet::new();
+        let ios_lim = self.ios_limit();
         let index = self.pending.iter().position(|job| {
             // Waiting boots must not consume the workers needed to interact
             // with phones that are already running.
-            if (job.boots_vm() && self.booting >= self.boot_limit)
+            let android_blocked = job.boots_android() && self.booting_android >= self.boot_limit;
+            let ios_blocked = job.boots_ios() && self.booting_ios >= ios_lim;
+            if android_blocked
+                || ios_blocked
                 || job
                     .targets
                     .iter()
@@ -226,7 +241,8 @@ impl Queue {
             }
         })?;
         let job = self.pending.remove(index)?;
-        self.booting += usize::from(job.boots_vm());
+        self.booting_android += usize::from(job.boots_android());
+        self.booting_ios += usize::from(job.boots_ios());
         self.busy.extend(job.targets.iter().cloned());
         Some(job)
     }
@@ -256,12 +272,14 @@ impl Pool {
                 self.changed.notify_all();
             }
             drop(queue);
-            let boot = job.boots_vm();
+            let boot_android = job.boots_android();
+            let boot_ios = job.boots_ios();
             let result = handle(Some(call), job.request)
                 .map(Response::send)
                 .transpose();
             queue = self.queue.lock().unwrap();
-            queue.booting -= usize::from(boot);
+            queue.booting_android -= usize::from(boot_android);
+            queue.booting_ios -= usize::from(boot_ios);
             for key in job.targets {
                 queue.busy.remove(&key);
             }
@@ -314,13 +332,25 @@ impl Pool {
 }
 
 pub fn serve(call: &Dispatch<'_>) -> Result<()> {
+    let default_workers = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 16);
     let count = std::env::var("MOBILE_MCP_WORKERS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(4)
+        .unwrap_or(default_workers)
         .clamp(1, 32);
     let pool = Arc::new(Pool::default());
-    pool.queue.lock().unwrap().boot_limit = crate::android::boot_parallelism().unwrap_or(1);
+    {
+        let mut q = pool.queue.lock().unwrap();
+        q.boot_limit = crate::android::boot_parallelism().unwrap_or(1);
+        q.ios_boot_limit = std::env::var("MOBILE_IOS_BOOT_WORKERS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or_else(|| (default_workers / 2).clamp(2, 4))
+            .clamp(1, 16);
+    }
     // A client can close stdout while keeping stdin open. Let the worker
     // failure terminate the session even if the reader is still in read().
     let input = pool.clone();
@@ -441,7 +471,8 @@ mod tests {
             ));
         }
         assert_eq!(q.next_ready().unwrap().targets, ["android", "sim"]);
-        assert_eq!(q.booting, 1);
+        assert_eq!(q.booting_android, 1);
+        assert_eq!(q.booting_ios, 1);
         assert_eq!(q.next_ready().unwrap().targets, ["another"]);
         assert!(q.next_ready().is_none());
     }
@@ -449,6 +480,7 @@ mod tests {
     fn queued_boot_leaves_a_worker_free_for_active_devices() {
         let mut q = Queue {
             boot_limit: 1,
+            ios_boot_limit: 2,
             ..Queue::default()
         };
         for (name, target) in [
@@ -456,6 +488,7 @@ mod tests {
             ("start_android", "b"),
             ("screenshot", "b"),
             ("tap", "c"),
+            ("start_ios", "ios-1"),
         ] {
             q.pending.push_back(Job::new(
                 json!({"params":{"name":name,"arguments":{"target":target}}}),
@@ -463,8 +496,10 @@ mod tests {
         }
         assert_eq!(q.next_ready().unwrap().targets, ["a"]);
         assert_eq!(q.next_ready().unwrap().targets, ["c"]);
+        // iOS start runs concurrently without waiting behind the Android boot slot.
+        assert_eq!(q.next_ready().unwrap().targets, ["ios-1"]);
         assert!(q.next_ready().is_none());
-        q.booting = 0;
+        q.booting_android = 0;
         assert!(q.next_ready().unwrap().boots_android());
         assert!(q.next_ready().is_none());
     }

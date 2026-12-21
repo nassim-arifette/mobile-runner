@@ -6,6 +6,7 @@ mod build_ios;
 mod capture;
 mod evidence;
 mod fleet;
+mod hash;
 mod isim;
 mod linux_engine;
 mod local_rpc;

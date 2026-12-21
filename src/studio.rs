@@ -65,7 +65,7 @@ fn joined_timeout(name: &str, args: &Value) -> Duration {
             if let (Some(targets), Some(steps)) =
                 (args["targets"].as_array(), args["steps"].as_array())
             {
-                for target in targets.iter().take(8) {
+                for target in targets.iter().take(64) {
                     let mut total = Duration::ZERO;
                     for step in steps.iter().take(100) {
                         if step["name"] == "wait_ready"
@@ -433,6 +433,72 @@ fn route(
                 "application/json",
                 serde_json::to_vec_pretty(&cfg).unwrap(),
             );
+        }
+        if req.method() == &Method::Post && req.url() == "/artifacts" {
+            let ext = get("X-Mobile-Ext").unwrap_or("apk").to_ascii_lowercase();
+            if !matches!(ext.as_str(), "apk" | "ipa") {
+                return send(
+                    req,
+                    400,
+                    "text/plain; charset=utf-8",
+                    b"Only .apk or .ipa files are supported".to_vec(),
+                );
+            }
+            let Some(slot) = CallSlot::take(desk) else {
+                return send(req, 503, TEXT, b"Studio is busy, retry later".to_vec());
+            };
+            let _ = thread::Builder::new()
+                .name("studio-artifact".into())
+                .spawn(move || {
+                    let _slot = slot;
+                    let mut req = req;
+                    let result = (|| -> Result<Value> {
+                        const MAX: u64 = 256 * 1024 * 1024;
+                        let expected = req.body_length().map(|len| len as u64);
+                        anyhow::ensure!(
+                            expected.is_none_or(|len| len <= MAX),
+                            "upload exceeds 256 MiB"
+                        );
+                        let dir = crate::proc::home().join("artifacts");
+                        std::fs::create_dir_all(&dir)?;
+                        let mut tmp = tempfile::Builder::new()
+                            .prefix(".artifact-")
+                            .suffix(&format!(".{ext}"))
+                            .tempfile_in(&dir)?;
+                        let (bytes, sha256) =
+                            crate::hash::copy_and_hash(req.as_reader(), tmp.as_file_mut(), MAX)?;
+                        anyhow::ensure!(
+                            expected.is_none_or(|len| len == bytes),
+                            "incomplete upload"
+                        );
+                        let final_path = dir.join(format!("{sha256}.{ext}"));
+                        let deduplicated = if final_path.is_file() {
+                            drop(tmp);
+                            true
+                        } else {
+                            match tmp.persist_noclobber(&final_path) {
+                                Ok(_) => false,
+                                Err(e) if final_path.is_file() => {
+                                    drop(e);
+                                    true
+                                }
+                                Err(e) => return Err(e.error.into()),
+                            }
+                        };
+                        Ok(json!({
+                            "ok": true,
+                            "sha256": sha256,
+                            "path": final_path.to_string_lossy(),
+                            "bytes": bytes,
+                            "deduplicated": deduplicated,
+                        }))
+                    })();
+                    match result {
+                        Ok(val) => send(req, 200, "application/json", val.to_string().into_bytes()),
+                        Err(e) => send(req, 400, TEXT, format!("{e:#}").into_bytes()),
+                    }
+                });
+            return;
         }
         if req.method() == &Method::Post && req.url() == "/upload" {
             let target = match upload_target(get("X-Mobile-Target-Uri"), get("X-Mobile-Target")) {
@@ -2420,13 +2486,13 @@ fn keep_awake_response(
 const MIB: u64 = 1024 * 1024;
 
 /// Memory in MiB. A value the host cannot report is `null`.
-#[derive(Serialize, Default, Debug, PartialEq)]
-struct Memory {
-    total_mib: Option<u64>,
-    available_mib: Option<u64>,
+#[derive(Serialize, Default, Debug, PartialEq, Clone, Copy)]
+pub(crate) struct Memory {
+    pub(crate) total_mib: Option<u64>,
+    pub(crate) available_mib: Option<u64>,
     /// Windows: the commit limit (RAM plus page files) and what is left of it.
-    commit_limit_mib: Option<u64>,
-    commit_available_mib: Option<u64>,
+    pub(crate) commit_limit_mib: Option<u64>,
+    pub(crate) commit_available_mib: Option<u64>,
 }
 
 /// `GET /host`: memory headroom, Studio's boot queue and the idle pause.
@@ -2443,7 +2509,7 @@ fn host_response(method: &Method, desk: &Desk) -> (u16, &'static str, Vec<u8>) {
 
 /// Every branch compiles on every host, so each parser is type-checked and
 /// tested everywhere.
-fn memory() -> Memory {
+pub(crate) fn memory() -> Memory {
     if cfg!(windows) {
         windows_memory()
     } else if cfg!(target_os = "linux") {
@@ -7033,5 +7099,49 @@ mod tests {
             line.split_once(" saved in ").unwrap().1,
             path.display().to_string()
         );
+    }
+
+    #[test]
+    fn artifacts_endpoint_deduplicates_identical_uploads_by_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let fleet = Fleet::default();
+        let desk = Arc::new(Desk::new(fleet.clone()));
+        let (host, token) = serve_studio(dir.path(), desk, fleet);
+        let auth = ("X-Mobile-Token", token.as_str());
+        // Unsupported extension is rejected up front.
+        assert_eq!(
+            http(&host, "POST", "/artifacts", &[auth, ("X-Mobile-Ext", "exe")], "bad").0,
+            400
+        );
+        // Unique payload per test run so prior test runs in home/artifacts don't collide.
+        let payload = format!("FAKE-APK-TRACK-M2-{}-{}", std::process::id(), now_ms());
+        let (s1, b1) = http(
+            &host,
+            "POST",
+            "/artifacts",
+            &[auth, ("X-Mobile-Ext", "apk")],
+            &payload,
+        );
+        assert_eq!(s1, 200, "{b1}");
+        let v1: Value = serde_json::from_str(&b1).unwrap();
+        assert_eq!(v1["ok"], true);
+        assert_eq!(v1["deduplicated"], false);
+        assert_eq!(v1["bytes"], payload.len());
+        let path1 = v1["path"].as_str().unwrap().to_owned();
+        assert!(std::path::Path::new(&path1).is_file());
+
+        let (s2, b2) = http(
+            &host,
+            "POST",
+            "/artifacts",
+            &[auth, ("X-Mobile-Ext", "apk")],
+            &payload,
+        );
+        assert_eq!(s2, 200, "{b2}");
+        let v2: Value = serde_json::from_str(&b2).unwrap();
+        assert_eq!(v2["deduplicated"], true);
+        assert_eq!(v2["sha256"], v1["sha256"]);
+        assert_eq!(v2["path"], v1["path"]);
+        let _ = std::fs::remove_file(&path1);
     }
 }

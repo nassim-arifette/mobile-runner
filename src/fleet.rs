@@ -12,7 +12,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -540,6 +540,124 @@ fn check_owners(watch: &Watch, target: &str, devices: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Maximum active (unpaused) VM/simulator sessions allowed concurrently before
+/// transparent LRU auto-pause kicks in (`MOBILE_MAX_ACTIVE_VMS`).
+/// `0` disables LRU budget eviction; otherwise defaults to host RAM / 2.5 GiB (clamped 2..=16).
+pub fn active_vm_budget() -> usize {
+    if let Ok(raw) = std::env::var("MOBILE_MAX_ACTIVE_VMS") {
+        if let Ok(val) = raw.trim().parse::<usize>() {
+            return if val == 0 {
+                usize::MAX
+            } else {
+                val.clamp(1, 64)
+            };
+        }
+    }
+    active_vm_budget_for(&crate::studio::memory())
+}
+
+fn active_vm_budget_for(mem: &crate::studio::Memory) -> usize {
+    match mem.total_mib {
+        Some(total) if total > 0 => ((total / 2500) as usize).clamp(2, 16),
+        _ => 4,
+    }
+}
+
+fn host_under_memory_pressure(mem: &crate::studio::Memory) -> bool {
+    if let (Some(total), Some(avail)) = (mem.total_mib, mem.available_mib) {
+        let floor = (total / 5).clamp(1024, 3072);
+        if avail < floor {
+            return true;
+        }
+    }
+    if let Some(commit_avail) = mem.commit_available_mib {
+        if commit_avail < 1536 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Bounded concurrency gate for large `run_matrix` waves (`1..=64` targets)
+/// so at most `limit` targets stay actively awake simultaneously.
+struct WaveGate {
+    state: Mutex<usize>,
+    ready: Condvar,
+}
+
+impl WaveGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            state: Mutex::new(limit.max(1)),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> WavePermit<'_> {
+        let mut avail = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while *avail == 0 {
+            avail = self
+                .ready
+                .wait(avail)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *avail -= 1;
+        WavePermit(self)
+    }
+}
+
+struct WavePermit<'a>(&'a WaveGate);
+
+impl Drop for WavePermit<'_> {
+    fn drop(&mut self) {
+        let mut avail = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *avail += 1;
+        self.0.ready.notify_one();
+    }
+}
+
+/// One parallel pass of the idle monitor. Skips targets kept awake and busy
+/// runners, pauses eligible idle devices concurrently so slow ADB/QMP/x86Sim
+/// pause operations do not serialize across a large fleet, and marks asleep.
+fn sweep_parallel(
+    slots: &Slots,
+    watch: &Mutex<Watch>,
+    pause: impl Fn(&str, &mut Runner) -> bool + Sync,
+    wake: impl Fn(&mut Runner) + Sync,
+) {
+    let entries: Vec<_> = slots
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(name, slot)| (name.clone(), slot.clone()))
+        .collect();
+    if entries.len() <= 1 {
+        sweep(slots, watch, |n, r| pause(n, r), |r| wake(r));
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (name, slot) in entries {
+            let pause = &pause;
+            let wake = &wake;
+            scope.spawn(move || {
+                let Ok(mut runner) = slot.try_lock() else {
+                    return;
+                };
+                if lock_watch(watch).awake.contains(&name) || !pause(&name, &mut runner) {
+                    return;
+                }
+                let mut w = lock_watch(watch);
+                if w.awake.contains(&name) {
+                    drop(w);
+                    wake(&mut runner);
+                } else {
+                    w.asleep.insert(name);
+                }
+            });
+        }
+    });
+}
+
 /// Seconds without a call before the idle monitor pauses a device, from
 /// `MOBILE_IDLE_PAUSE_SECS`. Defaults to 20. 0 turns the monitor off.
 pub fn idle_pause_secs() -> u64 {
@@ -609,7 +727,7 @@ pub fn catalog() -> Value {
     }
     tools.push(json!({"name":"sessions","description":"List live and busy sessions by target name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     tools.push(json!({"name":"start_pair","description":"Boot Android and iOS on this computer. By default they start in parallel. Set stagger_boot to true to start Android first. Targets default to android and ios. Pass ios.path for vphone, ios.x86sim for an x86Sim phone or ios.udid for Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A successful session stays open if the other fails. Retry only the failed side.","inputSchema":schemars::schema_for!(Pair)}));
-    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–8 active targets. Supported steps include wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use the only field to restrict a step to specific targets. Each target must have at least one applicable step. Stops each target at its first failure. Add an empty snapshot object for a compact view of each successful target. Set evidence.when to failure or always to save local PNGs and a step report. Set evidence.logs to true only for trusted test devices.","inputSchema":schemars::schema_for!(Matrix)}));
+    tools.push(json!({"name":"run_matrix","description":"Run ordered steps in parallel on 1–64 active targets (automatically wave-scheduled within the active VM budget). Supported steps include wait_ready, install, launch, tap, swipe, tap_element, wait_for, type_text and press_key. Use the only field to restrict a step to specific targets. Each target must have at least one applicable step. Stops each target at its first failure. Add an empty snapshot object for a compact view of each successful target. Set evidence.when to failure or always to save local PNGs and a step report. Set evidence.logs to true only for trusted test devices.","inputSchema":schemars::schema_for!(Matrix)}));
     json!(tools)
 }
 impl Matrix {
@@ -707,8 +825,8 @@ impl Fleet {
     }
     fn matrix(&self, m: Matrix, gate: Option<&Gate>) -> Result<Reply> {
         ensure!(
-            (1..=8).contains(&m.targets.len()) && (1..=100).contains(&m.steps.len()),
-            "use 1–8 targets and 1–100 steps"
+            (1..=64).contains(&m.targets.len()) && (1..=100).contains(&m.steps.len()),
+            "use 1–64 targets and 1–100 steps"
         );
         ensure!(
             m.targets
@@ -791,13 +909,18 @@ impl Fleet {
             watch.runs += 1;
             watch.runs
         };
+        let wave_cap = active_vm_budget().clamp(1, 64);
+        let windowed = targets.len() > wave_cap;
+        let wave_gate = WaveGate::new(wave_cap);
         let results = std::thread::scope(|scope| {
             let jobs = targets
                 .into_iter()
                 .enumerate()
                 .map(|(i, (name, slot))| {
-                    let (matrix, report) = (&m, &report);
+                    let (matrix, report, wave_gate) = (&m, &report, &wave_gate);
                     scope.spawn(move || {
+                        let _permit = wave_gate.acquire();
+                        self.enforce_active_budget(name, true);
                         let mut runner = slot.lock().unwrap();
                         // The target may have been taken over while this
                         // thread waited for the device. A refused target
@@ -825,8 +948,20 @@ impl Fleet {
                             report.collect(&mut runner, options, i + 1, &mut row);
                         }
                         tracker.finish(row["ok"] == true);
-                        // The steps resumed a device the idle monitor paused.
-                        if !runner.is_paused() {
+                        // In a windowed matrix (> active budget), immediately
+                        // pause completed targets unless kept awake so the next
+                        // wave reuses their host RAM/VRAM slot without OOM.
+                        if windowed && !runner.is_paused() && !self.watch().awake.contains(name.as_str()) {
+                            if runner.pause_for_budget() {
+                                let mut w = self.watch();
+                                if w.awake.contains(name.as_str()) {
+                                    drop(w);
+                                    let _ = runner.resume_if_paused();
+                                } else {
+                                    w.asleep.insert(name.to_owned());
+                                }
+                            }
+                        } else if !runner.is_paused() {
                             self.watch().asleep.remove(name.as_str());
                         }
                         row
@@ -908,17 +1043,16 @@ impl Fleet {
             watch.sessions.clear();
         }
         let slots = std::mem::take(&mut *self.0.lock().unwrap());
-        // One slow emulator shutdown must not keep every other VM running.
+        // Close every slot concurrently so one slow emulator shutdown never
+        // delays the rest of a 16-64 device fleet.
         let slots: Vec<_> = slots.into_values().collect();
-        for group in slots.chunks(4) {
-            std::thread::scope(|scope| {
-                for runner in group {
-                    scope.spawn(move || {
-                        let _ = runner.lock().unwrap().close();
-                    });
-                }
-            });
-        }
+        std::thread::scope(|scope| {
+            for runner in &slots {
+                scope.spawn(move || {
+                    let _ = runner.lock().unwrap().close();
+                });
+            }
+        });
     }
     pub fn monitor_idle(&self) {
         let idle_secs = idle_pause_secs();
@@ -932,7 +1066,7 @@ impl Fleet {
             let (Some(sessions), Some(watch)) = (sessions.upgrade(), watch.upgrade()) else {
                 break;
             };
-            sweep(
+            sweep_parallel(
                 &sessions,
                 &watch,
                 |_, runner| runner.pause_if_idle(max_idle),
@@ -941,6 +1075,113 @@ impl Fleet {
                 },
             );
         });
+    }
+
+    /// Transparent LRU active-set admission: before starting or waking `exclude`,
+    /// if active unpaused VMs would exceed `active_vm_budget()` (or host RAM is
+    /// below safety headroom), pause the least-recently-used non-busy, non-awake
+    /// runners using only `try_lock` (strictly deadlock-free).
+    fn enforce_active_budget(&self, exclude: &str, starting_or_waking: bool) {
+        let budget = active_vm_budget();
+        let pressure = host_under_memory_pressure(&crate::studio::memory());
+        self.evict_lru_with(
+            exclude,
+            starting_or_waking,
+            budget,
+            pressure,
+            |runner| runner.pause_for_budget(),
+            |runner| {
+                let _ = runner.resume_if_paused();
+            },
+        );
+    }
+
+    fn evict_lru_with(
+        &self,
+        exclude: &str,
+        starting_or_waking: bool,
+        budget: usize,
+        pressure: bool,
+        pause: impl Fn(&mut Runner) -> bool + Sync,
+        wake: impl Fn(&mut Runner) + Sync,
+    ) -> usize {
+        if budget == usize::MAX && !pressure {
+            return 0;
+        }
+        let entries: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name.as_str() != exclude)
+            .map(|(name, slot)| (name.clone(), slot.clone()))
+            .collect();
+        if entries.is_empty() {
+            return 0;
+        }
+        let awake = self.watch().awake.clone();
+        let mut active_other = 0usize;
+        let mut candidates: Vec<(Instant, String, Arc<Mutex<Runner>>)> = Vec::new();
+        for (name, slot) in entries {
+            match slot.try_lock() {
+                Ok(runner) => {
+                    if runner.engine().is_some() && !runner.is_paused() {
+                        active_other += 1;
+                        if !awake.contains(&name) {
+                            candidates.push((runner.last_active(), name, slot.clone()));
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Busy runners count toward active host load, never evicted.
+                    active_other += 1;
+                }
+            }
+        }
+        let needed = active_other + usize::from(starting_or_waking);
+        let over_budget = needed.saturating_sub(budget);
+        let to_evict = if over_budget > 0 {
+            over_budget
+        } else if pressure && starting_or_waking && !candidates.is_empty() {
+            1
+        } else {
+            0
+        };
+        if to_evict == 0 || candidates.is_empty() {
+            return 0;
+        }
+        // Oldest last_active first.
+        candidates.sort_by_key(|(last, _, _)| *last);
+        let victims: Vec<_> = candidates.into_iter().take(to_evict).collect();
+        let watch = &self.2;
+        let pause = &pause;
+        let wake = &wake;
+        let paused_count = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for (_, name, slot) in victims {
+                let paused_count = &paused_count;
+                scope.spawn(move || {
+                    let Ok(mut runner) = slot.try_lock() else {
+                        return;
+                    };
+                    if lock_watch(watch).awake.contains(&name) || runner.is_paused() {
+                        return;
+                    }
+                    if !pause(&mut runner) {
+                        return;
+                    }
+                    let mut w = lock_watch(watch);
+                    if w.awake.contains(&name) {
+                        drop(w);
+                        wake(&mut runner);
+                    } else {
+                        w.asleep.insert(name);
+                        paused_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        paused_count.load(Ordering::Relaxed)
     }
 
     /// Lets the idle monitor pause `target` again (`on: false`), or stops it
@@ -1224,6 +1465,13 @@ impl Fleet {
         // earlier call held it. Never boot a guest into a detached slot.
         ensure!(!self.1.load(Ordering::Acquire), "runner is shutting down");
         let start = STARTS.contains(&name);
+        let interactive = !matches!(
+            name,
+            "pause_device" | "pause_vphone" | "stop"
+        );
+        if (start && runner.engine().is_none()) || (interactive && runner.is_paused()) {
+            self.enforce_active_budget(key, true);
+        }
         if start && runner.engine().is_none() {
             // A new session: Keep awake, the idle mark and manual control of
             // an earlier session on this name never carry over.
@@ -2341,5 +2589,86 @@ mod tests {
             (&row["paused"], &row["sleeping"]),
             (&json!(true), &json!(false))
         );
+    }
+
+    #[test]
+    fn lru_active_budget_evicts_oldest_non_awake_idle_targets() {
+        let fleet = Fleet::default();
+        let now = Instant::now();
+        let make = |serial: &str, age_secs: u64| {
+            let mut r = android(serial, false, false);
+            r.set_last_active(now.checked_sub(Duration::from_secs(age_secs)).unwrap_or(now));
+            r
+        };
+        fleet.test_runner("oldest", make("emulator-5554", 120));
+        fleet.test_runner("awake", make("emulator-5556", 200));
+        fleet.test_runner("mid", make("emulator-5558", 60));
+        fleet.test_runner("recent", make("emulator-5560", 5));
+        let busy_slot = fleet.test_runner("busy", make("emulator-5562", 300));
+        let _held = busy_slot.lock().unwrap();
+        fleet.watch().awake.insert("awake".into());
+
+        // 5 active others + 1 starting = 6; budget = 4 -> must evict 2 oldest
+        // eligible idle targets ("oldest" and "mid"), skipping "awake" & "busy".
+        let evicted = Mutex::new(Vec::<String>::new());
+        let count = fleet.evict_lru_with(
+            "incoming",
+            true,
+            4,
+            false,
+            |runner| {
+                evicted.lock().unwrap().push(runner.serial().unwrap());
+                true
+            },
+            |_| {},
+        );
+        assert_eq!(count, 2);
+        let mut names = evicted.into_inner().unwrap();
+        names.sort();
+        assert_eq!(names, vec!["emulator-5554", "emulator-5558"]);
+        assert!(fleet.watch().asleep.contains("oldest"));
+        assert!(fleet.watch().asleep.contains("mid"));
+        assert!(!fleet.watch().asleep.contains("awake"));
+        assert!(!fleet.watch().asleep.contains("busy"));
+        assert!(!fleet.watch().asleep.contains("recent"));
+    }
+
+    #[test]
+    fn host_memory_pressure_and_budget_sizing() {
+        let low = crate::studio::Memory {
+            total_mib: Some(16_384),
+            available_mib: Some(1500),
+            commit_limit_mib: None,
+            commit_available_mib: None,
+        };
+        assert!(host_under_memory_pressure(&low));
+        assert_eq!(active_vm_budget_for(&low), 6);
+
+        let healthy = crate::studio::Memory {
+            total_mib: Some(32_768),
+            available_mib: Some(16_000),
+            commit_limit_mib: Some(40_000),
+            commit_available_mib: Some(16_000),
+        };
+        assert!(!host_under_memory_pressure(&healthy));
+        assert_eq!(active_vm_budget_for(&healthy), 13);
+    }
+
+    #[test]
+    fn run_matrix_accepts_more_than_eight_targets_with_wave_gating() {
+        let fleet = Fleet::default();
+        let targets: Vec<String> = (1..=12).map(|i| format!("t-{i}")).collect();
+        for t in &targets {
+            fleet.test_slot(t);
+        }
+        let args = json!({
+            "targets": targets,
+            "steps": [{"name": "tap", "arguments": {"x": 1, "y": 2}}]
+        });
+        let Ok(Reply::Text(text)) = fleet.call("run_matrix", args) else {
+            panic!("run_matrix must accept 12 targets");
+        };
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(reply["results"].as_array().unwrap().len(), 12);
     }
 }

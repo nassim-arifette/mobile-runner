@@ -435,8 +435,8 @@ impl UiReader {
         let mut data = self.begin(timeout)?;
         let mut header = [6u8; 5];
         header[1..5].copy_from_slice(&(raw.len() as i32).to_be_bytes());
-        data.socket.write_all(&header)?;
-        data.socket.write_all(raw)?;
+        // Keep the command and its bounded UTF-8 argument in one ADB write.
+        data.socket.write_all(&[&header[..], raw].concat())?;
         let mut reply = [0];
         data.receive(&mut reply)
             .context("instrumented text delivery unknown")?;
@@ -465,8 +465,7 @@ impl UiReader {
         let mut header = [7u8; 9];
         header[1..5].copy_from_slice(&ms.to_be_bytes());
         header[5..9].copy_from_slice(&(raw.len() as i32).to_be_bytes());
-        data.socket.write_all(&header)?;
-        data.socket.write_all(raw)?;
+        data.socket.write_all(&[&header[..], raw].concat())?;
         let mut status = [0u8; 1];
         data.receive(&mut status)
             .context("event-driven wait_for response interrupted")?;
@@ -495,8 +494,7 @@ impl UiReader {
         let mut data = self.begin(timeout)?;
         let mut header = [8u8; 5];
         header[1..5].copy_from_slice(&(raw.len() as i32).to_be_bytes());
-        data.socket.write_all(&header)?;
-        data.socket.write_all(raw)?;
+        data.socket.write_all(&[&header[..], raw].concat())?;
         let mut status = [0u8; 1];
         data.receive(&mut status)
             .context("instrumented tap_exact delivery unknown")?;

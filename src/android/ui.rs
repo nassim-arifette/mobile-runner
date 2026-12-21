@@ -131,7 +131,7 @@ impl Android {
 
     fn raw_screencap_rgb(&mut self, timeout: Duration) -> Result<(u32, u32, Vec<u8>)> {
         let raw = self.execute(&["exec-out", "screencap"], timeout)?;
-        decode_raw_screencap_rgb(&raw)
+        decode_raw_screencap_rgb(raw)
     }
 
     /// Capture raw RGB pixels when possible so Studio previews can hash and
@@ -211,7 +211,7 @@ impl Android {
 
 /// Decode Android's raw `screencap` (no `-p`) RGBA8888 output (12- or 16-byte header)
 /// into tight RGB24 pixels, rejecting fully transparent transition frames.
-fn decode_raw_screencap_rgb(raw: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+fn decode_raw_screencap_rgb(mut raw: Vec<u8>) -> Result<(u32, u32, Vec<u8>)> {
     ensure!(raw.len() >= 16, "raw screencap header too short");
     let w = u32::from_le_bytes(raw[0..4].try_into().unwrap());
     let h = u32::from_le_bytes(raw[4..8].try_into().unwrap());
@@ -232,23 +232,16 @@ fn decode_raw_screencap_rgb(raw: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
             raw.len()
         );
     };
-    let rgba = &raw[header_len..];
-    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    // Drop the header and alpha in place. The three-byte write always ends
+    // before the next four-byte read, even at the first pixel.
     let mut any_opaque = false;
-    for px in rgba.as_chunks::<4>().0 {
-        any_opaque |= px[3] != 0;
-        rgb.push(px[0]);
-        rgb.push(px[1]);
-        rgb.push(px[2]);
+    for (i, start) in (header_len..raw.len()).step_by(4).enumerate() {
+        any_opaque |= raw[start + 3] != 0;
+        raw.copy_within(start..start + 3, i * 3);
     }
     ensure!(any_opaque, "raw screencap frame is fully transparent");
-    Ok((w, h, rgb))
-}
-
-#[cfg(test)]
-fn encode_raw_screencap(raw: &[u8]) -> Result<Vec<u8>> {
-    let (w, h, rgb) = decode_raw_screencap_rgb(raw)?;
-    crate::capture::encode(w, h, &rgb)
+    raw.truncate(px_bytes / 4 * 3);
+    Ok((w, h, raw))
 }
 
 // Waits and taps must agree about which duplicate is first. Never pass a
@@ -432,7 +425,11 @@ mod tests {
                 raw.extend_from_slice(&0u32.to_le_bytes());
             }
             raw.extend_from_slice(&[255, 0, 0, 255, 0, 255, 0, 255]);
-            let png = encode_raw_screencap(&raw)?;
+            let allocation = raw.as_ptr();
+            let (w, h, rgb) = decode_raw_screencap_rgb(raw)?;
+            assert_eq!(rgb.as_ptr(), allocation);
+            assert_eq!(rgb, [255, 0, 0, 0, 255, 0]);
+            let png = crate::capture::encode(w, h, &rgb)?;
             crate::android_png::validate(&png)?;
         }
         // Fully transparent frame must be rejected (matches android_png::validate).
@@ -442,7 +439,9 @@ mod tests {
         empty.extend_from_slice(&1u32.to_le_bytes());
         empty.extend_from_slice(&0u32.to_le_bytes());
         empty.extend_from_slice(&[0u8; 8]);
-        assert!(encode_raw_screencap(&empty).is_err());
+        assert!(decode_raw_screencap_rgb(empty.clone()).is_err());
+        empty.pop();
+        assert!(decode_raw_screencap_rgb(empty).is_err());
         Ok(())
     }
 }

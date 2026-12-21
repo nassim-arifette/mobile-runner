@@ -22,7 +22,6 @@ import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -41,9 +40,9 @@ public final class Reader extends Instrumentation {
     private final Point screen = new Point();
     private final Rect bounds = new Rect();
     private final StringBuilder boundsText = new StringBuilder(32);
-    private final ByteArrayOutputStream xmlOut = new ByteArrayOutputStream(8192);
-    private final ByteArrayOutputStream pngOut = new ByteArrayOutputStream(32768);
-    private int[] pxBuf = new int[0];
+    private final ReaderReply xmlOut = new ReaderReply();
+    private final ReaderReply pngOut = new ReaderReply();
+    private int[] pxBuf;
     private int nodes;
     private int characters;
 
@@ -143,11 +142,9 @@ public final class Reader extends Instrumentation {
                     if (timeoutMs < 0 || timeoutMs > 120000 || len <= 0 || len > 4096) return "done";
                     byte[] raw = new byte[len];
                     in.readFully(raw);
-                    byte[] xml = waitForExact(ui, new String(raw, StandardCharsets.UTF_8), timeoutMs);
+                    ReaderReply xml = waitForExact(ui, new String(raw, StandardCharsets.UTF_8), timeoutMs);
                     if (xml != null) {
-                        out.writeByte(1);
-                        out.writeInt(xml.length);
-                        out.write(xml);
+                        xml.writeXml(out, true);
                     } else {
                         out.writeByte(0);
                     }
@@ -179,9 +176,9 @@ public final class Reader extends Instrumentation {
                     continue;
                 }
                 if (command != 1 && !(fastPoll && command == 2)) return "done";
-                byte[] xml = snapshot(ui, command == 1);
-                out.writeInt(xml.length);
-                out.write(xml);
+                ReaderReply xml = snapshot(ui, command == 1);
+                if (xml == null) out.writeInt(0);
+                else xml.writeXml(out, false);
                 out.flush();
             }
         }
@@ -274,7 +271,7 @@ public final class Reader extends Instrumentation {
 
     private boolean findExactVisible(AccessibilityNodeInfo node, String label, Rect outBounds, int depth) {
         if (node == null || depth > 96) return false;
-        Rect r = new Rect();
+        Rect r = bounds;
         node.getBoundsInScreen(r);
         boolean visible = node.isVisibleToUser() && r.intersect(0, 0, screen.x, screen.y);
         if (visible && nodeMatchesExact(node, label)) {
@@ -297,7 +294,7 @@ public final class Reader extends Instrumentation {
         return false;
     }
 
-    private byte[] serializeRoot(AccessibilityNodeInfo root) throws IOException {
+    private ReaderReply serializeRoot(AccessibilityNodeInfo root) throws IOException {
         Display display = windowManager.getDefaultDisplay();
         display.getRealSize(screen);
         xmlOut.reset();
@@ -310,12 +307,12 @@ public final class Reader extends Instrumentation {
         writeNode(xml, root, 0, 0);
         xml.endTag(null, "hierarchy");
         xml.endDocument();
-        return xmlOut.toByteArray();
+        return xmlOut;
     }
 
     // Event-driven wait inside the guest: wakes immediately on any AccessibilityEvent
     // instead of serializing XML and sleeping across ADB on every poll.
-    private byte[] waitForExact(UiAutomation ui, String label, int timeoutMs) throws IOException {
+    private ReaderReply waitForExact(UiAutomation ui, String label, int timeoutMs) throws IOException {
         long deadline = SystemClock.uptimeMillis() + timeoutMs;
         final Object wakeLock = new Object();
         final boolean[] eventPending = new boolean[] { false };
@@ -402,6 +399,7 @@ public final class Reader extends Instrumentation {
             int dstH = (dstW < natW) ? Math.max(1, (int) (((long) natH * dstW + natW / 2) / natW)) : natH;
             if (dstW < natW) {
                 shot = Bitmap.createScaledBitmap(raw, dstW, dstH, true);
+                if (shot != raw) raw.recycle();
             }
             // getPixels cannot read a hardware bitmap directly.
             if (shot.getConfig() == Bitmap.Config.HARDWARE) {
@@ -410,23 +408,28 @@ public final class Reader extends Instrumentation {
                     out.writeByte(2);
                     return;
                 }
-                if (shot != raw) shot.recycle();
+                shot.recycle();
                 shot = readable;
             }
-            int n = dstW * dstH;
-            if (pxBuf.length < n) pxBuf = new int[n];
-            shot.getPixels(pxBuf, 0, dstW, 0, 0, dstW, dstH);
+            // Read complete rows in order. Even a 4K preview retains just
+            // 64 KiB of pixel scratch space, enough for the widest allowed row.
+            if (pxBuf == null) pxBuf = new int[16384];
+            int rows = pxBuf.length / dstW;
             // A rotation or preview resize invalidates the input coordinate mapping
             // even when a solid-color screen contains exactly the same pixels.
             long hash = 0xcbf29ce484222325L;
             hash ^= ((long) natW << 48) | ((long) natH << 32) | ((long) dstW << 16) | dstH;
             hash *= 0x100000001b3L;
             boolean anyOpaque = false;
-            for (int i = 0; i < n; i++) {
-                int p = pxBuf[i];
-                if ((p & 0xff000000) != 0) anyOpaque = true;
-                hash ^= (p & 0xffffffffL);
-                hash *= 0x100000001b3L;
+            for (int y = 0; y < dstH; y += rows) {
+                int height = Math.min(rows, dstH - y);
+                shot.getPixels(pxBuf, 0, dstW, 0, y, dstW, height);
+                for (int i = 0; i < height * dstW; i++) {
+                    int p = pxBuf[i];
+                    if ((p & 0xff000000) != 0) anyOpaque = true;
+                    hash ^= (p & 0xffffffffL);
+                    hash *= 0x100000001b3L;
+                }
             }
             if (!anyOpaque) {
                 out.writeByte(2);
@@ -436,20 +439,15 @@ public final class Reader extends Instrumentation {
                 out.writeByte(0);
                 return;
             }
+            if (pngOut.writeCachedPng(out, hash)) return;
             pngOut.reset();
             if (!shot.compress(Bitmap.CompressFormat.PNG, 100, pngOut)) {
                 out.writeByte(2);
                 return;
             }
-            out.writeByte(1);
-            out.writeLong(hash);
-            out.writeInt(natW);
-            out.writeInt(natH);
-            out.writeInt(pngOut.size());
-            pngOut.writeTo(out);
+            pngOut.writePng(out, hash, natW, natH);
         } finally {
-            if (shot != raw) shot.recycle();
-            raw.recycle();
+            shot.recycle();
         }
     }
 
@@ -479,7 +477,7 @@ public final class Reader extends Instrumentation {
         }
     }
 
-    private byte[] snapshot(UiAutomation ui, boolean settle) throws IOException {
+    private ReaderReply snapshot(UiAutomation ui, boolean settle) throws IOException {
         if (settle) {
             try {
                 ui.waitForIdle(90, 400);
@@ -495,7 +493,7 @@ public final class Reader extends Instrumentation {
         // first probe. Retry the read once with the normal idle barrier.
         if (root == null && !settle) return snapshot(ui, true);
         if (root == null && allowTap) root = focusedRoot(ui);
-        if (root == null) return new byte[0]; // transient window transition
+        if (root == null) return null; // transient window transition
         try {
             return serializeRoot(root);
         } finally {

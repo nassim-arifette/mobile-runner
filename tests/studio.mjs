@@ -424,6 +424,24 @@ test("Memory preference follows fresh paired starts without changing other iOS e
   assert.equal(ui.requests[1].arguments.android_low_ram, true);
 });
 
+test("Android can request 1.25 GiB without changing the saved memory preference", async () => {
+  const ui = await studio(0, () => Response.json({}), prepared);
+  const $ = ui.document.getElementById;
+  await $("androidLaunch").onclick();
+  const view = $("androidView");
+  const field = (title) => findNode(view, (e) => e.tag === "label" && e.textContent === title).children[0];
+  const memory = field("Memory");
+  const option = findNode(memory, (e) => e.value === "1280" && e.textContent === "1.25 GiB");
+  assert.ok(option);
+  memory.value = option.value;
+  field("Startup").value = "low";
+  await findNode(view, (e) => e.textContent === "Start emulator").onclick();
+  const { options } = ui.requests.find((r) => r.name === "start_android").arguments;
+  assert.equal(options.memory_mb, 1280);
+  assert.equal(options.low_ram, true);
+  assert.equal($("lowRam").checked, false);
+});
+
 test("Low RAM is available per Android launch and a Quick Boot override takes priority", async () => {
   for (const [mode, enabled] of [["low", true], ["quick", false]]) {
     const ui = await studio(0, () => Response.json({}), prepared, [], { stored: { lowRam: !enabled } });

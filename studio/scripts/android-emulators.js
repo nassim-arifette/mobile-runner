@@ -237,7 +237,8 @@ function androidLaunch(box,epoch) {
     const gpu=droidSelect([["","Runner default"],["auto","Automatic"],["host","Host GPU"],["software","Software"],
       ["swiftshader","SwiftShader"],["lavapipe","Lavapipe"],["swangle","SwANGLE"]]);
     const cpu=droidSelect([["","Default"],"1","2","4","6","8","12","16"]);
-    const memory=droidSelect([["","Default"],["1024","1 GiB"],["1536","1.5 GiB"],["2048","2 GiB"],["3072","3 GiB"],["4096","4 GiB"],["6144","6 GiB"],["8192","8 GiB"],["12288","12 GiB"]]);
+    const sizes=[1,1.25,1.5,2,3,4,6,8,12].map(gib=>[String(gib*1024),gib+" GiB"]);
+    const memory=droidSelect([["","Default"],...sizes]);
     const scale=droidSelect([["","Default"],["1","100%"],["0.75","75%"],["0.5","50%"],["0.33","33%"]]);
     const vulkan=droidSelect([["","Default"],["auto","Automatic"],["0","Off"]]);
     const camera=droidSelect([["none","Off"],["emulated","Emulated"],["virtualscene","Virtual scene"]]);

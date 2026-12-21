@@ -30,11 +30,17 @@ preference.
   inherits `LP_NUM_THREADS` if set, otherwise Mesa can use two rasterization
   workers. Explicit memory, scale, camera, audio, GPU and Vulkan selections
   still apply. Use normal mode when checking native pixels or Quick Boot.
+  To reduce an existing 1.5 GiB allocation, try **Android → Launch →
+  Memory → 1.25 GiB** (`options.memory_mb` set to `1280` in MCP).
+  Check that your app still starts and responds. Leave smaller allocations
+  alone if they already work. API 37 and newer require at least 4 GiB.
 - **x86Sim** requests a 3 GiB soft memory threshold for the phone's Linux
   cgroup and includes early prefetch in the same scope. The optimized
   launcher and a working user systemd instance are required for the threshold.
   The kernel may exceed it, reclaim memory or slow the guest under pressure.
   The limit covers neither the entire WSL VM nor the graphics helper.
+  Swap usage and the Windows working set of WSL can increase even when
+  the phone's PSS falls. Compare both before enabling this for a fleet.
   Existing phones keep their boot configuration. The runner leaves feature
   presets, the hard limit, swap and global WSL settings alone.
 

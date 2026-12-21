@@ -17,6 +17,8 @@ pub(super) struct Pair {
     avd: Option<String>,
     /// Defaults to true for a disposable worker.
     read_only: Option<bool>,
+    /// Use the Android emulator's low RAM policy and a cold boot.
+    android_low_ram: Option<bool>,
     /// vphone path, x86Sim device, Xcode Simulator selector, or isim compatibility preset.
     ios: Option<actions::LocalIos>,
     android_target: Option<String>,
@@ -36,6 +38,23 @@ fn pair_avd(explicit: Option<String>, configured: Option<String>) -> String {
         .unwrap_or_else(|| "MobileRunner".into())
 }
 
+fn android_start(
+    target: &str,
+    avd: String,
+    read_only: Option<bool>,
+    low_ram: Option<bool>,
+) -> Value {
+    let mut args = json!({"target":target,"avd":avd,"read_only":read_only.unwrap_or(true)});
+    if let Some(enabled) = low_ram {
+        args["options"] = if enabled {
+            json!({"low_ram":true,"quick_boot":false})
+        } else {
+            json!({"low_ram":false})
+        };
+    }
+    args
+}
+
 impl Fleet {
     pub(super) fn pair(&self, p: Pair, gate: Option<&Gate>) -> Result<Reply> {
         let android = p.android_target.unwrap_or_else(|| "android".into());
@@ -48,7 +67,7 @@ impl Fleet {
         let mut ios_args = serde_json::to_value(p.ios.unwrap_or_default())?;
         ios_args["target"] = json!(ios);
         let avd = pair_avd(p.avd, std::env::var("MOBILE_AVD").ok());
-        let args = json!({"target":android,"avd":avd,"read_only":p.read_only.unwrap_or(true)});
+        let args = android_start(&android, avd, p.read_only, p.android_low_ram);
         let start =
             |name: &str, params: Value, target: &str| match self.dispatch(name, params, gate) {
                 Ok(Reply::Text(s)) => {
@@ -76,7 +95,18 @@ impl Fleet {
 
 #[cfg(test)]
 mod tests {
-    use super::pair_avd;
+    use super::*;
+
+    #[test]
+    fn pair_memory_preference_only_forces_cold_boot_when_enabled() {
+        let options = |mode| android_start("phone", "Pixel".into(), None, mode);
+        assert!(options(None).get("options").is_none());
+        assert_eq!(options(Some(false))["options"], json!({"low_ram":false}));
+        assert_eq!(
+            options(Some(true))["options"],
+            json!({"low_ram":true,"quick_boot":false})
+        );
+    }
 
     #[test]
     fn pair_uses_the_setup_profile_unless_overridden() {

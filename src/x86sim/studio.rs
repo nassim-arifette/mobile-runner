@@ -1,6 +1,6 @@
 //! Native x86Sim operations requested by a person in the local Studio panel.
 //! Keep MCP leases, capture sessions and debug handles across panel actions.
-use super::{launcher, Mcp, RPC_TIMEOUT};
+use super::{launcher, mcp::ReadClient, Mcp, RPC_TIMEOUT};
 use crate::proc::{self, OwnedChild};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use std::{
 #[derive(Default)]
 pub struct Bridge {
     native: Mutex<Option<Native>>,
-    sampler: Mutex<Option<Mcp>>,
+    sampler: ReadClient,
     hub: Mutex<Option<OwnedChild>>,
     download: Mutex<()>,
 }
@@ -71,20 +71,7 @@ impl Bridge {
             // Sampling takes a second. Avoid delaying taps or changing the
             // active client's handles when a device is busy.
             Request::Stats {} => {
-                let mut sampler = self
-                    .sampler
-                    .try_lock()
-                    .map_err(|_| anyhow::anyhow!("A sample is already running"))?;
-                if sampler.is_none() {
-                    *sampler = Some(Mcp::open()?);
-                }
-                let mut reply = sampler
-                    .as_mut()
-                    .unwrap()
-                    .phones(RPC_TIMEOUT, true)
-                    .inspect_err(|_| {
-                        *sampler = None;
-                    })?;
+                let mut reply = self.sampler.sample()?;
                 for device in reply["phones"].as_array_mut().unwrap() {
                     if let Some(fields) = device.as_object_mut() {
                         fields.remove("path");

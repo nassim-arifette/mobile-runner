@@ -72,6 +72,9 @@ pub struct LocalIos {
     pub(super) isim: Option<String>,
     /// Name of an existing x86Sim device on Linux or in WSL2. Exclusive with other engines.
     pub(super) x86sim: Option<String>,
+    /// Ask the optimized x86Sim launcher to limit cache pressure on a new boot.
+    /// Already running devices keep their existing settings.
+    pub(super) x86sim_low_ram: Option<bool>,
     pub(super) path: Option<String>,
     /// On Windows or Linux, start vphone from a powered-off template and discard changes on stop.
     /// Linux requires qemu-img, vphone QEMU with Unix or kernel vsock and the managed launcher from mobile-runner setup ios.
@@ -287,7 +290,7 @@ catalog! {
     create_android_avd(NewAvd, HostWrite) => "Create an Android AVD. Choose device from device_catalog and either an installed package or api, api_minor, preview and variant. Use android_images to install a specialized image. Only downloads if requested.",
     delete_android_avd(AvdName, HostWrite) => "Delete an Android AVD by name.",
     clone_vphone(CloneVm, HostWrite) => "Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",
-    start_android(Avd, Start) => "Boot an Android AVD. Set window for the native emulator controls, read_only for disposable instances. Optional options include gpu, cores, memory_mb, scale, audio, camera, vulkan and quick_boot.",
+    start_android(Avd, Start) => "Boot an Android AVD. Set window for the native emulator controls, read_only for disposable instances. Optional options include gpu, cores, memory_mb, scale, audio, camera, vulkan and quick_boot. Set options.low_ram for a cold boot with Android's low RAM policy.",
     start_ios(LocalIos, Start) => "Start local iOS. Use path for a prepared vphone VM. On Windows or Linux, disposable=true shares a powered-off template read-only and discards changes on stop. Temporary copies on Linux need qemu-img, vphone QEMU with Unix or kernel vsock and the managed launcher from mobile-runner setup ios. Use x86sim for an existing x86Sim device by name on Linux or WSL2, or device/udid for Xcode Simulator on Mac. For source compatibility use isim with a preset like iphone15, then install and launch an isim-built .app. Choose one engine.",
     wait_ready(Ready, Action, matrix) => "Wait for vphoned and first-boot migration on iPhone. For Android, optionally set android to package_manager before installing, or foreground for a stable screen as well. Without android, Android startup checks suffice. Default 180s, max 5400s. Read-only and safe to repeat.",
     attach_android(Serial, Start) => "Reuse a running Android emulator or device by exact adb serial.",

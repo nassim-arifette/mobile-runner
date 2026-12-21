@@ -191,7 +191,8 @@ pub fn catalog() -> Value {
         "name": "start_pair",
         "description": concat!(
             "Boot Android and iOS on this computer. By default they start in parallel. Set ",
-            "stagger_boot to true to start Android first. Targets default to android and ",
+            "stagger_boot to true to start Android first. Use android_low_ram and ",
+            "ios.x86sim_low_ram to request lower memory use. Targets default to android and ",
             "ios. Pass ios.path for vphone, ios.x86sim for an x86Sim device or ios.udid for ",
             "Xcode or ios.isim for an isim compatibility preset. Returns both outcomes. A ",
             "successful session stays open if the other fails. Retry only the failed side.",

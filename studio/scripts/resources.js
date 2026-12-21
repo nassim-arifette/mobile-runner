@@ -158,6 +158,19 @@ function paintHost() {
   }
 }
 $("hostPause").onclick = () => pauseOthers(null);
+$("lowRam").onchange = () => setPref("lowRam", $("lowRam").checked);
+
+// Keep explicit SDK settings and every non-emulator backend untouched.
+function withMemoryPreference(action, args) {
+  if (prefs.data.lowRam !== true) return args;
+  if (action === "start_android" && args.options?.low_ram == null && !args.options?.quick_boot) {
+    return { ...args, options: { ...args.options, low_ram: true, quick_boot: false } };
+  }
+  if (action === "start_ios" && args.x86sim && args.x86sim_low_ram == null) {
+    return { ...args, x86sim_low_ram: true };
+  }
+  return args;
+}
 // ---- sleeping and keep awake (I2-3). The runner's idle monitor pauses an
 // idle device ("sleeping"); Keep awake exempts it. Both come from sessions
 // rows, so every tab agrees; a row without keep_awake is an older runner.

@@ -305,6 +305,7 @@ function dismissTile(tile) {
 // `name` identifies the start in the sidebar; `label` is what the user reads.
 async function startDevice(action, args, name, label = name) {
   if (pendingTargets.has(args.target)) return;
+  args = withMemoryPreference(action, args);
   pendingTargets.add(args.target);
   starting.add(name);
   const tile = tileStart(args.target, label, engineLabel(action, args));

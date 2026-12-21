@@ -11,6 +11,16 @@ use wait_timeout::ChildExt;
 
 pub const LIMIT: usize = 32 * 1024 * 1024;
 
+/// A per-launch switch takes precedence over the runner's environment.
+pub fn boot_flag(explicit: Option<bool>, name: &str, value: Option<&str>) -> Result<bool> {
+    match (explicit, value) {
+        (Some(value), _) => Ok(value),
+        (None, None | Some("0")) => Ok(false),
+        (None, Some("1")) => Ok(true),
+        _ => bail!("{name} must be 0 or 1"),
+    }
+}
+
 // Use absolute deadlines so transport latency doesn't accumulate between moves.
 pub fn swipe_steps(
     x: i32,

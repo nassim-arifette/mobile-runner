@@ -387,8 +387,57 @@ test("Android launch settings apply to the selected emulator only", async () => 
   await findNode(view,(e)=>e.textContent==="Start emulator").onclick();
   const request=ui.requests.find((r)=>r.name==="start_android");
   assert.deepEqual(request.arguments,{avd:"Pixel",target:"pixel-1",window:true,read_only:true,options:{
-    gpu:"software",cores:4,memory_mb:4096,scale:0.5,quick_boot:false,camera:"none",audio:false,
+    gpu:"software",cores:4,memory_mb:4096,scale:0.5,quick_boot:false,low_ram:false,camera:"none",audio:false,
   }});
+});
+
+test("Saved memory preference applies to standard Android and x86Sim starts", async () => {
+  const ui = await studio(0, () => Response.json({}), prepared, [], { stored: { lowRam: true } });
+  const $ = ui.document.getElementById;
+  assert.equal($("lowRam").checked, true);
+  await $("androidLaunch").onclick();
+  await findNode($("androidView"), (e) => e.textContent === "Start emulator").onclick();
+  const android = ui.requests.find((r) => r.name === "start_android");
+  assert.equal(android.arguments.options.low_ram, true);
+  assert.equal(android.arguments.options.quick_boot, false);
+  $("setupX86sim").onclick();
+  await $("addForm").onsubmit(submit);
+  const apple = ui.requests.find((r) => r.name === "start_ios");
+  assert.equal(apple.arguments.x86sim_low_ram, true);
+});
+
+test("Memory preference follows fresh paired starts without changing other iOS engines", async () => {
+  const ui = await studio(0, pairResult, { ...prepared, vphone_launcher: true,
+    vphone_vms: [{ name: "Main", path: "C:/phones/main" }] });
+  const $ = ui.document.getElementById;
+  await $("pairBtn").onclick();
+  $("lowRam").checked = true;
+  $("lowRam").onchange();
+  await $("pairForm").onsubmit(submit);
+  assert.equal(ui.requests[0].arguments.android_low_ram, true);
+  assert.deepEqual(ui.requests[0].arguments.ios, { path: "C:/phones/main" });
+  await $("pairBtn").onclick();
+  $("pairIos").value = "x86sim";
+  $("pairIos").onchange();
+  await $("pairForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[1].arguments.ios, { x86sim: "qa", x86sim_low_ram: true });
+  assert.equal(ui.requests[1].arguments.android_low_ram, true);
+});
+
+test("Low RAM is available per Android launch and a Quick Boot override takes priority", async () => {
+  for (const [mode, enabled] of [["low", true], ["quick", false]]) {
+    const ui = await studio(0, () => Response.json({}), prepared, [], { stored: { lowRam: !enabled } });
+    const $ = ui.document.getElementById;
+    assert.equal($("lowRam").checked, !enabled);
+    await $("androidLaunch").onclick();
+    const view = $("androidView");
+    const startup = findNode(view, (e) => e.tag === "label" && e.textContent === "Startup").children[0];
+    startup.value = mode;
+    await findNode(view, (e) => e.textContent === "Start emulator").onclick();
+    const { options } = ui.requests.find((r) => r.name === "start_android").arguments;
+    assert.equal(options.low_ram, enabled);
+    assert.equal(options.quick_boot, !enabled);
+  }
 });
 
 test("Wear OS rotary input and Android TV keys stay on their selected cards", async () => {

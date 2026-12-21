@@ -43,19 +43,47 @@ impl Drop for BootPermit<'_> {
     }
 }
 
-fn resolve_quickboot(avd: &str, setting: Option<&str>) -> bool {
-    match setting {
-        Some("1") => true,
-        Some("0") => false,
-        _ => avd_has_quickboot(avd),
+#[derive(Debug, PartialEq, Eq)]
+enum BootMode {
+    Cold,
+    Quick,
+    LowRam,
+}
+
+fn resolve_boot_mode(
+    options: &BootOptions,
+    low_ram_env: Option<&str>,
+    quick_boot_env: Option<&str>,
+    has_snapshot: impl FnOnce() -> bool,
+) -> Result<BootMode> {
+    let low_ram = crate::proc::boot_flag(options.low_ram, "MOBILE_ANDROID_LOW_RAM", low_ram_env)?;
+    let quick_boot = options.quick_boot.or(match quick_boot_env {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    });
+    // A snapshot can restore Android's previous memory policy. Never load or
+    // save the template's Quick Boot state when starting a low-RAM guest.
+    if low_ram {
+        ensure!(
+            quick_boot != Some(true),
+            "Android low_ram requires a cold boot. Set quick_boot to false or disable low_ram."
+        );
+        Ok(BootMode::LowRam)
+    } else if quick_boot.unwrap_or_else(has_snapshot) {
+        Ok(BootMode::Quick)
+    } else {
+        Ok(BootMode::Cold)
     }
 }
 
-fn default_display_scale(window: bool, setting: Option<String>) -> Option<String> {
+fn default_display_scale(window: bool, setting: Option<String>, mode: &BootMode) -> Option<String> {
     match setting {
         Some(v) if v == "1" || v == "1.0" || v.eq_ignore_ascii_case("native") => None,
         Some(v) => Some(v),
-        // Halving both dimensions cuts a headless guest's framebuffer to a quarter of its size.
+        // A 40% display has 36% fewer pixels than the usual 50% headless
+        // display. Scale the skin and density together in configure_display.
+        None if !window && *mode == BootMode::LowRam => Some("0.4".to_string()),
         None if !window => Some("0.5".to_string()),
         None => None,
     }
@@ -204,6 +232,12 @@ fn prepare_emulator(
     report: &str,
     options: &BootOptions,
 ) -> Result<EmulatorLaunch> {
+    let mode = resolve_boot_mode(
+        options,
+        std::env::var("MOBILE_ANDROID_LOW_RAM").ok().as_deref(),
+        std::env::var("MOBILE_ANDROID_QUICKBOOT").ok().as_deref(),
+        || avd_has_quickboot(avd),
+    )?;
     let mut cmd = emulator();
     let profile = avd_info(avd);
     let ram = options
@@ -251,6 +285,7 @@ fn prepare_emulator(
             .scale
             .map(|v| v.to_string())
             .or_else(|| std::env::var("MOBILE_ANDROID_LCD_SCALE").ok()),
+        &mode,
     );
     configure_display(&mut cmd, scale.as_deref(), profile.screen.as_deref())?;
     configure_vulkan(
@@ -267,12 +302,15 @@ fn prepare_emulator(
             .ok()
             .as_deref(),
     )?;
-    let quickboot = options.quick_boot.unwrap_or_else(|| {
-        resolve_quickboot(
-            avd,
-            std::env::var("MOBILE_ANDROID_QUICKBOOT").ok().as_deref(),
-        )
-    });
+    if mode == BootMode::LowRam {
+        cmd.arg("-lowram");
+        // Bound Mesa's worker-local scratch space for CPU rendering. Hardware
+        // drivers ignore this setting. Only the emulator child inherits it.
+        if std::env::var_os("LP_NUM_THREADS").is_none() {
+            cmd.env("LP_NUM_THREADS", "2");
+        }
+    }
+    let quickboot = mode == BootMode::Quick;
     snapshot_args(&mut cmd, read_only, quickboot);
     cmd.args(["-qemu", "-m", &ram_mb]);
     crate::proc::enable_linux_ksm(&mut cmd);
@@ -451,14 +489,21 @@ mod tests {
 
     #[test]
     fn headless_display_defaults_can_be_overridden() {
-        assert_eq!(default_display_scale(false, None).as_deref(), Some("0.5"));
-        assert_eq!(default_display_scale(true, None), None);
-        assert_eq!(default_display_scale(false, Some("1".into())), None);
-        assert_eq!(default_display_scale(false, Some("native".into())), None);
-        assert_eq!(
-            default_display_scale(false, Some("0.75".into())).as_deref(),
-            Some("0.75")
-        );
+        for mode in [BootMode::Cold, BootMode::Quick, BootMode::LowRam] {
+            let scale = |window, requested: Option<&str>| {
+                default_display_scale(window, requested.map(String::from), &mode)
+            };
+            let expected = if mode == BootMode::LowRam {
+                "0.4"
+            } else {
+                "0.5"
+            };
+            assert_eq!(scale(false, None).as_deref(), Some(expected));
+            assert_eq!(scale(true, None), None);
+            assert_eq!(scale(false, Some("1")), None);
+            assert_eq!(scale(false, Some("native")), None);
+            assert_eq!(scale(false, Some("0.75")).as_deref(), Some("0.75"));
+        }
     }
 
     #[test]
@@ -492,9 +537,48 @@ mod tests {
     }
 
     #[test]
+    fn low_ram_requires_a_cold_boot_and_skips_snapshot_discovery() -> Result<()> {
+        let defaults = BootOptions::default();
+        let no_lookup = || -> bool { panic!("unexpected Quick Boot lookup") };
+        assert_eq!(
+            resolve_boot_mode(&defaults, None, None, || true)?,
+            BootMode::Quick
+        );
+        assert_eq!(
+            resolve_boot_mode(&defaults, Some("0"), None, || false)?,
+            BootMode::Cold
+        );
+        assert_eq!(
+            resolve_boot_mode(&defaults, Some("1"), None, no_lookup)?,
+            BootMode::LowRam
+        );
+        assert!(resolve_boot_mode(&defaults, Some("1"), Some("1"), no_lookup).is_err());
+        assert!(resolve_boot_mode(&defaults, Some("yes"), None, no_lookup).is_err());
+        let mut options = BootOptions {
+            low_ram: Some(true),
+            quick_boot: Some(true),
+            ..BootOptions::default()
+        };
+        assert!(resolve_boot_mode(&options, Some("0"), Some("0"), no_lookup).is_err());
+        options.quick_boot = Some(false);
+        assert_eq!(
+            resolve_boot_mode(&options, Some("0"), Some("1"), no_lookup)?,
+            BootMode::LowRam
+        );
+        options.low_ram = Some(false);
+        options.quick_boot = None;
+        assert_eq!(
+            resolve_boot_mode(&options, Some("1"), Some("1"), no_lookup)?,
+            BootMode::Quick
+        );
+        Ok(())
+    }
+
+    #[test]
     fn explicit_boot_options_override_worker_defaults() -> Result<()> {
         let options = BootOptions {
             memory_mb: Some(1536),
+            low_ram: Some(true),
             cores: Some(3),
             scale: Some(1.0),
             quick_boot: Some(false),
@@ -519,6 +603,7 @@ mod tests {
         for pair in [
             ["-memory", "1536"],
             ["-m", "1536"],
+            ["-gpu", "auto"],
             ["-cores", "3"],
             ["-camera-back", "emulated"],
             ["-camera-front", "emulated"],
@@ -526,6 +611,9 @@ mod tests {
         ] {
             assert!(args.windows(2).any(|window| window == pair), "{pair:?}");
         }
+        let qemu = args.iter().position(|&s| s == "-qemu").unwrap();
+        assert!(args[..qemu].contains(&"-lowram"));
+        assert!(args.contains(&"-no-snapshot"));
         assert!(args.contains(&"-no-cache"));
         assert!(!args.contains(&"-no-audio"));
         assert!(!args.contains(&"-lcd-scaling-factor"));

@@ -22,27 +22,56 @@ impl Installation {
     /// Keep the optimization profile specific to the selected x86Sim launcher.
     /// WSL does not inherit arbitrary Windows environment variables.
     pub fn x86sim_command(&self) -> Result<Command> {
+        self.x86sim_session_command(false)
+    }
+
+    /// Only a new device session gets memory hints. Discovery, setup, profiling
+    /// and the native CLI must not inherit another session's boot settings.
+    pub fn x86sim_session_command(&self, low_ram: bool) -> Result<Command> {
         let profile = match env::var("X86SIM_MOBILE_RUNNER").as_deref() {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
             Err(env::VarError::NotPresent) => self.optimized,
             _ => anyhow::bail!("X86SIM_MOBILE_RUNNER must be 0 or 1"),
         };
-        let Some(enabled) = profile else {
+        let mut vars = Vec::new();
+        if let Some(enabled) = profile {
+            vars.push(("X86SIM_MOBILE_RUNNER", if enabled { "1" } else { "0" }));
+        }
+        if low_ram {
+            // Charge early readahead to the same scope as the phone so the
+            // launcher's post-boot reclaim also covers the prefetched files.
+            // MemoryHigh is a soft target. Keep the existing hard limit.
+            for (key, value) in [
+                ("A64_PREFETCH_EARLY_CAPPED", "1"),
+                ("X86SIM_MEM_HIGH", "3072M"),
+            ] {
+                // Inherit explicit launcher tuning on native Linux hosts.
+                if cfg!(windows) || env::var_os(key).is_none() {
+                    vars.push((key, value));
+                }
+            }
+        }
+        self.command_with_env(&vars)
+    }
+
+    fn command_with_env(&self, vars: &[(&str, &str)]) -> Result<Command> {
+        if vars.is_empty() {
             return command(self.distro.as_deref(), &self.bin);
-        };
-        let value = if enabled { "1" } else { "0" };
+        }
         #[cfg(windows)]
         {
             let mut cmd = command(self.distro.as_deref(), "/usr/bin/env")?;
-            cmd.arg(format!("X86SIM_MOBILE_RUNNER={value}"))
-                .arg(&self.bin);
+            for (key, value) in vars {
+                cmd.arg(format!("{key}={value}"));
+            }
+            cmd.arg(&self.bin);
             Ok(cmd)
         }
         #[cfg(not(windows))]
         {
             let mut cmd = Command::new(&self.bin);
-            cmd.env("X86SIM_MOBILE_RUNNER", value);
+            cmd.envs(vars.iter().copied());
             Ok(cmd)
         }
     }
@@ -224,6 +253,44 @@ pub fn command(_distro: Option<&str>, bin: &str) -> Result<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_hints_are_private_to_the_requested_boot() -> Result<()> {
+        let install = Installation {
+            bin: "/home/mobile/My Launcher".into(),
+            distro: Some("MobileRunner".into()),
+            optimized: Some(true),
+        };
+        let low = install.x86sim_session_command(true)?;
+        let regular = install.x86sim_command()?;
+        let settings = |cmd: &Command| {
+            #[cfg(windows)]
+            let values = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned());
+            #[cfg(not(windows))]
+            let values = cmd.get_envs().filter_map(|(k, v)| {
+                Some(format!("{}={}", k.to_string_lossy(), v?.to_string_lossy()))
+            });
+            values
+                .filter(|s| s.starts_with("X86SIM_MEM_") || s.starts_with("A64_PREFETCH"))
+                .collect::<Vec<_>>()
+        };
+        let expected = ["A64_PREFETCH_EARLY_CAPPED=1", "X86SIM_MEM_HIGH=3072M"]
+            .into_iter()
+            .filter(|s| cfg!(windows) || env::var_os(s.split_once('=').unwrap().0).is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(settings(&low), expected);
+        assert!(settings(&regular).is_empty());
+        #[cfg(windows)]
+        {
+            let args: Vec<_> = low.get_args().collect();
+            assert_eq!(args[1], "MobileRunner");
+            assert_eq!(args[3], "/usr/bin/env");
+            assert_eq!(args.last().unwrap().to_str(), Some(install.bin.as_str()));
+        }
+        #[cfg(not(windows))]
+        assert_eq!(low.get_program(), install.bin.as_str());
+        Ok(())
+    }
 
     #[test]
     fn only_a_single_absolute_linux_path_is_saved() {

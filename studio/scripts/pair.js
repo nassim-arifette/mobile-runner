@@ -110,11 +110,12 @@ $("pairForm").onsubmit = async (e) => {
   const android_target = nextName("android");
   const ios_target = nextName("start_ios");
   const phone = $("pairIos").value;
-  const ios = phone === "isim" ? { isim: $("pairIsim").value }
-    : phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone);
+  const ios = withMemoryPreference("start_ios", phone === "isim" ? { isim: $("pairIsim").value }
+    : phone === "x86sim" ? { x86sim: $("pairPhone").value.trim() } : JSON.parse(phone));
   if (ios.path && discovered.disposableVphone && $("pairDisposable").checked) ios.disposable = true;
   const avd = $("pairAvd").value;
   const args = { android_target, ios_target, avd, ios };
+  if (prefs.data.lowRam === true) args.android_low_ram = true;
   if ($("pairStagger").checked) args.stagger_boot = true;
   pendingTargets.add(android_target);
   pendingTargets.add(ios_target);
@@ -122,7 +123,7 @@ $("pairForm").onsubmit = async (e) => {
   closeDrawer();
   $("pairBtn").disabled = true;
   // Each side gets its own tile and, on failure, its own retry.
-  const androidArgs = { avd, target: android_target, read_only: true };
+  const androidArgs = withMemoryPreference("start_android", { avd, target: android_target, read_only: true });
   const iosArgs = { ...ios, target: ios_target };
   // Tiles show the names the sidebar uses; agent IDs stay in the sub line.
   const androidName = storedName("avd:" + avd) || discovered.avdDetails?.[avd]?.model || avd;

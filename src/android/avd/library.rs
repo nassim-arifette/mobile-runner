@@ -12,6 +12,9 @@ pub struct BootOptions {
     pub gpu: Option<String>,
     pub cores: Option<u32>,
     pub memory_mb: Option<u32>,
+    /// Cold boot with the SDK's low-RAM flag. Defaults to 40% headless scale
+    /// and two Mesa workers. Explicit memory and display settings win.
+    pub low_ram: Option<bool>,
     pub scale: Option<f32>,
     pub quick_boot: Option<bool>,
     pub audio: Option<bool>,

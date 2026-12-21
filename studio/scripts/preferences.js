@@ -102,6 +102,7 @@ function cleanPrefs(raw) {
   if (!["android", "iphone", "pair", "connect"].includes(out.newKind)) delete out.newKind;
   if (!["claude", "codex", "cursor", "other"].includes(out.agentClient)) delete out.agentClient;
   if (!DENSITIES.includes(out.density)) delete out.density;
+  if (typeof out.lowRam !== "boolean") delete out.lowRam;
   if (typeof out.lastX86Sim !== "string" || !out.lastX86Sim || out.lastX86Sim !== out.lastX86Sim.trim() ||
       out.lastX86Sim.length > 256 || /[\\/\u0000-\u001f\u007f]/.test(out.lastX86Sim)) delete out.lastX86Sim;
   if (out.lastApp !== undefined) {
@@ -244,6 +245,7 @@ function adoptPrefs(stored) {
   prefs.data = keepLocal(cleanPrefs(stored), prefs.dirty);
   applyTheme(prefs.data.theme);
   applyDensity();
+  $("lowRam").checked = prefs.data.lowRam === true;
   refreshNames();
   adoptTestFields();
 }
@@ -321,6 +323,7 @@ function storeLastApp(key, app) {
 function applyPrefs() {
   applyTheme(prefs.data.theme);
   applyDensity();
+  $("lowRam").checked = prefs.data.lowRam === true;
   if (prefs.data.layout && !prefs.touched.has("layout") && prefs.data.layout !== layout) {
     layout = prefs.data.layout;
     applyLayout();

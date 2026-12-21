@@ -34,6 +34,10 @@ impl LocalIos {
             || self.wda_local_port.is_some()
             || self.mjpeg_server_port.is_some();
         let vm = self.path.is_some() || self.port.is_some() || self.disposable.unwrap_or(false);
+        ensure!(
+            self.x86sim_low_ram.is_none() || self.x86sim.is_some(),
+            "x86sim_low_ram requires an explicit x86sim device"
+        );
 
         if let Some(preset) = &self.isim {
             ensure!(
@@ -129,7 +133,7 @@ impl Runner {
                 .into())
             }
             LocalEngine::X86Sim(phone) => {
-                let session = X86Sim::start(&phone)?;
+                let session = X86Sim::start(&phone, a.x86sim_low_ram)?;
                 self.device = Some(Device::X86Sim(Box::new(session)));
                 Ok(json!({
                     "engine": "x86Sim", "local": true, "phone": phone, "coordinates": "pixels"
@@ -304,6 +308,8 @@ mod tests {
             json!({"x86sim": "other", "path": "vm"}),
             json!({"udid": "id", "port": 2222}),
             json!({"x86sim": " "}),
+            json!({"path":"vm","x86sim_low_ram":true}),
+            json!({"x86sim_low_ram":true}),
         ] {
             let args: LocalIos = serde_json::from_value(input).unwrap();
             assert!(args.select_engine(false, || None).is_err());

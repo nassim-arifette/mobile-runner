@@ -14,6 +14,48 @@ Studio measures the process tree of Android emulators and disposable vPhone work
 
 The authenticated `POST /profile` endpoint accepts only `{"target":"pixel-1"}` with the active device's target name. Results identify the session and contain aggregate counters. Polling does not renew the device's idle timer or take its action lock.
 
+## Reduce memory on new device starts
+
+In Studio, open **New device** and select **Use less memory on new starts**.
+This preference applies to future Android emulator and x86Sim starts in Studio,
+including both sides of a pair. It leaves attached phones and other iOS
+engines alone. Clear the checkbox to restore the usual launch defaults.
+For one Android emulator, **Android → Launch → Startup** overrides the
+preference.
+
+- **Android** uses a cold boot with the SDK's `-lowram` hint. Image support
+  varies. A headless display defaults to 40% of its native width and height,
+  down from 50%. That reduces the pixel count by 36%. Density and skin
+  scale together. The native window keeps its usual size. The emulator
+  inherits `LP_NUM_THREADS` if set, otherwise Mesa can use two rasterization
+  workers. Explicit memory, scale, camera, audio, GPU and Vulkan selections
+  still apply. Use normal mode when checking native pixels or Quick Boot.
+- **x86Sim** requests a 3 GiB soft memory threshold for the phone's Linux
+  cgroup and includes early prefetch in the same scope. The optimized
+  launcher and a working user systemd instance are required for the threshold.
+  The kernel may exceed it, reclaim memory or slow the guest under pressure.
+  The limit covers neither the entire WSL VM nor the graphics helper.
+  Existing phones keep their boot configuration. The runner leaves feature
+  presets, the hard limit, swap and global WSL settings alone.
+
+For MCP, use the following arguments with the corresponding tool. Change
+the AVD and phone names to match local devices.
+
+| Tool | Arguments |
+| --- | --- |
+| `start_android` | `{"avd":"MobileRunner","read_only":true,"options":{"low_ram":true,"quick_boot":false}}` |
+| `start_ios` | `{"x86sim":"iPhone 17 Pro","x86sim_low_ram":true}` |
+| `start_pair` | `{"avd":"MobileRunner","android_low_ram":true,"ios":{"x86sim":"iPhone 17 Pro","x86sim_low_ram":true},"stagger_boot":true}` |
+
+Set `MOBILE_ANDROID_LOW_RAM=1` or `MOBILE_X86SIM_LOW_RAM=1` for a runner-wide
+default. Each accepts `0` to disable the default. Per-start flags take
+priority. Do not combine low RAM with a forced Android Quick Boot.
+
+Studio also discards expired preview PNGs when requests stop. The read-only
+x86Sim discovery and statistics connections close after 30 seconds without
+a query. The next read opens a fresh connection. This cleanup does not close
+active device sessions or native controls.
+
 ## Checking performance before merge
 
 The Linux job in [test.yml](.github/workflows/test.yml) compares the release

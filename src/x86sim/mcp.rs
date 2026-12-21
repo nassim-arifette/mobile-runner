@@ -61,8 +61,12 @@ impl Mcp {
     }
 
     pub(super) fn open() -> Result<Self> {
+        Self::open_session(false)
+    }
+
+    pub(super) fn open_session(low_ram: bool) -> Result<Self> {
         let install = LinuxEngine::X86Sim.resolve()?;
-        let mut cmd = install.x86sim_command()?;
+        let mut cmd = install.x86sim_session_command(low_ram)?;
         cmd.arg("mcp");
         let mut client =
             Rpc::spawn(cmd).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
@@ -129,21 +133,5 @@ impl Mcp {
     }
 }
 
-/// Share a discovery connection across calls to avoid repeated WSL startup.
-/// Only read-only operations may use this helper because it can reconnect
-/// and repeat a query once. Sessions and mutations own separate clients.
-pub(super) fn query<T>(f: impl Fn(&mut Mcp) -> Result<T>) -> Result<T> {
-    use std::sync::{LazyLock, Mutex};
-    static SHARED: LazyLock<Mutex<Option<Mcp>>> = LazyLock::new(Default::default);
-    let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(client) = slot.as_mut() {
-        if let Ok(val) = f(client) {
-            return Ok(val);
-        }
-        *slot = None;
-    }
-    let mut fresh = Mcp::open()?;
-    let val = f(&mut fresh)?;
-    *slot = Some(fresh);
-    Ok(val)
-}
+mod idle;
+pub(super) use idle::{query, ReadClient};

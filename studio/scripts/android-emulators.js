@@ -241,7 +241,8 @@ function androidLaunch(box,epoch) {
     const scale=droidSelect([["","Default"],["1","100%"],["0.75","75%"],["0.5","50%"],["0.33","33%"]]);
     const vulkan=droidSelect([["","Default"],["auto","Automatic"],["0","Off"]]);
     const camera=droidSelect([["none","Off"],["emulated","Emulated"],["virtualscene","Virtual scene"]]);
-    const boot=droidSelect([["","Runner default"],["cold","Cold boot"],["quick","Quick Boot"]]);
+    const boot=droidSelect([["",prefs.data.lowRam === true ? "Default · Low RAM" : "Runner default"],
+      ["cold","Cold boot"],["low","Low RAM · Cold boot"],["quick","Quick Boot"]]);
     const [copy,copyLabel]=droidCheck("Disposable copy",true);
     const [windowed,windowLabel]=droidCheck("Open native emulator window");
     const [audio,audioLabel]=droidCheck("Enable emulator audio");
@@ -254,7 +255,10 @@ function androidLaunch(box,epoch) {
       for (const [k,v] of Object.entries({gpu,vulkan,cores:cpu,memory_mb:memory,scale})) {
         if (v.value) options[k]=["gpu","vulkan"].includes(k)?v.value:Number(v.value);
       }
-      if (boot.value) options.quick_boot=boot.value==="quick";
+      if (boot.value) {
+        options.quick_boot=boot.value==="quick";
+        options.low_ram=boot.value==="low";
+      }
       droid.avd=id;
       try {
         await startDevice("start_android",{target,avd:id,window:windowed.checked,read_only:copy.checked,options},id);

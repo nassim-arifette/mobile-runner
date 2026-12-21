@@ -138,7 +138,12 @@ impl BootPhase {
 }
 
 impl X86Sim {
-    pub fn start(phone: &str) -> Result<Self> {
+    pub fn start(phone: &str, low_ram: Option<bool>) -> Result<Self> {
+        let low_ram = proc::boot_flag(
+            low_ram,
+            "MOBILE_X86SIM_LOW_RAM",
+            std::env::var("MOBILE_X86SIM_LOW_RAM").ok().as_deref(),
+        )?;
         let timeout = boot_timeout(
             std::env::var("MOBILE_X86SIM_BOOT_TIMEOUT_SECS")
                 .ok()
@@ -155,7 +160,7 @@ impl X86Sim {
             os: String::new(),
             paused: false,
             restore_paused: None,
-            client: Mcp::open()?,
+            client: Mcp::open_session(low_ram)?,
             started: false,
             last_launch: None,
             tap_release: None,

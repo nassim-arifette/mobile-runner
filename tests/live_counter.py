@@ -1,4 +1,5 @@
 """Verified counter workload shared by the device CI job and local A/B runs."""
+from functools import partial
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
@@ -84,3 +85,41 @@ def summarize(samples, waits):
         values = sorted(waits if key == "expect_ms" else (s[key] for s in samples))
         metrics[key] = {"median": median(values), "p95": values[ceil(.95 * len(values)) - 1]}
     return metrics
+
+
+def measure_live(request, url, avd, apk, report):
+    """Run the same verified three-call loop as the paired Windows benchmark."""
+    session, boot = timed(request, "start_android", avd=avd, read_only=True)
+    try:
+        if not session.get("owned") or session["info"].get("ui_reader") != "instrumentation":
+            raise RuntimeError("The live benchmark requires a disposable AVD and the UI reader")
+        # The text result decoded by benchmark_counter.call is the array itself.
+        row, = request("sessions", capabilities=True)
+        ref = dict(target=row["target"], session=row["session"])
+
+        tool = partial(request, **ref)
+
+        tool("install", path=str(apk.resolve(strict=True)))
+        tool("launch", id="org.example.mobilercounter")
+        tool("wait_for", label="Count 0", timeout_ms=30000)
+        time.sleep(3)
+        tool("wait_for", label="Count 0", actionable=True, stable_ms=500, timeout_ms=10000)
+        for count in range(3):
+            increment(request, ref, url, count)
+
+        samples = [increment(request, ref, url, count) for count in range(3, 23)]
+        profile = json.loads(studio(url, "/profile", {"target": ref["target"]}))
+        if (profile["session"] != ref["session"] or profile["state"] != "ready"
+                or not profile.get("memory_mib")):
+            raise RuntimeError("Missing memory reading for the active Android session")
+        for sample in samples:
+            sample["loop_ms"] = sum(sample[k] for k in ("matrix_ms", "snapshot_ms", "preview_ms"))
+        waits = [expectation(request, ref, 23) for _ in range(10)]
+        output = {"boot_ms": boot, "memory_kind": profile["memory_kind"],
+                  "memory_mib": profile["memory_mib"], "summary": summarize(samples, waits), "expect_ms": waits,
+                  "samples": samples}
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(output["summary"]))
+    finally:
+        request("stop")

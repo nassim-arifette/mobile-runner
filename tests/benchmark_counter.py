@@ -13,7 +13,7 @@ import statistics
 import sys
 import time
 
-from live_counter import expectation, increment, studio, summarize, timed
+from live_counter import measure_live
 from protocol import Agent, redact  # consumes BINARY
 
 
@@ -53,45 +53,6 @@ def measure_starts(avd, apk, rounds):
     print(json.dumps({"rounds": rounds,
                       "median_ready_s": round(statistics.median(r for r, _ in samples), 3),
                       "median_count_1_s": round(statistics.median(v for _, v in samples), 3)}))
-
-
-def measure_live(client, avd, apk, report):
-    """Run the same verified three-call loop as the paired Windows benchmark."""
-    request = partial(call, client)
-    url = client.studio_url()
-    session, boot = timed(call, client, "start_android", avd=avd, read_only=True)
-    try:
-        if not session.get("owned") or session["info"].get("ui_reader") != "instrumentation":
-            raise RuntimeError("The live benchmark requires a disposable AVD and the UI reader")
-        row, = call(client, "sessions", capabilities=True)["sessions"]
-        ref = dict(target=row["target"], session=row["session"])
-
-        tool = partial(request, **ref)
-
-        tool("install", path=str(apk.resolve(strict=True)))
-        tool("launch", id="org.example.mobilercounter")
-        tool("wait_for", label="Count 0", timeout_ms=30000)
-        time.sleep(3)
-        tool("wait_for", label="Count 0", actionable=True, stable_ms=500, timeout_ms=10000)
-        for count in range(3):
-            increment(request, ref, url, count)
-
-        samples = [increment(request, ref, url, count) for count in range(3, 23)]
-        profile = json.loads(studio(url, "/profile", {"target": ref["target"]}))
-        if (profile["session"] != ref["session"] or profile["state"] != "ready"
-                or not profile.get("memory_mib")):
-            raise RuntimeError("Missing memory reading for the active Android session")
-        for sample in samples:
-            sample["loop_ms"] = sum(sample[k] for k in ("matrix_ms", "snapshot_ms", "preview_ms"))
-        waits = [expectation(request, ref, 23) for _ in range(10)]
-        output = {"boot_ms": boot, "memory_kind": profile["memory_kind"],
-                  "memory_mib": profile["memory_mib"], "summary": summarize(samples, waits), "expect_ms": waits,
-                  "samples": samples}
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(output["summary"]))
-    finally:
-        call(client, "stop")
 
 
 def measure(client, avd, apk):
@@ -145,7 +106,7 @@ if __name__ == "__main__":
     agent = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS":"0"}, real_home=True)
     try:
         if args.report:
-            measure_live(agent, args.avd, args.apk, args.report)
+            measure_live(partial(call, agent), agent.studio_url(), args.avd, args.apk, args.report)
         else:
             measure(agent, args.avd, args.apk)
     finally:

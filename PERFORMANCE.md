@@ -14,6 +14,55 @@ Studio measures the process tree of Android emulators and disposable vPhone work
 
 The authenticated `POST /profile` endpoint accepts only `{"target":"pixel-1"}` with the active device's target name. Results identify the session and contain aggregate counters. Polling does not renew the device's idle timer or take its action lock.
 
+## Checking performance before merge
+
+The Linux job in [test.yml](.github/workflows/test.yml) compares the release
+binary with the pull request base on the same host. On a branch push it uses
+the previous tip when available. Manual runs use the default branch. The
+comparison runs before installing an Android image. It uses a simulated ADB
+transport and an x86Sim stdio fixture, so the timings cover the runner and
+its transport. No Apple runtime or personal device is required.
+
+Each of four neighboring pairs starts fresh processes in alternating order
+(`ABBABAAB`). Each process warms up once, then performs eight verified
+`wait_for.expect.visible` matrices with a final page and a separate
+`snapshot`. Missing or incorrect results fail immediately. A regression
+fails the job if at least three pairs exceed both the relative and absolute
+allowances below.
+
+| Metric | Relative allowance | Absolute allowance |
+| --- | ---: | ---: |
+| Android fixture median latency per operation | 35% | 8 ms |
+| x86Sim fixture median latency per operation | 35% | 0.5 ms |
+| Runner PSS after the measured block | 20% | 1 MiB |
+| Extra backend reads in the block | 0% | 0 |
+
+The same Linux job also starts a read-only Android 35 AVD with the UI
+reader. It verifies three warm-ups and 20 increments, each followed by an
+independent accessibility read and a fresh 384-pixel preview. Ten extra
+read-only expectations measure page reuse separately. The report includes
+median and nearest-rank p95 timings plus an emulator process-tree memory
+sample. A frozen preview, a missing memory reading or a failed assertion
+fails the job. Live timings are reported without a timing gate because
+hosted KVM speed varies. Download `performance-linux` for the JSON reports.
+
+Run these checks locally from the checkout root with two Linux release
+binaries, or run the live Android measurement with a configured SDK and a
+dedicated AVD.
+
+```sh
+python3 -B tests/benchmark_regression.py /path/to/base target/release/mobile-runner \
+  --output artifacts/performance/fixtures.json
+bash tests/build_android_fixtures.sh
+MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk" MOBILE_ANDROID_UI_TAP=1 \
+  python3 -B tests/benchmark_counter.py target/release/mobile-runner MobileRunner \
+  artifacts/counter.apk --report artifacts/performance/android.json
+```
+
+For iOS device timings and memory, use a dedicated installed x86Sim
+profile with [the live benchmark](setup/x86sim/README.md). The hosted
+fixture cannot measure the runtime's memory or its graphics helper.
+
 ## Live Studio recordings
 
 The [38-second demo](assets/demo/mobile-runner-showcase.mp4) combines three live Studio recordings on a Linux host with an NVIDIA T4. Devin sent device actions through MCP to an Android 15 emulator running [Runner Browser](docs/GUIDE.md#browse-the-web-on-a-test-emulator) and an x86Sim iPhone running Safari. A scripted pointer operated **Take over**, **Hand back** and **Performance** in Studio.

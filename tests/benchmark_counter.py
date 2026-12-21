@@ -2,15 +2,18 @@
 
 python -B tests/benchmark_counter.py BINARY MobileRunner artifacts/counter.apk
 Append --starts 3 to measure three disposable launches through Count 1.
+Use --report PATH for verified live previews, timing and memory.
 Use the test counter on a clean template. The guest runs read-only.
 """
 import argparse
+from functools import partial
 import json
 from pathlib import Path
 import statistics
 import sys
 import time
 
+from live_counter import expectation, increment, studio, summarize, timed
 from protocol import Agent, redact  # consumes BINARY
 
 
@@ -52,6 +55,45 @@ def measure_starts(avd, apk, rounds):
                       "median_count_1_s": round(statistics.median(v for _, v in samples), 3)}))
 
 
+def measure_live(client, avd, apk, report):
+    """Run the same verified three-call loop as the paired Windows benchmark."""
+    request = partial(call, client)
+    url = client.studio_url()
+    session, boot = timed(call, client, "start_android", avd=avd, read_only=True)
+    try:
+        if not session.get("owned") or session["info"].get("ui_reader") != "instrumentation":
+            raise RuntimeError("The live benchmark requires a disposable AVD and the UI reader")
+        row, = call(client, "sessions", capabilities=True)["sessions"]
+        ref = dict(target=row["target"], session=row["session"])
+
+        tool = partial(request, **ref)
+
+        tool("install", path=str(apk.resolve(strict=True)))
+        tool("launch", id="org.example.mobilercounter")
+        tool("wait_for", label="Count 0", timeout_ms=30000)
+        time.sleep(3)
+        tool("wait_for", label="Count 0", actionable=True, stable_ms=500, timeout_ms=10000)
+        for count in range(3):
+            increment(request, ref, url, count)
+
+        samples = [increment(request, ref, url, count) for count in range(3, 23)]
+        profile = json.loads(studio(url, "/profile", {"target": ref["target"]}))
+        if (profile["session"] != ref["session"] or profile["state"] != "ready"
+                or not profile.get("memory_mib")):
+            raise RuntimeError("Missing memory reading for the active Android session")
+        for sample in samples:
+            sample["loop_ms"] = sum(sample[k] for k in ("matrix_ms", "snapshot_ms", "preview_ms"))
+        waits = [expectation(request, ref, 23) for _ in range(10)]
+        output = {"boot_ms": boot, "memory_kind": profile["memory_kind"],
+                  "memory_mib": profile["memory_mib"], "summary": summarize(samples, waits), "expect_ms": waits,
+                  "samples": samples}
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(output["summary"]))
+    finally:
+        call(client, "stop")
+
+
 def measure(client, avd, apk):
     session = call(client, "start_android", avd=avd, read_only=True)
     print(session["info"], flush=True)
@@ -90,8 +132,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("avd")
     parser.add_argument("apk", type=Path)
-    parser.add_argument("--starts", type=int, metavar="N",
-                        help="Measure N fresh sessions through the first verified increment")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--report", type=Path, help="Record a verified counter and preview benchmark as JSON")
+    mode.add_argument("--starts", type=int, metavar="N",
+                      help="Measure N fresh sessions through the first verified increment")
     args = parser.parse_args()
     if args.starts is not None:
         if not 1 <= args.starts <= 100:
@@ -100,6 +144,9 @@ if __name__ == "__main__":
         sys.exit(0)
     agent = Agent("--studio", {"MOBILE_IDLE_PAUSE_SECS":"0"}, real_home=True)
     try:
-        measure(agent, args.avd, args.apk)
+        if args.report:
+            measure_live(agent, args.avd, args.apk, args.report)
+        else:
+            measure(agent, args.avd, args.apk)
     finally:
         agent.close()

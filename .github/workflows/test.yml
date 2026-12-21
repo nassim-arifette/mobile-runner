@@ -87,6 +87,22 @@ jobs:
           cargo build --release --locked
           # Avoid inheriting a test's open listener while another test forks.
           cargo test --release --locked -- --test-threads=1
+      - name: Check out the comparison revision
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && !github.event.created && github.event.before) || github.event.repository.default_branch }}
+          path: target/performance-base
+          persist-credentials: false
+      - name: Check Android and x86Sim MCP regressions before booting devices
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path target/performance-base/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/performance-base"
+          python -B tests/benchmark_regression.py "$RUNNER_TEMP/performance-base/release/mobile-runner" \
+            target/release/mobile-runner --output artifacts/performance/fixtures.json
       - name: Agent integration
         timeout-minutes: 5
         run: |
@@ -206,6 +222,27 @@ jobs:
           assert len(images) == 2 and images[0] != images[1]
           assert all(p.startswith(b"\x89PNG\r\n\x1a\n") and p.endswith(b"IEND\xaeB\x60\x82") for p in images)
           PY
+      - name: Measure verified actions, fresh previews and memory on Android 35
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        env:
+          MOBILE_ANDROID_ACCEL: 'on'
+          MOBILE_ANDROID_GPU: swiftshader
+          MOBILE_ANDROID_RAM_MB: '2048'
+          MOBILE_ANDROID_BOOT_TIMEOUT_SECS: '240'
+          MOBILE_ANDROID_CONSOLE: '0'
+          MOBILE_ANDROID_UI_TAP: '1'
+        run: |
+          export MOBILE_ANDROID_UI_APK="$PWD/artifacts/mobile-runner-ui.apk"
+          python -B tests/benchmark_counter.py target/release/mobile-runner MobileRunner \
+            artifacts/counter.apk --report artifacts/performance/android.json
+      - name: Save performance reports, including failed regression checks
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-linux
+          path: artifacts/performance/*.json
+          if-no-files-found: warn
       - name: Drive Android 17 and the independent isim compatibility layer together
         if: runner.os == 'Linux'
         timeout-minutes: 15

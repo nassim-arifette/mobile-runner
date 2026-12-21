@@ -192,6 +192,8 @@ def serve():
                     assert "target" not in args and "x" not in args and "y" not in args
                     if args["exact_label"] != label:
                         text, error = "no visible exact label", True
+                    elif (Path.home() / "delayed-transition").is_file():
+                        label, changing = "Not Saved", True
                     else:
                         label = "Confirmed ✓"
                 elif args.get("x") == 13:
@@ -535,6 +537,33 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual(calls[0][1], {"sample_cpu": False})
         self.assertEqual(calls[1][1]["exact_label"], "Confirm")
         self.assertEqual(calls[2][1]["poll_ms"], 50)
+
+    def test_wave2_post_tap_uses_one_fresh_screen_then_reads_again(self):
+        (self.root / "wave2").touch()
+        self.ok("start_ios", x86sim="busy")
+        matrix = self.value("run_matrix", targets=["main"], snapshot={}, steps=[
+            {"name": "tap_element", "arguments": {"label": "Confirm"}},
+            {"name": "wait_for", "arguments": {"label": "Confirmed ✓"}}])
+        self.assertTrue(matrix["ok"], matrix)
+        page = matrix["results"][0]["snapshot"]
+        self.assertEqual(page["elements"][0]["label"], "Confirmed ✓")
+        self.ok("snapshot")
+        self.ok("wait_for", label="Confirmed ✓")
+        self.assertEqual([n for _, n, _ in self.calls() if n in ("tap", "snapshot", "wait_for")],
+                         ["tap", "snapshot", "snapshot", "wait_for"])
+
+    def test_wave2_post_tap_miss_spends_only_remaining_time_on_native_wait(self):
+        (self.root / "wave2").touch()
+        (self.root / "delayed-transition").touch()
+        self.ok("start_ios", x86sim="busy")
+        matrix = self.value("run_matrix", targets=["main"], snapshot={}, steps=[
+            {"name": "tap_element", "arguments": {"label": "Confirm"}},
+            {"name": "wait_for", "arguments": {"label": "Saved", "timeout_ms": 5000}}])
+        self.assertTrue(matrix["ok"], matrix)
+        self.assertEqual(matrix["results"][0]["snapshot"]["elements"][0]["label"], "Saved")
+        calls = [(n, a) for _, n, a in self.calls() if n in ("tap", "snapshot", "wait_for")]
+        self.assertEqual([n for n, _ in calls], ["tap", "snapshot", "wait_for"])
+        self.assertTrue(0 < calls[-1][1]["timeout"] < 5)
 
     def test_wave2_compound_action_uses_only_the_managed_phone(self):
         (self.root / "wave2").touch()

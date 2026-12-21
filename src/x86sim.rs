@@ -20,7 +20,12 @@ use crate::linux_engine::Engine as LinuxEngine;
 use anyhow::{bail, ensure, Context, Result};
 use mcp::Mcp;
 use serde_json::{json, Value};
-use std::{fs::File, path::Path, process::Command, time::Duration};
+use std::{
+    fs::File,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 fn launcher() -> Result<Command> {
     let install = LinuxEngine::X86Sim.resolve()?;
@@ -60,6 +65,8 @@ pub struct X86Sim {
     // Preserve the standby state of an attached device on detach.
     restore_paused: Option<bool>,
     last_launch: Option<String>,
+    // A hint for choosing the next read. Never save a tap target or UI data.
+    tap_release: Option<Instant>,
     _lock: File,
 }
 
@@ -189,6 +196,7 @@ impl X86Sim {
     }
 
     fn call(&mut self, name: &str, mut args: Value, timeout: Duration) -> Result<Value> {
+        self.tap_release = None;
         args["phone"] = json!(self.phone);
         let reply = self.client.call(name, args, timeout)?;
         if let Some(target) = reply["structuredContent"].get("phone") {

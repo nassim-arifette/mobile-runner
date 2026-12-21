@@ -47,14 +47,23 @@ impl Screen {
         })
     }
 
-    fn matched(self, label: &str) -> Option<WaitScreen> {
-        self.elements
-            .iter()
-            .any(|row| matches_label(row, label))
-            .then(|| WaitScreen {
-                rows: self.elements.iter().filter_map(element).collect(),
-                truncated: self.truncated,
-            })
+    fn matched(mut self, label: &str) -> Option<WaitScreen> {
+        if !self.elements.iter().any(|row| matches_label(row, label)) {
+            return None;
+        }
+        // Release each raw AX record as we project it. A large screen never
+        // needs a second complete tree alongside the sanitized result.
+        self.elements.retain_mut(|row| {
+            let Some(clean) = element(row) else {
+                return false;
+            };
+            *row = clean;
+            true
+        });
+        Some(WaitScreen {
+            rows: self.elements,
+            truncated: self.truncated,
+        })
     }
 }
 
@@ -76,7 +85,12 @@ impl X86Sim {
         if self.client.exact_tap && self.ios_input() {
             // Resolve and tap on one native tree. Never replay a lost reply.
             let hold_ms = if self.client.wave2 { 35 } else { 40 };
-            return self.action("tap", json!({"exact_label":label, "hold_ms":hold_ms}));
+            self.action("tap", json!({"exact_label":label, "hold_ms":hold_ms}))?;
+            if self.client.wave2 {
+                // The async HID launcher can acknowledge before finger-up.
+                self.tap_release = Some(Instant::now() + Duration::from_millis(hold_ms));
+            }
+            return Ok(());
         }
         // A text target can match a substring or OCR fallback upstream. Resolve
         // an exact label or identifier from this frame and send only its ref.
@@ -95,14 +109,32 @@ impl X86Sim {
         // Wave 2 can poll in the launcher, avoiding repeated WSL round trips.
         // Verify its final frame with the same exact, visible match rule.
         if self.client.wave2 && self.ios_input() && !timeout.is_zero() {
+            let mut remaining = timeout;
+            if let Some(release) = self
+                .tap_release
+                .filter(|_| poll_ms.is_none() && timeout >= Duration::from_secs(1))
+            {
+                // Native wait performs a separate exact search before taking
+                // the full AX snapshot. A completed tap often needs only the
+                // latter. Poll natively if the fresh screen is still changing.
+                let start = Instant::now();
+                if release > start {
+                    thread::sleep(release - start);
+                }
+                if let Some(frame) = self.screen()?.matched(label) {
+                    return Ok(frame);
+                }
+                remaining = timeout.saturating_sub(start.elapsed());
+                ensure!(!remaining.is_zero(), "timed out waiting for {label:?}");
+            }
             let mut args = json!({
                 "target":label, "exact":true, "json":true,
-                "timeout":timeout.as_secs_f64().max(0.1)
+                "timeout":remaining.as_secs_f64().max(0.1)
             });
             if let Some(ms) = poll_ms {
                 args["poll_ms"] = json!(ms.clamp(10, 1000));
             }
-            let mut reply = self.call("wait_for", args, timeout + RPC_TIMEOUT)?;
+            let mut reply = self.call("wait_for", args, remaining + RPC_TIMEOUT)?;
             return Screen::parse(reply["structuredContent"].take(), &self.phone)?
                 .matched(label)
                 .context("x86Sim wait did not return an exact visible match");
@@ -143,7 +175,7 @@ impl X86Sim {
             // extension. Only a read may fall back to a second request.
             if let Ok(frame) = self
                 .call("screenshot", args, RPC_TIMEOUT)
-                .and_then(|reply| preview_frame(&reply, max_width, seq))
+                .and_then(|reply| preview_frame(reply, max_width, seq))
             {
                 return Ok(frame);
             }
@@ -154,7 +186,7 @@ impl X86Sim {
     pub fn screenshot(&mut self) -> Result<Vec<u8>> {
         // Default scale is one pixel per point, as used by tap, swipe and snapshot.
         let reply = self.call("screenshot", json!({"format":"png"}), RPC_TIMEOUT)?;
-        png_image(&reply)
+        png_image(reply)
     }
 }
 
@@ -167,7 +199,7 @@ fn preview_sequence(tag: &str, max_width: Option<u32>) -> Option<u64> {
     seq.parse().ok()
 }
 
-fn preview_frame(reply: &Value, max_width: Option<u32>, previous: Option<u64>) -> Result<Frame> {
+fn preview_frame(reply: Value, max_width: Option<u32>, previous: Option<u64>) -> Result<Frame> {
     let data = &reply["structuredContent"];
     let seq = data["seq"].as_u64();
     if data["unchanged"] == true {
@@ -177,31 +209,59 @@ fn preview_frame(reply: &Value, max_width: Option<u32>, previous: Option<u64>) -
         );
         return Ok(Frame::Unchanged);
     }
+    let dimension = |field: &str| u32::try_from(data[field].as_u64()?).ok().filter(|n| *n > 0);
+    let native = dimension("native_width").zip(dimension("native_height"));
     let png = png_image(reply)?;
     let Some(seq) = seq else {
         return Ok(Frame::Png(png));
     };
-    let dimension = |field: &str| u32::try_from(data[field].as_u64()?).ok().filter(|n| *n > 0);
-    let native = dimension("native_width").zip(dimension("native_height"));
     let tag = format!("x86-{seq}-{}", max_width.unwrap_or(0));
     Ok(Frame::PreviewReady { tag, png, native })
 }
 
-fn png_image(reply: &Value) -> Result<Vec<u8>> {
-    let data = reply["content"]
-        .as_array()
-        .and_then(|parts| {
-            parts
-                .iter()
-                .find(|p| p["type"] == "image" && p["mimeType"] == "image/png")
-        })
-        .and_then(|p| p["data"].as_str())
-        .context("missing x86Sim PNG image")?;
+// Decoding a large screenshot into another Vec would keep the entire base64
+// string alive alongside the PNG. The output always fits in the consumed
+// prefix. Decode whole quartets with fixed scratch space and reuse the string.
+fn decode_image(data: String) -> Result<Vec<u8>> {
+    const BLOCK: usize = 8192;
     ensure!(
         data.len() <= MAX_IMAGE.div_ceil(3) * 4,
         "x86Sim PNG exceeds 16 MiB"
     );
-    let bytes = STANDARD.decode(data)?;
+    let mut bytes = data.into_bytes();
+    let mut scratch = [0; BLOCK / 4 * 3];
+    let mut written = 0;
+    for start in (0..bytes.len()).step_by(BLOCK) {
+        let end = (start + BLOCK).min(bytes.len());
+        let n = STANDARD.decode_slice(&bytes[start..end], &mut scratch)?;
+        // Only the final quartet may contain padding.
+        ensure!(
+            end == bytes.len() || n == scratch.len(),
+            "invalid base64 padding"
+        );
+        bytes[written..written + n].copy_from_slice(&scratch[..n]);
+        written += n;
+    }
+    bytes.truncate(written);
+    bytes.shrink_to_fit();
+    Ok(bytes)
+}
+
+fn png_image(mut reply: Value) -> Result<Vec<u8>> {
+    let part = reply
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .and_then(|parts| {
+            parts
+                .iter_mut()
+                .find(|p| p["type"] == "image" && p["mimeType"] == "image/png")
+        })
+        .and_then(|p| p.get_mut("data"));
+    let Some(Value::String(data)) = part.map(Value::take) else {
+        anyhow::bail!("missing x86Sim PNG image")
+    };
+    drop(reply);
+    let bytes = decode_image(data)?;
     ensure!(
         bytes.len() <= MAX_IMAGE
             && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -308,11 +368,11 @@ mod tests {
         }
         let reply = json!({"structuredContent":{"unchanged":true,"seq":77}});
         assert!(matches!(
-            preview_frame(&reply, Some(256), Some(77))?,
+            preview_frame(reply.clone(), Some(256), Some(77))?,
             Frame::Unchanged
         ));
-        assert!(preview_frame(&reply, Some(256), None).is_err());
-        assert!(preview_frame(&reply, Some(256), Some(76)).is_err());
+        assert!(preview_frame(reply.clone(), Some(256), None).is_err());
+        assert!(preview_frame(reply, Some(256), Some(76)).is_err());
         Ok(())
     }
 
@@ -394,13 +454,25 @@ mod tests {
     }
 
     #[test]
+    fn image_decode_keeps_exact_bytes_and_checks_padding_across_blocks() -> Result<()> {
+        for size in [1, 2, 6143, 6144, 6145, 65536, 65537, 65538] {
+            let bytes: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
+            assert_eq!(decode_image(STANDARD.encode(&bytes))?, bytes);
+        }
+        let padded = STANDARD.encode(vec![0u8; 6143]);
+        assert!(decode_image(padded + "QUJD").is_err());
+        assert!(decode_image("AA!A".into()).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn requires_a_real_png_image_part() -> Result<()> {
         let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         let mut response = json!({"content":[{"type":"text","text":"caption"},
             {"type":"image","mimeType":"image/png","data":data}]});
-        assert_eq!(png_image(&response)?, STANDARD.decode(data)?);
+        assert_eq!(png_image(response.clone())?, STANDARD.decode(data)?);
         response["structuredContent"] = json!({"seq":23,"native_width":402,"native_height":874});
-        let frame = preview_frame(&response, Some(256), None)?;
+        let frame = preview_frame(response.clone(), Some(256), None)?;
         let Frame::PreviewReady { tag, native, png } = frame else {
             panic!("expected a tagged preview")
         };
@@ -408,11 +480,11 @@ mod tests {
         assert_eq!(native, Some((402, 874)));
         assert_eq!(png, STANDARD.decode(data)?);
         response["content"][1]["mimeType"] = json!("image/jpeg");
-        assert!(png_image(&response).is_err());
+        assert!(png_image(response.clone()).is_err());
         response["content"][1]["mimeType"] = json!("image/png");
         response["content"][1]["data"] =
             json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nIEND\xaeB\x60\x82"));
-        assert!(png_image(&response).is_err());
+        assert!(png_image(response).is_err());
         Ok(())
     }
 }

@@ -158,6 +158,7 @@ impl X86Sim {
             client: Mcp::open()?,
             started: false,
             last_launch: None,
+            tap_release: None,
             _lock: lock,
         };
         let mut phase = BootPhase::Initial;

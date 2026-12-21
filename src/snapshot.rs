@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Exact comparisons against the fields returned by snapshot. Combine fields
 /// to narrow a match. Role names use ASCII case-insensitive comparison.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Filter {
     id: Option<String>,
@@ -142,7 +142,7 @@ impl Probe {
     }
 }
 
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     /// Omit the elements if this page still matches the previous tag.
@@ -158,6 +158,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// A tag compares the projected page. Suppression and probes do not
+    /// contribute to that tag.
+    pub(crate) fn same_projection(&self, other: &Self) -> bool {
+        self.selector == other.selector
+            && self.offset.unwrap_or_default() == other.offset.unwrap_or_default()
+            && self.limit.unwrap_or(80) == other.limit.unwrap_or(80)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(selector) = &self.selector {
             selector.validate()?;

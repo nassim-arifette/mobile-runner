@@ -187,7 +187,7 @@ impl Runner {
     }
 
     pub(super) fn tap_and_observe(&mut self, a: TapAndObserve) -> Result<Reply> {
-        Ok(self.tap_result(a)?.into())
+        Ok(self.tap_result(a, None)?.into())
     }
 }
 

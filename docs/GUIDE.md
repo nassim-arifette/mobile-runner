@@ -188,7 +188,9 @@ IOS_TEST_SCREENSHOT=artifacts/pair/ios-simulator.png MOBILE_ANDROID_ACCEL=on \
 
 The test uses the same MCP process for both devices. It staggers the cold boots, runs the test in parallel, requires two verified counters and saves both screenshots. Hosted [Apple Silicon runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners) cannot provide nested virtualization. The CI matrix uses a separate Intel Mac with an Android 10 AOSP guest for this pair. On a constrained Mac, set `IOS_TEST_PREBOOT=1` to complete the selected simulator's first-boot migrations before starting Android. Linux CI tests two Android 15 guests, then Android 17 alongside isim.
 
-Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. A final `wait_for` can also supply the requested snapshot. The runner discards the hierarchy before any other action or another agent request. [Measurements and reproduction](../PERFORMANCE.md#android-on-windows-with-whpx).
+Use `run_matrix` for repeated checks. On Android, a successful `wait_for` and an immediately following `tap_element` on the same label share the UI hierarchy. [Measurements and reproduction](../PERFORMANCE.md#android-on-windows-with-whpx).
+
+Request a matrix `snapshot` to see the screen that satisfied the last applicable step on each target. A final `wait_for` or `tap_and_observe` with `expect` projects that screen using the matrix's own filter, pagination and `previous` tag. Android and x86Sim also reuse a final label wait. For a change-only `tap_and_observe`, use the same filter, offset and limit on both the action and the matrix to avoid another read. A later gesture invalidates the observation. A separate `snapshot` call always reads the device again.
 
 ### Wait for an Android button to settle
 

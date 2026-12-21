@@ -89,7 +89,10 @@ impl Runner {
         a.validate()?;
         self.resume_if_paused()?;
         if let Some(expect) = &a.expect {
-            return self.wait_expectation(expect, a.timeout_ms, a.poll_ms);
+            let mut result = self.wait_expectation(expect, a.timeout_ms, a.poll_ms, None)?;
+            let mut reply = serde_json::json!({"ok":true,"matched":true});
+            reply["observation"] = result["observation"].take();
+            return Ok(reply.into());
         }
         self.await_label(&a)?;
         Ok(done())

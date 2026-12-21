@@ -20,13 +20,13 @@ mod tests;
 
 /// What a matrix needs from one device. Tests substitute slow fakes.
 trait Steps {
-    fn step(&mut self, name: &str, args: Value) -> Result<()>;
+    fn step(&mut self, name: &str, args: Value, final_page: Option<&Snapshot>) -> Result<()>;
     fn snapshot(self, options: &Snapshot) -> Result<Value>;
 }
 
 impl Steps for actions::MatrixRun<'_> {
-    fn step(&mut self, name: &str, args: Value) -> Result<()> {
-        actions::MatrixRun::step(self, name, args)
+    fn step(&mut self, name: &str, args: Value, final_page: Option<&Snapshot>) -> Result<()> {
+        actions::MatrixRun::step(self, name, args, final_page)
     }
     fn snapshot(self, options: &Snapshot) -> Result<Value> {
         self.finish(options)
@@ -40,7 +40,7 @@ pub(super) struct Matrix {
     targets: Vec<String>,
     steps: Vec<MatrixStep>,
     /// Include a compact UI snapshot at the last successful step. A final
-    /// Android wait_for returns the matched screen, before it can change.
+    /// expectation or Android/x86Sim label wait returns the matched screen.
     snapshot: Option<Snapshot>,
     /// Save a local report with native PNGs, step durations and optional logs.
     evidence: Option<evidence::Options>,
@@ -166,15 +166,20 @@ impl Matrix {
         let mut completed = 0;
         let mut steps = Vec::new();
         let mut row = json!({"target": name, "ok": true});
-        let applicable = self
+        let mut applicable = self
             .steps
             .iter()
             .enumerate()
-            .filter(|(_, step)| step.applies_to(name));
-        for (n, (i, step)) in applicable.enumerate() {
-            tracker.step(n + 1, i + 1, &step.name, &step.arguments);
+            .filter(|(_, step)| step.applies_to(name))
+            .peekable();
+        while let Some((i, step)) = applicable.next() {
+            tracker.step(completed + 1, i + 1, &step.name, &step.arguments);
+            let final_page = self
+                .snapshot
+                .as_ref()
+                .filter(|_| applicable.peek().is_none());
             let start = Instant::now();
-            let result = run.step(&step.name, step.arguments.clone());
+            let result = run.step(&step.name, step.arguments.clone(), final_page);
             let elapsed = start.elapsed();
             tracker.step_done(result.is_ok(), elapsed);
             if started.is_some() {

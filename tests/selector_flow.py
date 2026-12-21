@@ -131,6 +131,63 @@ class SelectorFlow(unittest.TestCase):
         self.assertIn("do not replay", result["results"][0]["error"])
         self.assertEqual(len(self.fixture.taps), 1)
 
+    def test_matrix_reuses_only_the_matching_frame(self):
+        self.fixture.frames = [screen("Saved ✓ 東京"), screen("Next")]
+        step = {"name": "wait_for", "arguments": {
+            "expect": {"visible": {"label": "Saved ✓ 東京"}}, "timeout_ms": 0,
+        }}
+        page = {"selector": {"id": "status"}, "limit": 1}
+        row = self.ok("run_matrix", targets=["main"], steps=[step], snapshot=page)["results"][0]
+        self.assertEqual(row["snapshot"]["elements"][0]["label"], "Saved ✓ 東京")
+        self.assertNotIn("observation", row["snapshot"])
+        self.assertEqual(self.fixture.reads, 1)
+        fresh = self.ok("snapshot", **page)
+        self.assertEqual(fresh["elements"][0]["label"], "Next")
+        self.assertEqual(self.fixture.reads, 2)
+
+        step["arguments"]["expect"] = {"visible": {"label": "Next"}}
+        row = self.ok("run_matrix", targets=["main"], steps=[step],
+                      snapshot={**page, "previous": fresh["tag"]})["results"][0]
+        self.assertEqual(row["snapshot"], {"unchanged": True, "tag": fresh["tag"]})
+        self.assertEqual(self.fixture.reads, 3)
+
+    def test_matrix_intervening_tap_requires_a_fresh_snapshot(self):
+        self.fixture.frames = [screen("Cart"), screen("Deleted")]
+        steps = [
+            {"name": "wait_for", "arguments": {"expect": {"visible": {"label": "Cart"}}}},
+            {"name": "tap", "arguments": {"x": 1, "y": 2}},
+        ]
+        result = self.ok("run_matrix", targets=["main"], steps=steps,
+                         snapshot={"selector": {"id": "status"}})
+        self.assertEqual(result["results"][0]["snapshot"]["elements"][0]["label"], "Deleted")
+        self.assertEqual((self.fixture.reads, len(self.fixture.taps)), (2, 1))
+
+    def test_matrix_tap_projects_the_matched_frame_for_its_caller(self):
+        self.fixture.frames = [screen("Cart"), screen("Saved ✓ 東京"), screen("Later")]
+        step = {"name": "tap_and_observe", "arguments": {
+            "selector": {"id": "second"}, "snapshot": {"limit": 1},
+            "expect": {"visible": {"label": "Saved ✓ 東京"}}, "timeout_ms": 0,
+        }}
+        result = self.ok("run_matrix", targets=["main"], steps=[step],
+                         snapshot={"selector": {"id": "status"}})
+        element = result["results"][0]["snapshot"]["elements"][0]
+        self.assertEqual((element["id"], element["label"]), ("status", "Saved ✓ 東京"))
+        self.assertEqual((self.fixture.reads, len(self.fixture.taps)), (2, 1))
+
+    def test_matrix_change_detection_keeps_its_own_baseline(self):
+        step = {"name": "tap_and_observe", "arguments": {
+            "x": 1, "y": 2, "snapshot": {"limit": 1}, "timeout_ms": 0,
+        }}
+        # An unchanged first row still belongs in the requested full reply.
+        result = self.ok("run_matrix", targets=["main"], steps=[step], snapshot={"limit": 1})
+        self.assertEqual(result["results"][0]["snapshot"]["elements"][0]["id"], "first")
+        self.assertEqual((self.fixture.reads, len(self.fixture.taps)), (2, 1))
+        # A change-only tap cannot compare tags from different projections.
+        result = self.ok("run_matrix", targets=["main"], steps=[step],
+                         snapshot={"selector": {"id": "status"}})
+        self.assertEqual(result["results"][0]["snapshot"]["elements"][0]["id"], "status")
+        self.assertEqual((self.fixture.reads, len(self.fixture.taps)), (5, 2))
+
     def test_scroll_inspects_first_and_never_taps(self):
         row = self.ok("scroll_until", selector={"id": "second"}, **GESTURE)
         self.assertEqual((row["found"], row["reason"], row["swipes"]), (True, "matched", 0))

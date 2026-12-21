@@ -1,7 +1,7 @@
 //! Validation and UI probes shared by single-device tools and matrix steps.
 use super::{
     tools::{Element, Tap, TapAndObserve, Wait},
-    Device, Reply, Runner,
+    Device, Runner,
 };
 use crate::{
     android,
@@ -150,7 +150,11 @@ impl Runner {
         coordinates(&selector, &before["observation"])
     }
 
-    pub(super) fn tap_result(&mut self, a: TapAndObserve) -> Result<Value> {
+    pub(super) fn tap_result(
+        &mut self,
+        a: TapAndObserve,
+        final_page: Option<&Snapshot>,
+    ) -> Result<Value> {
         a.validate()?;
         self.resume_if_paused()?;
         let mut page = a.snapshot.unwrap_or_default();
@@ -191,6 +195,7 @@ impl Runner {
             a.expect.as_ref(),
             a.timeout_ms.unwrap_or(3_000),
             None,
+            final_page,
         );
         Ok(match result {
             Ok(mut result) => {
@@ -213,13 +218,15 @@ impl Runner {
         expect: &Expectation,
         timeout_ms: Option<u32>,
         poll_ms: Option<u32>,
-    ) -> Result<Reply> {
+        final_page: Option<&Snapshot>,
+    ) -> Result<Value> {
         let result = poll(
             self,
             Snapshot::default(),
             Some(expect),
             timeout_ms.unwrap_or(10_000).min(120_000),
             poll_ms,
+            final_page,
         )?;
         if result["timed_out"] == true {
             return Err(preflight(
@@ -230,7 +237,7 @@ impl Runner {
                 ),
             ));
         }
-        Ok(json!({"ok":true,"matched":true,"observation":result["observation"]}).into())
+        Ok(result)
     }
 }
 
@@ -242,13 +249,20 @@ fn poll(
     expect: Option<&Expectation>,
     timeout: u32,
     poll_ms: Option<u32>,
+    final_page: Option<&Snapshot>,
 ) -> Result<Value> {
+    // The tap's baseline decides when to stop. The caller's final page
+    // decides which elements to return and when to suppress them.
+    let baseline = page.previous.clone();
+    if let Some(options) = final_page {
+        page = options.clone();
+    }
     page.probe = expect.cloned().map(Probe::Expect);
     let deadline = Instant::now() + Duration::from_millis(timeout.into());
     let mut interval = PollInterval::new(poll_ms);
     loop {
         let mut result = runner.inspect(&page)?;
-        let changed = result["unchanged"] != true;
+        let changed = baseline.as_deref() != result["tag"].as_str();
         let observation = result
             .as_object_mut()
             .and_then(|obj| obj.remove("observation"));
@@ -260,7 +274,8 @@ fn poll(
         let remaining = deadline.saturating_duration_since(Instant::now());
         let delay = interval.next_delay();
         if matched || remaining.is_zero() || (expect.is_none() && remaining < delay) {
-            let mut out = json!({"changed":changed,"snapshot":result});
+            let mut out = json!({"changed":changed});
+            out["snapshot"] = result;
             if let Some(obs) = observation {
                 out["observation"] = obs;
                 out["matched"] = json!(matched);

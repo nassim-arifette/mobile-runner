@@ -12,7 +12,7 @@ struct ControlledSteps {
 }
 
 impl Steps for ControlledSteps {
-    fn step(&mut self, name: &str, _: Value) -> Result<()> {
+    fn step(&mut self, name: &str, _: Value, _: Option<&Snapshot>) -> Result<()> {
         self.started.send(name.to_owned()).unwrap();
         self.verdicts
             .recv()
@@ -28,7 +28,7 @@ impl Steps for ControlledSteps {
 struct Pass<'a>(&'a Fleet, &'a str);
 
 impl Steps for Pass<'_> {
-    fn step(&mut self, _: &str, _: Value) -> Result<()> {
+    fn step(&mut self, _: &str, _: Value, _: Option<&Snapshot>) -> Result<()> {
         Ok(())
     }
     fn snapshot(self, _: &Snapshot) -> Result<Value> {

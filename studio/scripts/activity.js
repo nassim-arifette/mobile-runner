@@ -84,7 +84,7 @@ const clipText = (v, max) => {
 // R2-19: the runner's labels quote with straight quotes; Studio's own text
 // uses “…”. Display only: copies keep the runner's text as it is.
 const displayQuotes = (text) => String(text ?? "").replace(/"([^"\n]{1,200})"/g, "\u201c$1\u201d");
-const listOf = (v) => (Array.isArray(v) ? v.filter((t) => typeof t === "string" && t).slice(0, 8).map((t) => t.slice(0, 80)) : []);
+const listOf = (v) => (Array.isArray(v) ? v.filter((t) => typeof t === "string" && t).slice(0, 64).map((t) => t.slice(0, 80)) : []);
 const coordOf = (v) => (Number.isInteger(v) && v >= 0 && v <= 65535 ? v : null);
 // One event of the feed, checked field by field; null when it has no id.
 function cleanEvent(e) {

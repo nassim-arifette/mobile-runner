@@ -10,7 +10,7 @@ pub enum Engine {
     X86Sim,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Installation {
     pub bin: String,
     pub distro: Option<String>,

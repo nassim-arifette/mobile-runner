@@ -8,7 +8,6 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    io::Read,
     sync::{mpsc, Mutex, PoisonError},
     thread,
 };
@@ -44,45 +43,16 @@ impl Router<'_> {
         }
     }
 
-    pub(super) fn upload(&self, req: Request) {
-        const MAX: usize = 256 * 1024 * 1024;
-        let target = match upload_target(
-            header(&req, "X-Mobile-Target-Uri"),
-            header(&req, "X-Mobile-Target"),
-        ) {
-            Ok(target) => target,
-            Err(message) => return send(req, 400, TEXT, message),
+    pub(super) fn upload(&self, req: Request, group: bool) {
+        let (upload, ext) = match super::upload::Upload::parse(&req, self.fleet, group) {
+            Ok(plan) => plan,
+            Err(error) => return respond(req, Err(error)),
         };
-        let ext = header(&req, "X-Mobile-Ext")
-            .unwrap_or("apk")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "apk" | "ipa") {
-            return send(req, 400, TEXT, "Only .apk or .ipa files are supported");
-        }
-        if !crate::fleet::valid_target(&target) {
-            return respond(req, Err(crate::tool_error::invalid("invalid target name")));
-        }
-        if body::exceeds(&req, MAX) {
-            return send(req, 400, TEXT, "upload exceeds 256 MiB");
-        }
-        let Some(admitted) = self.admit(req, Info::upload(&target, &ext)) else {
+        let Some(admitted) = self.admit(req, upload.info(&ext)) else {
             return;
         };
         let fleet = self.fleet.clone();
-        admitted.detach(move |req| {
-            let expected = req.body_length().map(|len| len as u64);
-            let mut tmp = tempfile::Builder::new()
-                .suffix(&format!(".{ext}"))
-                .tempfile()?;
-            let bytes =
-                std::io::copy(&mut req.as_reader().take(MAX as u64 + 1), tmp.as_file_mut())?;
-            anyhow::ensure!(bytes <= MAX as u64, "upload exceeds 256 MiB");
-            anyhow::ensure!(expected.is_none_or(|len| len == bytes), "incomplete upload");
-            let tmp = tmp.into_temp_path();
-            let path = tmp.to_string_lossy().into_owned();
-            let install = json!({"target": target, "path": path});
-            fleet.call("install", install)
-        });
+        admitted.detach(move |req| upload.install(req, &ext, &fleet));
     }
 
     pub(super) fn call(&self, mut req: Request) {
@@ -108,8 +78,8 @@ impl Router<'_> {
             }
             return;
         }
-        if call.name == "sessions" {
-            // Polled often, and never waits for a device.
+        if call.name == "sessions" && call.arguments.get("measure").is_none() {
+            // Only metadata polling runs inline. Host measurements may block.
             return admitted.run(|_| self.fleet.call(&call.name, call.arguments));
         }
         let fleet = self.fleet.clone();

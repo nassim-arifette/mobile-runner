@@ -6,12 +6,15 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BootOptions {
     pub gpu: Option<String>,
     pub cores: Option<u32>,
     pub memory_mb: Option<u32>,
+    /// Headless test preset. Smaller display, one Mesa worker and Vulkan off.
+    /// Use a prepared Quick Boot snapshot or cold boot with low RAM by default.
+    pub compact: Option<bool>,
     /// Cold boot with the SDK's low-RAM flag. Defaults to 40% headless scale
     /// and two Mesa workers. Explicit memory and display settings win.
     pub low_ram: Option<bool>,
@@ -22,7 +25,38 @@ pub struct BootOptions {
     pub vulkan: Option<String>,
 }
 impl BootOptions {
-    pub(in crate::android) fn validate(&self) -> Result<()> {
+    pub(crate) fn apply_compact(&mut self, profile: &super::DeviceInfo) {
+        if self.compact != Some(true) {
+            return;
+        }
+        let quick = *self.quick_boot.get_or_insert(false);
+        self.low_ram.get_or_insert(!quick);
+        self.memory_mb.get_or_insert_with(|| profile.compact_mib());
+        self.scale.get_or_insert(0.30);
+        self.cores.get_or_insert(2);
+        self.vulkan.get_or_insert_with(|| "0".into());
+        self.gpu.get_or_insert_with(|| "software".into());
+    }
+
+    /// Validate the complete launch configuration, including the inherited GPU
+    /// setting, and return the selected renderer.
+    pub(crate) fn validate(&self) -> Result<String> {
+        let gpu = self
+            .gpu
+            .clone()
+            .or_else(|| std::env::var("MOBILE_ANDROID_GPU").ok())
+            .unwrap_or_else(|| "auto".into());
+        ensure!(
+            matches!(
+                gpu.as_str(),
+                "auto" | "host" | "software" | "lavapipe" | "swiftshader" | "swangle"
+            ),
+            "unsupported Android GPU mode"
+        );
+        ensure!(
+            self.low_ram != Some(true) || self.quick_boot != Some(true),
+            "Android low_ram requires a cold boot. Set quick_boot to false or disable low_ram."
+        );
         ensure!(
             self.cores.is_none_or(|n| (1..=32).contains(&n)),
             "cores must be 1..32"
@@ -46,7 +80,7 @@ impl BootOptions {
             matches!(self.vulkan.as_deref(), None | Some("auto" | "0")),
             "choose auto or 0 for Vulkan"
         );
-        Ok(())
+        Ok(gpu)
     }
 }
 

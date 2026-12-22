@@ -200,7 +200,9 @@ async function studio(rate, reply, devices = {}, sessions = [], prefs = {}, extr
       }
       // Review 3: POST /upload installs (its body is the file); its headers are in `fetches`.
       if (url === "/upload") return new Response("ok");
+      if (url === "/upload-group" && extra.install) return extra.install(init);
       const data = JSON.parse(init.body);
+      if (data.name === "sessions" && data.arguments?.measure) return reply(data);
       if (data.name === "sessions" || data.name === "devices")
         return Response.json(data.name === "sessions" ? sessions : devices);
       requests.push({ ...data, url, now });

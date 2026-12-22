@@ -1,5 +1,8 @@
-//! Validate an entire matrix before starting any thread. Workers run in
-//! parallel across targets and sequentially under each target's runner lock.
+//! Validate before dispatch. A bounded worker pool keeps steps sequential
+//! on each device, including temporary guests managed by a farm.
+
+mod farm;
+mod workers;
 
 use super::{batch_result, progress::Tracker, valid_target, Capabilities, Fleet, Gate, Slot};
 use crate::{
@@ -37,7 +40,15 @@ impl Steps for actions::MatrixRun<'_> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Matrix {
     /// Every selected target must have at least one applicable step.
+    #[schemars(length(min = 1, max = 64))]
     targets: Vec<String>,
+    /// Maximum concurrent targets, 1 to 8. Defaults to 8 on live sessions and 1 for a farm.
+    #[schemars(range(min = 1, max = 8))]
+    parallelism: Option<usize>,
+    /// Boot, test and stop temporary workers instead of using existing sessions.
+    farm: Option<farm::Farm>,
+    /// One to 100 steps. Use [] for a farm capacity check or a live group start.
+    #[schemars(length(max = 100))]
     steps: Vec<MatrixStep>,
     /// Include a compact UI snapshot at the last successful step. A final
     /// expectation or Android/x86Sim label wait returns the matched screen.
@@ -102,14 +113,26 @@ impl MatrixStep {
 
 impl Matrix {
     fn validate(&self) -> Result<()> {
+        let allow_empty = self
+            .farm
+            .as_ref()
+            .is_some_and(|farm| farm.plan_only || farm.keep_running);
         ensure!(
             (1..=super::MAX_MATRIX_TARGETS).contains(&self.targets.len())
-                && (1..=100).contains(&self.steps.len()),
-            "use 1–8 targets and 1–100 steps"
+                && (usize::from(!allow_empty)..=100).contains(&self.steps.len()),
+            "use 1–64 targets and 1–100 steps"
         );
         ensure!(
             self.targets.iter().collect::<HashSet<_>>().len() == self.targets.len(),
             "duplicate target"
+        );
+        ensure!(
+            (1..=super::MAX_PARALLEL).contains(&self.width()),
+            "parallelism must be 1..8"
+        );
+        ensure!(
+            self.farm.is_none() || self.sessions.is_none(),
+            "a farm requires unused targets, omit sessions"
         );
         if let Some(snapshot) = &self.snapshot {
             snapshot.validate()?;
@@ -125,7 +148,8 @@ impl Matrix {
         for target in &self.targets {
             ensure!(valid_target(target), "invalid target name");
             ensure!(
-                self.steps.iter().any(|step| step.applies_to(target)),
+                (allow_empty && self.steps.is_empty())
+                    || self.steps.iter().any(|step| step.applies_to(target)),
                 "no steps apply to target {target:?}"
             );
         }
@@ -147,6 +171,34 @@ impl Matrix {
                 sessions.values().all(|&id| id > 0),
                 "session numbers must be positive"
             );
+        }
+        Ok(())
+    }
+
+    fn width(&self) -> usize {
+        self.parallelism.unwrap_or(if self.farm.is_some() {
+            1
+        } else {
+            super::MAX_PARALLEL
+        })
+    }
+
+    fn validate_device(&self, name: &str, capabilities: &Capabilities) -> Result<()> {
+        for (i, step) in self
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.applies_to(name))
+        {
+            capabilities
+                .validate(&step.name, &step.arguments)
+                .map_err(|e| {
+                    tool_error::invalid(format!(
+                        "target {name:?}, step {} ({}): {e:#}",
+                        i + 1,
+                        step.name
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -218,17 +270,22 @@ impl Matrix {
 
 impl Fleet {
     pub(super) fn matrix(&self, mut matrix: Matrix, gate: Option<&Gate>) -> Result<Reply> {
+        // A delayed job must never be redirected to a replacement session.
+        matrix.preflight |= matrix.farm.is_some();
         matrix
             .validate()
             .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
-        let targets = self.matrix_targets(&matrix.targets)?;
-        if matrix.preflight {
-            self.preflight_matrix(
-                &targets,
-                &matrix.steps,
-                matrix.sessions.get_or_insert_with(BTreeMap::new),
-            )?;
-        }
+        let targets = if matrix.farm.is_none() {
+            let targets = self.matrix_targets(&matrix.targets)?;
+            if matrix.preflight || matrix.targets.len() > matrix.width() {
+                let mut sessions = matrix.sessions.take().unwrap_or_default();
+                self.preflight_matrix(&targets, &matrix, &mut sessions)?;
+                matrix.sessions = Some(sessions);
+            }
+            targets
+        } else {
+            Vec::new()
+        };
         let run = MatrixExecution {
             fleet: self,
             matrix: &matrix,
@@ -241,20 +298,12 @@ impl Fleet {
             },
         };
 
-        // Spawn all targets before joining, and keep the caller's order even
-        // when later targets finish first.
-        let results = std::thread::scope(|scope| {
-            let jobs = targets
-                .into_iter()
-                .enumerate()
-                .map(|(i, (name, slot))| {
-                    let run = &run;
-                    scope.spawn(move || run.execute(i + 1, name, slot))
-                })
-                .collect::<Vec<_>>();
-            jobs.into_iter()
-                .map(|job| job.join().unwrap())
-                .collect::<Vec<_>>()
+        if let Some(farm) = &matrix.farm {
+            return farm.run(run);
+        }
+        let results = workers::ordered(targets.len(), matrix.width(), |i| {
+            let (name, slot) = &targets[i];
+            run.execute(i + 1, name, slot.clone())
         });
         let mut result = batch_result(results);
         run.report.finish(&mut result);
@@ -263,6 +312,11 @@ impl Fleet {
 
     fn matrix_targets<'a>(&self, targets: &'a [String]) -> Result<Vec<(&'a str, Slot)>> {
         let slots = self.slots.lock().unwrap();
+        let watch = self.watch();
+        ensure!(
+            !targets.iter().any(|name| watch.farm.contains(name)),
+            "a selected target belongs to a running farm"
+        );
         targets
             .iter()
             .map(|key| {
@@ -279,7 +333,7 @@ impl Fleet {
     fn preflight_matrix(
         &self,
         targets: &[(&str, Slot)],
-        steps: &[MatrixStep],
+        matrix: &Matrix,
         sessions: &mut BTreeMap<String, u64>,
     ) -> Result<()> {
         for &(name, ref slot) in targets {
@@ -301,17 +355,9 @@ impl Fleet {
                     format!("target {name:?} has a new session. Refresh sessions before retrying"),
                 ));
             }
-            let capabilities = Capabilities::new(engine, runner.serial().as_deref(), guest);
-            for (i, step) in steps.iter().enumerate().filter(|(_, s)| s.applies_to(name)) {
-                capabilities
-                    .validate(&step.name, &step.arguments)
-                    .map_err(|e| {
-                        tool_error::invalid(format!(
-                            "target {name:?}, step {} ({}): {e:#}",
-                            i + 1,
-                            step.name
-                        ))
-                    })?;
+            if matrix.preflight {
+                let capabilities = Capabilities::new(engine, runner.serial().as_deref(), guest);
+                matrix.validate_device(name, &capabilities)?;
             }
         }
         Ok(())
@@ -328,6 +374,31 @@ struct MatrixExecution<'a> {
 }
 
 impl MatrixExecution<'_> {
+    fn tracker<'a>(&'a self, name: &'a str) -> Tracker<'a> {
+        Tracker::begin(
+            &self.fleet.watch,
+            name,
+            self.run_id,
+            self.matrix.request.as_deref(),
+            self.matrix.total(name),
+        )
+    }
+
+    fn steps(
+        &self,
+        position: usize,
+        name: &str,
+        runner: &mut Runner,
+        tracker: &Tracker<'_>,
+    ) -> Value {
+        let mut row = self.matrix.execute(runner, name, tracker);
+        if let Some(options) = &self.matrix.evidence {
+            tracker.phase("evidence");
+            self.report.collect(runner, options, position, &mut row);
+        }
+        row
+    }
+
     fn execute(&self, position: usize, name: &str, slot: Slot) -> Value {
         let mut runner = slot.lock().unwrap();
         // The target may have been taken over while this
@@ -351,19 +422,8 @@ impl MatrixExecution<'_> {
         }
         // Progress lives outside the runner, so `sessions`
         // and `matrix_status` see it while this lock is held.
-        let tracker = Tracker::begin(
-            &self.fleet.watch,
-            name,
-            self.run_id,
-            self.matrix.request.as_deref(),
-            self.matrix.total(name),
-        );
-        let mut row = self.matrix.execute(&mut runner, name, &tracker);
-        if let Some(options) = &self.matrix.evidence {
-            tracker.phase("evidence");
-            self.report
-                .collect(&mut runner, options, position, &mut row);
-        }
+        let tracker = self.tracker(name);
+        let row = self.steps(position, name, &mut runner, &tracker);
         tracker.finish(row["ok"] == true);
         // The steps resumed a device the idle monitor paused.
         if !runner.is_paused() {

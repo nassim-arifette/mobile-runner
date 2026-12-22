@@ -172,8 +172,8 @@ fn summaries_never_hold_typed_text_or_paths() {
     assert_eq!(targets("tap", json!({})), ["main"]);
     assert_eq!(targets("tap", json!({"target": "pixel-1"})), ["pixel-1"]);
     assert_eq!(targets("start_pair", json!({})), ["android", "ios"]);
-    let nine: Vec<String> = (0..9).map(|i| format!("t{i}")).collect();
-    assert_eq!(targets("run_matrix", json!({"targets": nine})).len(), 8);
+    let many: Vec<String> = (0..65).map(|i| format!("t{i}")).collect();
+    assert_eq!(targets("run_matrix", json!({"targets": many})).len(), 64);
     assert!(targets("devices", json!({"target": "x"})).is_empty());
     assert!(targets("create_android_avd", json!({})).is_empty());
     assert!(targets("android_images", json!({})).is_empty());

@@ -3,7 +3,6 @@
 //! result and rechecks manual control after acquiring the device lock.
 
 mod client;
-mod host;
 mod http;
 mod links;
 mod metadata;
@@ -348,7 +347,6 @@ fn held_message(target: &str, holder: &str, paused: bool) -> String {
 /// server in-process.
 struct Desk {
     fleet: Box<dyn Sessions>,
-    profiler: crate::profile::Profiler,
     x86sim: crate::x86sim::Bridge,
     previews: http::PreviewPool,
     board: Mutex<Board>,
@@ -401,7 +399,6 @@ impl Desk {
     fn with_sessions(fleet: Box<dyn Sessions>) -> Self {
         Self {
             fleet,
-            profiler: Default::default(),
             x86sim: Default::default(),
             previews: Default::default(),
             board: Mutex::default(),

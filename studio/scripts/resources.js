@@ -162,6 +162,11 @@ $("lowRam").onchange = () => setPref("lowRam", $("lowRam").checked);
 
 // Keep explicit SDK settings and every non-emulator backend untouched.
 function withMemoryPreference(action, args) {
+  // Automated test images launch as disposable compact guests from the
+  // library. The advanced emulator form supplies its own explicit options.
+  if (action === "start_android" && !args.options && !args.window && farmATD(args.avd)) {
+    return { ...args, read_only: args.read_only ?? true, options: { compact: true } };
+  }
   if (prefs.data.lowRam !== true) return args;
   if (action === "start_android" && args.options?.low_ram == null && !args.options?.quick_boot) {
     return { ...args, options: { ...args.options, low_ram: true, quick_boot: false } };

@@ -10,6 +10,7 @@ mod screen;
 mod studio;
 
 pub use build::inspect_build;
+pub(crate) use catalog::valid_name;
 pub use catalog::{create, list_phones};
 pub use host::check_host;
 pub(crate) use screen::WaitScreen;
@@ -61,7 +62,7 @@ pub struct X86Sim {
     pub paused: bool,
     client: Mcp,
     // Only the session that issued sim_start owns shutdown.
-    started: bool,
+    started: Option<boot::Started>,
     // Preserve the standby state of an attached device on detach.
     restore_paused: Option<bool>,
     last_launch: Option<String>,

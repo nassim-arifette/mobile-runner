@@ -195,7 +195,11 @@ class ProtocolTest(unittest.TestCase):
                 self.assertNotIn("outputSchema", tools["screenshot"])
                 self.assertIn("session", tools["tap"]["inputSchema"]["properties"])
                 self.assertNotIn("session", tools["start_ios"]["inputSchema"]["properties"])
-                self.assertIn("sessions", tools["run_matrix"]["inputSchema"]["properties"])
+                schema = tools["run_matrix"]["inputSchema"]["properties"]
+                for key in ("sessions", "farm", "parallelism"):
+                    self.assertIn(key, schema)
+                self.assertEqual(schema["targets"]["maxItems"], 64)
+                self.assertIn("live", tools["list_x86sim"]["inputSchema"]["properties"])
 
     def test_invalid_call_envelopes_return_protocol_errors_before_dispatch(self):
         agent = Agent("--studio", {})

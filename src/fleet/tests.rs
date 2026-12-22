@@ -693,6 +693,37 @@ fn sessions_tell_attached_android_devices_from_started_ones() {
 }
 
 #[test]
+fn performance_is_opt_in_pinned_and_excludes_other_sessions() -> Result<()> {
+    let fleet = Fleet::default();
+    let first = fleet.test_runner("A λ", android("R5CT1234", false, false));
+    fleet.test_runner("B", android("R5CT8888", false, false));
+    let session = fleet.session_id("A λ").unwrap();
+    let request = json!({"measure":{"A λ":session}});
+    let held = first.lock().unwrap();
+    assert!(fleet.sessions()[0].get("performance").is_none());
+    let Reply::Text(text) = fleet.call("sessions", request.clone())? else {
+        panic!("expected metadata")
+    };
+    let rows: Value = serde_json::from_str(&text)?;
+    assert_eq!(rows[0]["engine"], "Busy");
+    assert_eq!(rows[0]["performance"]["state"], "unavailable");
+    assert!(rows[1].get("performance").is_none());
+    drop(held);
+    fleet.test_runner("A λ", android("R5CT0000", false, false));
+    let stale = fleet.call("sessions", request).err().unwrap();
+    assert_eq!(crate::tool_error::code(&stale), Some("SESSION_CHANGED"));
+    for invalid in [
+        json!({}),
+        json!({"B":0}),
+        json!({"unknown":1}),
+        json!({"B":"1"}),
+    ] {
+        assert!(fleet.call("sessions", json!({"measure":invalid})).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn session_capabilities_are_optional_and_do_not_probe_devices() {
     let fleet = Fleet::default();
     let emulator = fleet.test_runner("a", android("emulator-5554", true, false));

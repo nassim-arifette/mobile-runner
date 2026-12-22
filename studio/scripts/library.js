@@ -333,6 +333,7 @@ function addGroup(catalog, kind, title, items) {
   catalog.append(group);
 }
 function renderCatalog() {
+  refreshFarmEntry();
   // Rebuilding would drop a rename in progress; finish() renders again.
   if (renaming?.where === "row") {
     catalogDirty = true;

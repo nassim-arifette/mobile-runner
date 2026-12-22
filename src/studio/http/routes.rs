@@ -4,8 +4,8 @@ use super::{
     reply::{bad_request, ok_json, HttpReply},
     Desk, Fleet, Request, TEXT,
 };
+use crate::host::memory;
 use crate::studio::{
-    host::memory,
     preferences::{prefs_response, PREFS_MAX},
     ACTIVITY_MAX,
 };

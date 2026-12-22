@@ -398,6 +398,27 @@ fn upload_targets_are_decoded_exactly() {
 }
 
 #[test]
+fn group_upload_never_falls_back_to_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, token) = serve_routes(dir.path(), dir.path());
+    let auth = ("X-Mobile-Token", token.as_str());
+    let selection = ("X-Mobile-Sessions", "[3]");
+    let send = |url, headers: &[(&str, &str)]| http(&host, "POST", url, headers, "PK");
+    assert_eq!(send("/upload-group", &[]).0, 403);
+    assert_eq!(send("/upload-group", &[auth]).0, 400);
+    assert_eq!(send("/upload-group", &[auth, selection]).0, 400);
+    assert_eq!(
+        send(
+            "/upload-group",
+            &[auth, selection, ("X-Mobile-Target", "main")]
+        )
+        .0,
+        400
+    );
+    assert_eq!(send("/upload", &[auth, selection]).0, 400);
+}
+
+#[test]
 fn uploads_go_to_the_target_named_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let fleet = Fleet::default();

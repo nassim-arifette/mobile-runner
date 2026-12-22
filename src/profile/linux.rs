@@ -1,6 +1,6 @@
 //! Host-side accounting for an owned emulator and the helpers it launches.
 
-use super::ProcessSample;
+use super::{ProcessSample, Resident};
 use std::{collections::BTreeSet, fs, path::Path};
 
 pub(super) fn measure(pid: u32) -> Option<ProcessSample> {
@@ -50,14 +50,25 @@ fn stat(dir: &Path) -> Option<Stat> {
     })
 }
 
-fn pss_kib(dir: &Path) -> Option<u64> {
+fn rollup(dir: &Path) -> Option<(u64, Option<Resident>)> {
     let text = fs::read_to_string(dir.join("smaps_rollup")).ok()?;
-    let mut value = text
-        .lines()
-        .find_map(|s| s.strip_prefix("Pss:"))?
-        .split_ascii_whitespace();
-    let kib = value.next()?.parse().ok()?;
-    (value.next()? == "kB").then_some(kib)
+    let kib = |field: &str| {
+        let mut words = text
+            .lines()
+            .find_map(|s| s.strip_prefix(field))?
+            .split_ascii_whitespace();
+        let value = words.next()?.parse::<u64>().ok()?;
+        (words.next()? == "kB").then_some(value)
+    };
+    let pss = kib("Pss:")?;
+    let details = || {
+        Some(Resident {
+            private_mib: kib("Private_Clean:")?.checked_add(kib("Private_Dirty:")?)? as f64 / 1024.,
+            shared_mib: kib("Shared_Clean:")?.checked_add(kib("Shared_Dirty:")?)? as f64 / 1024.,
+            proportional_mib: pss as f64 / 1024.,
+        })
+    };
+    Some((pss, details()))
 }
 
 // Each thread has its own children list. Avoid enumerating unrelated host
@@ -91,6 +102,7 @@ fn sample_tree(
     let mut ticks = 0u64;
     let mut pages = 0u64;
     let mut pss = Some(0u64);
+    let mut resident = Some(Resident::default());
     while let Some((id, parent)) = pending.pop() {
         let dir = root.join(id.to_string());
         let Some(before) = stat(&dir) else {
@@ -100,7 +112,7 @@ fn sample_tree(
             continue;
         }
         let children = children(&dir);
-        let memory = pss_kib(&dir);
+        let memory = rollup(&dir);
         // A PID may have exited or been reused while reading its mappings.
         let Some(after) = stat(&dir) else {
             continue;
@@ -111,7 +123,8 @@ fn sample_tree(
         seen.insert(id);
         ticks = ticks.checked_add(before.ticks)?;
         pages = pages.checked_add(before.rss_pages)?;
-        pss = pss.and_then(|total| total.checked_add(memory?));
+        pss = pss.and_then(|total| total.checked_add(memory?.0));
+        resident = resident.and_then(|total| Some(total + memory?.1?));
         pending.extend(children?.into_iter().map(|child| (child, Some(id))));
     }
     if !seen.contains(&pid) || stat(&root_dir)?.started != identity {
@@ -128,6 +141,7 @@ fn sample_tree(
         cpu_seconds: ticks as f64 / ticks_per_second as f64,
         memory_mib,
         memory_kind,
+        resident,
         processes: seen.len(),
     })
 }
@@ -148,6 +162,7 @@ pub(super) fn phone_memory(path: &str, reading: &mut super::Reading) {
     }
     reading.memory_mib = Some(sample.memory_mib);
     reading.memory_kind = Some(sample.memory_kind);
+    reading.resident = sample.resident;
     reading.processes = Some(sample.processes);
     if reading.gpu_helper_mib.is_none() {
         reading.gpu_helper_mib = helper_memory(root, server);
@@ -202,7 +217,7 @@ fn helper_memory(root: &Path, server: u32) -> Option<f64> {
         return None;
     }
     let pid = unique_process(root, "mtlvk", socket)?;
-    let kib = pss_kib(&root.join(pid.to_string()))?;
+    let (kib, _) = rollup(&root.join(pid.to_string()))?;
     (unique_process(root, "mtlvk", socket) == Some(pid)).then_some(kib as f64 / 1024.)
 }
 
@@ -221,7 +236,9 @@ mod tests {
         fs::write(dir.join("stat"), stat).unwrap();
         fs::write(
             dir.join("smaps_rollup"),
-            "Rss: 2048 kB\nPss: 1024 kB\nPss_Anon: 50 kB\n",
+            "Rss: 2048 kB\nPss: 1024 kB\nPss_Anon: 50 kB\n\
+             Shared_Clean: 1024 kB\nShared_Dirty: 512 kB\n\
+             Private_Clean: 128 kB\nPrivate_Dirty: 384 kB\n",
         )
         .unwrap();
     }
@@ -266,6 +283,10 @@ mod tests {
         assert_eq!(sample.cpu_seconds, 2.);
         assert_eq!(sample.memory_kind, "pss");
         assert_eq!(sample.memory_mib, 4.);
+        let resident = sample.resident.unwrap();
+        assert_eq!(resident.private_mib, 2.);
+        assert_eq!(resident.shared_mib, 6.);
+        assert_eq!(resident.proportional_mib, 4.);
     }
 
     #[test]
@@ -277,6 +298,7 @@ mod tests {
         fs::remove_file(root.join("20/smaps_rollup")).unwrap();
         let sample = sample_tree(root, 10, 100, 4096).unwrap();
         assert_eq!(sample.memory_kind, "rss");
+        assert!(sample.resident.is_none());
         assert_eq!(sample.memory_mib, 4.);
         fs::write(root.join("10/stat"), "10 (gone) Z 1").unwrap();
         assert!(sample_tree(root, 10, 100, 4096).is_none());

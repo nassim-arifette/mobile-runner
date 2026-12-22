@@ -62,6 +62,96 @@ x86Sim discovery and statistics connections close after 30 seconds without
 a query. The next read opens a fresh connection. This cleanup does not close
 active device sessions or native controls.
 
+## Device farm measurements
+
+On 22 December 2026 we tested a 16 GiB Windows PC with WHPX. These are
+observations for a small counter app on this host. Browser tabs, other
+applications, swap, and cold boot costs affect how many devices fit.
+Use [Device farm](docs/GUIDE.md#start-a-device-farm) to check the current
+budget before starting. Count a device only after it accepts input.
+
+### Android
+
+Mobile Runner starts the group sequentially and keeps admitted devices
+awake. The test installs and launches the same counter on each guest, then
+runs ten taps per round in parallel. Each tap must reach the next expected
+value. A final independent snapshot must confirm the count on every guest.
+The test also checks that no guest is paused, stops each owned session, and
+checks the remaining sessions and emulator processes.
+
+| Image and guest RAM | Requested | Live and verified | Taps per device | Group startup | Minimum free host RAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Android 15 AOSP ATD, 640 MiB | 6 | 6 | 30 | 258 s | 1,859 MiB |
+| Android 15 AOSP ATD, 640 MiB | 8 | 6 | 100 | 287 s | 1,393 MiB |
+
+The six-device runs began with 6,185 and 6,762 MiB available respectively.
+The second used an experimental 512 MiB reserve. The next boot needed
+1,280 MiB in addition to that reserve. With 1,537 MiB available, the
+runner declined the two remaining starts. The six guests completed 600
+taps. The median round after installation took about a second across all six.
+
+Compact mode used two virtual CPUs, software graphics, one Mesa worker,
+Vulkan off, a 324 × 576 display, read-only copies and cold boot. Android's
+[Automated Test Devices](https://developer.android.com/studio/test/managed-devices)
+omit services and hardware rendering. Use an appropriate system image for
+Google services, full graphics or native-resolution checks. Lower results
+from this workload cannot predict how much memory a large application needs.
+
+- Android 15 ATD failed to reach readiness within 240 s at 512 and 576 MiB.
+  One 608 MiB guest passed 50 taps. The multi-device runs used 640 MiB.
+  A prepared 640 MiB Quick Boot snapshot failed
+  to restore on this WHPX machine. Keep cold boot for this setup.
+- Android 11 ATD timed out at 384 MiB. At 448 MiB Android reported boot
+  completion but the package service failed while installing the UI reader.
+  At 480 MiB the connection failed while waiting for the launched app.
+  At 512 MiB one guest passed 30 taps. Eight guests started in 519 seconds
+  and passed the first ten taps each. The harness saw less than 512 MiB of
+  free host RAM before the next round and stopped the run. Eight is not a
+  confirmed steady capacity. The live group now retains a memory allowance
+  for earlier guests even when Windows trims their idle working sets.
+
+### Selective installation and shared RAM
+
+On three clean Android 15 ATDs, one 8,527-byte APK upload installed the app
+on guests 1 and 3 in 3.075 s. ADB package checks returned absent on all three
+before the upload, then present, absent, present. A tap on guest 1 left the
+counter on guest 3 unchanged. Both recipients completed 51 taps and the
+runner released all three sessions. An uploaded file is temporary. Each
+Android guest has its own writable layer and application data.
+
+The three active emulator process trees reported 2,979 MiB private and
+213 MiB of shared mappings counted at full size, or 3,009 MiB in total
+after assigning each process its share of common pages. The two recipients
+accounted for about 2,011 MiB of that estimate. These pages can also be
+mapped by unrelated processes. The measurements cannot establish which
+pages belong to the APK or how much RAM a second installation saved.
+
+- **Windows** reads working-set page flags for each owned process on demand.
+  A shareable page counts as shared only when at least two processes map it.
+  The proportional estimate divides each such page by the reported number of
+  users. Windows [caps this count at seven](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-psapi_working_set_block),
+  which can overestimate the charge for widely shared pages.
+- **Linux** uses private, shared and PSS counters from `smaps_rollup` where
+  available. In both systems the proportional total excludes separately
+  reported graphics helpers. For x86Sim, Studio also shows a separate
+  estimate of the selected devices' share of helper host RAM. It divides
+  each helper's PSS by its total number of users, including unselected
+  devices. A missing user count stays unknown. Guest RAM, process commitment,
+  working set and proportional cost measure different things.
+- **Storage** is separate from memory. Multiple Android copies can use a
+  single base image. A selected upload sends one file to the host. Each
+  platform still performs a separate install per selected guest.
+
+Reproduce the selection check on a clean ATD with the repository's counter
+APK, ADB on the path and the optional instrumentation reader. Replace the
+paths and AVD name to match the host.
+
+```sh
+python tests/benchmark_farm.py target/release/mobile-runner \
+  --avd MobileRunnerFarm35 --apk /builds/counter.apk \
+  --reader /builds/mobile-runner-ui.apk --copies 3 --rounds 5
+```
+
 ## Checking performance before merge
 
 The Linux job in [test.yml](.github/workflows/test.yml) compares the release
@@ -942,7 +1032,7 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
-| `MOBILE_MCP_WORKERS` | 4 | Set 1–32 per stdio client. More workers can overlap I/O on distinct targets. A single `run_matrix` still accepts up to eight targets. |
+| `MOBILE_MCP_WORKERS` | 4 | Set 1–32 per stdio client. More workers can overlap I/O on distinct targets. A single `run_matrix` accepts up to 64 targets and at most eight parallel tests. |
 | `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 240 | Allow 1–1800 seconds for an x86Sim phone to become interactive. The benchmark includes additional time for the runner to finish and close its session. |
 | `MOBILE_ANDROID_BOOT_PARALLELISM` | 2 | Set 1 on hosts with large memory or CPU spikes at boot. This limits concurrent boots, not running guests. Studio runs at most eight boot workers and queues eight more starts. |
 | `MOBILE_ANDROID_CORES`, `MOBILE_ANDROID_RAM_MB` | 2, 1024 | Increase RAM if the guest repeatedly restarts services or fails to draw. More vCPUs can increase host contention. |

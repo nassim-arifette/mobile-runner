@@ -44,7 +44,7 @@ Testing a mobile app usually means two machines, two toolchains and a lot of swi
 - **Android emulators.** Choose SDK profiles for phones, tablets, foldables, Wear OS, TV, Automotive, XR, glasses and desktop. [Browse system images and controls](docs/GUIDE.md#android-emulators-and-controls), adjust graphics and memory, simulate conditions and record the preview.
 - **Built for AI agents.** A single [MCP](https://modelcontextprotocol.io) server gives Claude Code, Codex, Cursor or any MCP client 50 tools to start devices, find controls, verify actions and run checks. Connect it through Studio to watch each call live.
 - **You stay in control.** See which agent is working on which device, follow its activity feed and **Take over** a phone with one click. While you hold a device, the agent can still look at it, but its actions there are refused until you **Hand back**. A hold lasts 30 minutes and renews while you keep using the device.
-- **One test, every device.** Write a scenario once and run it on up to eight devices in parallel, with live progress, a screenshot of each device and a report of the run.
+- **[Device farm](docs/GUIDE.md#start-a-device-farm).** Start a live group, send one build to selected devices, or queue up to 64 jobs with up to eight tests in parallel. Check host memory before launching.
 - **Local and private.** Everything runs on your computer. Studio listens on `127.0.0.1` only, and every action needs a secret created for that session.
 
 ## A quick tour

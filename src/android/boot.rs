@@ -181,7 +181,15 @@ fn guest_memory(api: Option<u32>, requested: Option<&str>) -> Result<String> {
         .context("invalid MOBILE_ANDROID_RAM_MB")?;
     ensure!(mb > 0, "MOBILE_ANDROID_RAM_MB must be positive");
     // Android Emulator 37.1.11+ enforces a 4 GiB floor for API 37 phones.
-    Ok(if api >= Some(37) { mb.max(4096) } else { mb }.to_string())
+    Ok(guest_mib(api, mb).to_string())
+}
+
+pub(crate) fn guest_mib(api: Option<u32>, mb: u32) -> u32 {
+    if api >= Some(37) {
+        mb.max(4096)
+    } else {
+        mb
+    }
 }
 
 // Quick Boot can silently fall back to a cold boot. Only relax the launcher
@@ -228,18 +236,19 @@ fn prepare_emulator(
     avd: &str,
     window: bool,
     read_only: bool,
-    gpu: &str,
     report: &str,
-    options: &BootOptions,
+    mut options: BootOptions,
 ) -> Result<EmulatorLaunch> {
+    let profile = avd_info(avd);
+    options.apply_compact(&profile);
+    let gpu = options.validate()?;
     let mode = resolve_boot_mode(
-        options,
+        &options,
         std::env::var("MOBILE_ANDROID_LOW_RAM").ok().as_deref(),
         std::env::var("MOBILE_ANDROID_QUICKBOOT").ok().as_deref(),
         || avd_has_quickboot(avd),
     )?;
     let mut cmd = emulator();
-    let profile = avd_info(avd);
     let ram = options
         .memory_mb
         .map(|v| v.to_string())
@@ -273,7 +282,7 @@ fn prepare_emulator(
         "-cores",
         &cores,
         "-gpu",
-        gpu,
+        &gpu,
     ]);
     if !window {
         cmd.arg("-no-window");
@@ -304,9 +313,12 @@ fn prepare_emulator(
     )?;
     if mode == BootMode::LowRam {
         cmd.arg("-lowram");
-        // Bound Mesa's worker-local scratch space for CPU rendering. Hardware
-        // drivers ignore this setting. Only the emulator child inherits it.
-        if std::env::var_os("LP_NUM_THREADS").is_none() {
+    }
+    // Limit worker-local renderer allocations only in the emulator process.
+    if std::env::var_os("LP_NUM_THREADS").is_none() {
+        if options.compact == Some(true) {
+            cmd.env("LP_NUM_THREADS", "1");
+        } else if mode == BootMode::LowRam {
             cmd.env("LP_NUM_THREADS", "2");
         }
     }
@@ -346,20 +358,7 @@ fn reported_port(listener: TcpListener, child: &mut OwnedChild, until: Instant) 
 
 impl Android {
     pub fn start(avd: &str, window: bool, read_only: bool, options: BootOptions) -> Result<Self> {
-        options.validate()?;
         let reader = adb::configured_apk(read_only)?;
-        let gpu = options
-            .gpu
-            .clone()
-            .or_else(|| std::env::var("MOBILE_ANDROID_GPU").ok())
-            .unwrap_or_else(|| "auto".into());
-        ensure!(
-            matches!(
-                gpu.as_str(),
-                "auto" | "host" | "software" | "lavapipe" | "swiftshader" | "swangle"
-            ),
-            "unsupported Android GPU mode"
-        );
         ensure!(!avd.is_empty() && !avd.starts_with('-'), "invalid AVD name");
         static BOOTS: std::sync::LazyLock<BootGate> = std::sync::LazyLock::new(BootGate::default);
         let _permit = BOOTS.acquire(boot_parallelism()?);
@@ -371,7 +370,7 @@ impl Android {
             sdk_tmp,
             quickboot,
             timeout,
-        } = prepare_emulator(avd, window, read_only, &gpu, &report, &options)?;
+        } = prepare_emulator(avd, window, read_only, &report, options)?;
         let started = Instant::now();
         let mut child =
             OwnedChild::spawn_logged(&mut command, std::env::var_os("MOBILE_ANDROID_LOG"))?;
@@ -575,9 +574,46 @@ mod tests {
     }
 
     #[test]
+    fn compact_defaults_follow_the_image_and_preserve_explicit_settings() -> Result<()> {
+        let atd = super::super::DeviceInfo {
+            image_tag: Some("aosp_atd".into()),
+            api: Some(35),
+            ..Default::default()
+        };
+        let mut options = BootOptions {
+            compact: Some(true),
+            ..Default::default()
+        };
+        options.apply_compact(&atd);
+        assert_eq!(options.memory_mb, Some(640));
+        assert_eq!(options.scale, Some(0.30));
+        assert_eq!(options.low_ram, Some(true));
+        assert_eq!(options.vulkan.as_deref(), Some("0"));
+        let mut custom = BootOptions {
+            compact: Some(true),
+            quick_boot: Some(true),
+            scale: Some(0.5),
+            cores: Some(1),
+            gpu: Some("host".into()),
+            memory_mb: Some(896),
+            ..Default::default()
+        };
+        custom.apply_compact(&atd);
+        assert_eq!(custom.low_ram, Some(false));
+        assert_eq!(custom.memory_mb, Some(896));
+        assert_eq!(custom.scale, Some(0.5));
+        assert_eq!(custom.cores, Some(1));
+        assert_eq!(custom.validate()?, "host");
+        custom.low_ram = Some(true);
+        assert!(custom.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn explicit_boot_options_override_worker_defaults() -> Result<()> {
         let options = BootOptions {
             memory_mb: Some(1536),
+            gpu: Some("auto".into()),
             low_ram: Some(true),
             cores: Some(3),
             scale: Some(1.0),
@@ -591,9 +627,8 @@ mod tests {
             "RunnerBootOptionsFixture",
             false,
             true,
-            "auto",
             "tcp:12345",
-            &options,
+            options,
         )?;
         let args: Vec<_> = launch
             .command

@@ -5,6 +5,7 @@ async function refresh(frames) {
     const seq = controlSeq;
     const awakeSeq = keepAwake.seq;
     const sessions = JSON.parse(await call("sessions"));
+    showFarmProgress(sessions);
     const active = new Set(sessions.map((s) => s.target));
     sessionTargets = active;
     let changed = false;
@@ -18,7 +19,7 @@ async function refresh(frames) {
     }
     for (const s of sessions) {
       let c = cards.get(s.target);
-      if (s.engine === "Busy") {
+      if (s.engine === "Busy" || s.farm_reserved) {
         if (s.progress) noteProgress(s.target, s.progress);
         // A run_matrix (ours or an agent's) or another long call holds it.
         if (c) c.runnerBusy = true;
@@ -94,10 +95,8 @@ async function refresh(frames) {
     }
     $("app").classList.toggle("no-devices", !cards.size);
     syncForeignStarts();
-    $("shotAll").disabled = $("matrixBtn").disabled = !cards.size;
-    $("matrixBtn").title = cards.size
-      ? "Run a test across devices"
-      : "Start a device to run a test";
+    $("shotAll").disabled = !cards.size;
+    refreshFarmEntry();
   } catch (err) {
     notify(err, true);
   } finally {

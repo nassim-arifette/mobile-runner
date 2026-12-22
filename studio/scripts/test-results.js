@@ -139,7 +139,10 @@ function renderResult(run) {
     info.textContent = [
       row.ok ? row.completed + (row.completed === 1 ? " step" : " steps") :
         failedAt ? failedAt.charAt(0).toUpperCase() + failedAt.slice(1) : "",
+      row.phase === "admission" ? "Not started" : "",
+      Number.isFinite(row.boot_ms) ? "boot " + duration(row.boot_ms) : "",
       Number.isFinite(row.duration_ms) ? "ran " + duration(row.duration_ms) : "",
+      Number.isFinite(row.stop_ms) ? "stop " + duration(row.stop_ms) : "",
     ].filter(Boolean).join(" · ");
     if (row.tool) info.title = "Scenario step " + (row.failed_step || "?") + " · " + row.tool;
     const id = document.createElement("code");
@@ -170,6 +173,7 @@ function renderResult(run) {
       box.append(text, copy);
       detail.append(box);
     }
+    if (row.stop_error && row.stop_error !== row.error) line(row.stop_error, "test-failed");
     const files = row.evidence || {};
     // I2-3: the screenshot as a thumbnail and the log tail, inline. Failed
     // rows load at once; a passed row loads when it is opened.

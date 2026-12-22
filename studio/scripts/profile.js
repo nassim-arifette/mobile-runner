@@ -39,6 +39,9 @@ function perfReading(data) {
     cpu: num(data.cpu_pct),
     mem: num(data.memory_mib),
     kind: Object.hasOwn(PERF_KINDS, data.memory_kind) ? data.memory_kind : null,
+    private: num(data.resident?.private_mib),
+    shared: num(data.resident?.shared_mib),
+    proportional: num(data.resident?.proportional_mib),
     gpu: num(data.gpu_helper_mib),
     sharedBy: count(data.gpu_shared_by),
     processes: count(data.processes),
@@ -254,6 +257,12 @@ function paintPerf() {
     const kind = s.kind ? PERF_KINDS[s.kind] : null;
     paintPerfTile("perfMem", perfMibText(s.mem), kind ? "Host memory · " + kind[0] : "Host memory", mems, memMax, perfMibText);
     $("perfMem").title = kind ? kind[1] : "";
+    const sharing = $("perfSharing");
+    sharing.hidden = s.private === null || s.shared === null || s.proportional === null;
+    sharing.textContent = sharing.hidden ? "" :
+      perfMibText(s.private) + " private · " + perfMibText(s.shared) + " shared · " +
+      perfMibText(s.proportional) + " proportional" + (s.kind === "working_set" ? " (estimate)" : "");
+    sharing.title = "Shared pages can include system libraries. The proportional cost divides each page among its users.";
     const gpu = s.gpu !== null;
     $("perfGpu").hidden = !gpu;
     if (gpu)

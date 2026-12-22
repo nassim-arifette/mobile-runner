@@ -10,11 +10,39 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-pub fn list_phones() -> Result<Value> {
-    // phones_list deliberately spends one second sampling CPU, even with no
-    // devices. The picker only needs names and installed runtimes. Keep the
-    // live state query for start(), where ownership depends on that state.
-    let mut inventory = mcp::query(device_catalog)?;
+pub fn list_phones(live: bool) -> Result<Value> {
+    // Keep ordinary discovery fast. A farm asks for fresh state explicitly,
+    // then checks it again under the exclusive lock when the device starts.
+    let mut inventory = mcp::query(|client| {
+        let linked = if live {
+            client.linked_boots()?
+        } else {
+            Default::default()
+        };
+        let mut inventory = device_catalog(client)?;
+        if live {
+            let status = client.phones(RPC_TIMEOUT, false)?;
+            for device in inventory["phones"].as_array_mut().unwrap() {
+                let mut matches = status["phones"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["name"] == device["name"]);
+                let state = match (matches.next(), matches.next()) {
+                    (Some(row), None) => row["state"].as_str(),
+                    _ => None,
+                };
+                device["state"] = json!(state);
+                if device["name"]
+                    .as_str()
+                    .is_some_and(|name| linked.contains(name))
+                {
+                    device["paired_boot"] = json!(true);
+                }
+            }
+        }
+        Ok(inventory)
+    })?;
     if inventory["models"]
         .as_array()
         .is_some_and(|models| !models.is_empty())
@@ -87,7 +115,7 @@ fn device_catalog(client: &mut Mcp) -> Result<Value> {
     )
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     name == name.trim()
         && (1..=256).contains(&name.len())
         && !name.contains(['/', '\\'])

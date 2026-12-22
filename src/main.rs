@@ -7,6 +7,7 @@ mod capture;
 mod cli;
 mod evidence;
 mod fleet;
+mod host;
 mod isim;
 mod linux_engine;
 mod local_rpc;

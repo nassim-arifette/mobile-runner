@@ -1,0 +1,177 @@
+//! Resolve the opaque session numbers before accepting the body. These
+//! numbers are unique for the lifetime of the authenticated Studio server.
+//! Runner preflight then checks the same numbers again before dispatch.
+use super::{body, header, Fleet, Request};
+use crate::{actions::Reply, fleet::MAX_MATRIX_TARGETS, studio::Info};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, io::Read};
+
+const LIMIT: usize = 256 * 1024 * 1024;
+
+pub(super) enum Upload {
+    Single(String),
+    Selected(Value),
+}
+
+impl Upload {
+    pub(super) fn parse(req: &Request, fleet: &Fleet, group: bool) -> Result<(Self, String)> {
+        let ext = header(req, "X-Mobile-Ext")
+            .unwrap_or("apk")
+            .to_ascii_lowercase();
+        ensure!(
+            matches!(ext.as_str(), "apk" | "ipa"),
+            "Only .apk or .ipa files are supported"
+        );
+        ensure!(!body::exceeds(req, LIMIT), "upload exceeds 256 MiB");
+        let ids = header(req, "X-Mobile-Sessions");
+        let upload = if group {
+            ensure!(
+                header(req, "X-Mobile-Target-Uri").is_none()
+                    && header(req, "X-Mobile-Target").is_none(),
+                "Use session numbers only for group uploads"
+            );
+            let ids = ids.context("Select live sessions before uploading")?;
+            Self::selection(ids, &ext, &fleet.session_rows(false))?
+        } else {
+            ensure!(ids.is_none(), "Use /upload-group for multiple devices");
+            let target = super::calls::upload_target(
+                header(req, "X-Mobile-Target-Uri"),
+                header(req, "X-Mobile-Target"),
+            )
+            .map_err(anyhow::Error::msg)?;
+            if !crate::fleet::valid_target(&target) {
+                return Err(crate::tool_error::invalid("invalid target name"));
+            }
+            Self::Single(target)
+        };
+        Ok((upload, ext))
+    }
+
+    fn selection(ids: &str, ext: &str, rows: &Value) -> Result<Self> {
+        ensure!(ids.len() <= 2048, "Session header too long");
+        let ids: Vec<u64> =
+            serde_json::from_str(ids).context("Expected an array of session numbers")?;
+        ensure!(
+            (1..=MAX_MATRIX_TARGETS).contains(&ids.len()),
+            "Select 1–{MAX_MATRIX_TARGETS} sessions"
+        );
+        let mut targets = Vec::with_capacity(ids.len());
+        let mut sessions = BTreeMap::new();
+        for id in ids {
+            let row = rows
+                .as_array()
+                .and_then(|list| list.iter().find(|r| r["session"] == id))
+                .context("Session changed. Refresh the selection before installing")?;
+            let target = row["target"].as_str().context("Session target missing")?;
+            ensure!(
+                row["farm_reserved"] != true && row["engine"] != "Busy",
+                "Device {target:?} is busy. Check it before installing"
+            );
+            ensure!(
+                matches!(
+                    (ext, row["engine"].as_str()),
+                    ("apk", Some("Android")) | ("ipa", Some("x86Sim" | "vphone"))
+                ),
+                "Device {target:?} does not accept .{ext} uploads"
+            );
+            ensure!(
+                sessions.insert(target, id).is_none(),
+                "Duplicate session number"
+            );
+            targets.push(target);
+        }
+        Ok(Self::Selected(json!({
+            "targets":targets, "sessions":sessions, "preflight":true, "parallelism":2,
+            "steps":[{"name":"install","arguments":{}}]
+        })))
+    }
+
+    pub(super) fn info(&self, ext: &str) -> Info {
+        match self {
+            Self::Single(target) => Info::upload(target, ext),
+            Self::Selected(args) => {
+                let mut info = Info::new("run_matrix", args);
+                info.summary = format!(
+                    "Install one uploaded .{ext} on {} selected devices",
+                    info.targets.len()
+                );
+                info
+            }
+        }
+    }
+
+    pub(super) fn install(self, req: &mut Request, ext: &str, fleet: &Fleet) -> Result<Reply> {
+        // Stream once regardless of the size of the selection. Drop the
+        // open file handle before Windows installer processes read it.
+        let mut tmp = tempfile::Builder::new()
+            .suffix(&format!(".{ext}"))
+            .tempfile()?;
+        let expected = req.body_length().map(|n| n as u64);
+        let bytes = std::io::copy(
+            &mut req.as_reader().take(LIMIT as u64 + 1),
+            tmp.as_file_mut(),
+        )?;
+        ensure!(bytes <= LIMIT as u64, "upload exceeds 256 MiB");
+        ensure!(expected.is_none_or(|len| len == bytes), "incomplete upload");
+        ensure!(bytes != 0, "empty upload");
+        let tmp = tmp.into_temp_path();
+        let path = tmp.to_str().context("Upload path is not valid UTF-8")?;
+        match self {
+            Self::Single(target) => fleet.call("install", json!({"target":target, "path":path})),
+            Self::Selected(mut args) => {
+                args["steps"][0]["arguments"]["path"] = json!(path);
+                fleet.call("run_matrix", args)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Value {
+        json!([
+            {"session":4, "target":"Pixel ✓", "engine":"Android"},
+            {"session":1, "target":"other", "engine":"Android"},
+            {"session":6, "target":"Appareil λ", "engine":"x86Sim"},
+            {"session":5, "target":"vm", "engine":"vphone"},
+            {"session":9, "target":"busy", "engine":"Busy"},
+            {"session":3, "target":"reserved", "engine":"Android","farm_reserved":true}
+        ])
+    }
+
+    #[test]
+    fn upload_targets_are_exact_pinned_and_ordered() -> Result<()> {
+        for (ids, ext, names) in [
+            ("[1,4]", "apk", json!(["other", "Pixel ✓"])),
+            ("[6,5]", "ipa", json!(["Appareil λ", "vm"])),
+        ] {
+            let plan = Upload::selection(ids, ext, &rows())?;
+            let info = plan.info(ext);
+            let Upload::Selected(args) = plan else {
+                panic!("missing matrix")
+            };
+            assert_eq!(json!(info.targets), names);
+            assert_eq!(args["targets"], names);
+            assert_eq!(args["preflight"], true);
+            assert_eq!(args["steps"].as_array().unwrap().len(), 1);
+            let ids: Vec<u64> = serde_json::from_str(ids)?;
+            for (name, id) in info.targets.into_iter().zip(ids) {
+                assert_eq!(args["sessions"][&name], id);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bad_selections_are_rejected_in_full() {
+        for ids in [
+            "[]", "[1,4,0]", "[4,4]", "[1,5]", "[9]", "[3]", "4", "[1,null]", "[1.2]",
+        ] {
+            assert!(Upload::selection(ids, "apk", &rows()).is_err(), "{ids}");
+        }
+        assert!(Upload::selection("[6,1]", "ipa", &rows()).is_err());
+    }
+}

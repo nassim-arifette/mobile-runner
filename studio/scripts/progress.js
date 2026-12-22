@@ -1,6 +1,6 @@
 // ---- live progress (I2-3). Fields: BACKEND-API.md "The progress object".
 const PROGRESS_STATES = new Set(["running", "passed", "failed"]);
-const PROGRESS_PHASES = new Set(["step", "snapshot", "evidence", "done"]);
+const PROGRESS_PHASES = new Set(["queued", "boot", "step", "snapshot", "evidence", "stopping", "done"]);
 // A progress object from the runner, checked field by field; null when unusable.
 function cleanProgress(p) {
   if (!isRecord(p)) return null;
@@ -56,8 +56,11 @@ function progressText(p, now, run) {
   if (p.state === "failed") {
     const last = p.completed[p.completed.length - 1];
     if (last && !last.ok) return "Failed at step " + last.step + " of " + p.total;
-    return p.step === p.total && p.phase !== "step" ? "Failed reading the screen" : "Failed";
+    return !run?.args?.farm && p.step === p.total && p.phase !== "step" ? "Failed reading the screen" : "Failed";
   }
+  if (p.phase === "queued") return "Queued";
+  if (p.phase === "boot") return "Starting device…";
+  if (p.phase === "stopping") return "Stopping device…";
   if (p.phase === "snapshot") return "Reading the screen…";
   if (p.phase === "evidence") return "Saving evidence…";
   if (!p.step) return "Starting…";

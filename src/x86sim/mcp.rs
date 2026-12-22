@@ -1,7 +1,7 @@
 //! One initialized x86Sim MCP connection per session.
 use super::{build, RPC_TIMEOUT};
 use crate::{
-    linux_engine::Engine as LinuxEngine,
+    linux_engine::{Engine as LinuxEngine, Installation},
     local_rpc::{diagnostic, Rpc},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -16,7 +16,7 @@ pub(super) struct PreviewSupport {
 
 pub(super) struct Mcp {
     pub(super) rpc: Rpc,
-    distro: Option<String>,
+    install: Installation,
     pub(super) version: Value,
     pub(super) exact_tap: bool,
     pub(super) wave2: bool,
@@ -65,7 +65,15 @@ impl Mcp {
     }
 
     pub(super) fn open_session(low_ram: bool) -> Result<Self> {
-        let install = LinuxEngine::X86Sim.resolve()?;
+        Self::connect(LinuxEngine::X86Sim.resolve()?, low_ram)
+    }
+
+    pub(super) fn cleanup_connection(&self) -> Result<Self> {
+        // Never follow a launcher registration change on a cleanup path.
+        Self::connect(self.install.clone(), false)
+    }
+
+    fn connect(install: Installation, low_ram: bool) -> Result<Self> {
         let mut cmd = install.x86sim_session_command(low_ram)?;
         cmd.arg("mcp");
         let mut client =
@@ -85,7 +93,7 @@ impl Mcp {
         client.request("notifications/initialized", json!({}), RPC_TIMEOUT)?;
         Ok(Self {
             rpc: client,
-            distro: install.distro,
+            install,
             version: hello["serverInfo"]["version"].clone(),
             exact_tap: hello["capabilities"]["experimental"]["mobileRunnerExactTap"] == true,
             wave2: hello["capabilities"]["experimental"]["mobileRunnerWave2"] == true,
@@ -111,8 +119,31 @@ impl Mcp {
         Ok(result)
     }
 
+    /// On launchers with watch pairing, one start or stop may also control
+    /// the companion. Farm workers own only the selected profile.
+    pub(super) fn linked_boots(&mut self) -> Result<std::collections::BTreeSet<String>> {
+        let mut linked = std::collections::BTreeSet::new();
+        if self.tools()?.iter().any(|t| t["name"] == "sim_pairs") {
+            let response = self.call("sim_pairs", json!({}), RPC_TIMEOUT)?;
+            let pairs = response["structuredContent"]["pairs"]
+                .as_array()
+                .context("x86Sim sim_pairs did not return a pairs array")?;
+            for pair in pairs {
+                if pair["active"] == true && pair["together"] == true {
+                    for side in ["phone", "watch"] {
+                        let name = pair[side]["name"]
+                            .as_str()
+                            .context("missing x86Sim pair member")?;
+                        linked.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        Ok(linked)
+    }
+
     pub(super) fn app_path(&self, path: &Path) -> Result<String> {
-        build::app_path(path, self.distro.as_deref())
+        build::app_path(path, self.install.distro.as_deref())
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {

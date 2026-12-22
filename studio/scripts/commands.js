@@ -45,6 +45,11 @@ command("run-test", "Run a test…", () => {
   ...TEST, icon: "play", keys: ["T"],
   why: () => ($("matrixBtn").disabled && !matrixBusy && !$("matrixDialog").open ? "Start a device first" : ""),
 });
+command("install-group", "Install one app on selected devices…", () => openGroupInstaller(),
+  "apk ipa upload group distribute farm", {
+    ...TEST, icon: "upload", when: () => cards.size > 0,
+    why: () => matrixBusy || farmState.launching ? "Wait for the current run" : "",
+  });
 command("test-runs", "Show test runs", () => {
   if (!$("matrixDialog").open) {
     if (!matrixBusy) prepareTestForm();
@@ -81,7 +86,7 @@ const rerunWhy = (failedOnly) => {
   if (!run) return "No test has run yet";
   const targets = failedOnly ? run.res.results.filter((r) => !r.ok).map((r) => r.target) : run.args.targets;
   if (!targets.length) return "Every device passed the last test";
-  return targets.some((t) => cards.has(t)) ? "" : "Its devices are no longer running";
+  return run.args.farm || targets.some((t) => cards.has(t)) ? "" : "Its devices are no longer running";
 };
 command("test-again", "Run the last test again", () => rerunLast(false), "rerun repeat", {
   ...TEST, icon: "refresh", why: () => rerunWhy(false),

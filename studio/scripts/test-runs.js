@@ -123,7 +123,7 @@ function openRunFor(target) {
 // Rerun a finished run's exact scenario on some of its devices. Steps
 // scoped with "only" keep only those devices; empty ones are dropped.
 function rerunRun(run, targets) {
-  const live = targets.filter((t) => cards.has(t));
+  const live = run.args.farm ? targets : targets.filter((t) => cards.has(t));
   if (!live.length) {
     matrixStatus(targets.length === 1 ? "That device is no longer running." : "Those devices are no longer running.", true);
     return;
@@ -131,7 +131,7 @@ function rerunRun(run, targets) {
   // C03: a target that is now another device (same name, other serial,
   // AVD or VM) is never sent the old steps, typed text or log consent.
   // The form opens with the run's scenario and that device unselected.
-  const replaced = live.filter((t) => !sameDevice(run, t));
+  const replaced = run.args.farm ? [] : live.filter((t) => !sameDevice(run, t));
   if (replaced.length) {
     showTestTab("test");
     setTestView("form");
@@ -147,6 +147,10 @@ function rerunRun(run, targets) {
     .map((s) => s.only ? { ...s, only: s.only.filter((t) => live.includes(t)) } : s)
     .filter((s) => !s.only || s.only.length);
   const args = { ...run.args, targets: live, steps };
+  if (args.farm) {
+    const devices = Object.fromEntries(live.map((t) => [t, args.farm.devices[t]]));
+    args.farm = { ...args.farm, devices };
+  }
   return runMatrix(args, run.meta);
 }
 $("rerunFailed").onclick = () => {
@@ -161,7 +165,7 @@ document.addEventListener("visibilitychange", () => {
 });
 // fromForm: the form holds this run's scenario (Edit test has nothing to restore).
 async function runMatrix(args, meta, fromForm) {
-  if (matrixBusy) return;
+  if (matrixBusy || farmState.launching || groupUploading) return;
   matrixBusy = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
   $("rerunFailed").disabled = $("runAgain").disabled = true;
   $("submitMatrixLabel").textContent = "Running…";
@@ -176,7 +180,8 @@ async function runMatrix(args, meta, fromForm) {
     elapsed: 0,
     res: null,
     seen: false,
-    names: new Map(args.targets.map((t) => [t, cards.get(t) ? displayName(cards.get(t)) : t])),
+    names: new Map(args.targets.map((t) => [t, args.farm ? args.farm.devices[t].x86sim || t
+      : cards.has(t) ? displayName(cards.get(t)) : t])),
     // C03: which device each target was (deviceIdent), for Run again and Edit test.
     idents: new Map(args.targets.filter((t) => cards.has(t)).map((t) => [t, deviceIdent(cards.get(t))])),
     // Re-review F02: the session each target has now. The runner runs no
@@ -196,7 +201,7 @@ async function runMatrix(args, meta, fromForm) {
   currentRun = run;
   if (fromForm) formShows = run;
   clearBadges();
-  for (const target of args.targets) setBadge(target, "running", "Testing");
+  if (!args.farm) for (const target of args.targets) setBadge(target, "running", "Testing");
   showTestTab("test");
   renderRunning(run);
   announce("Running the test on " + devicesText(args.targets.length) + "…");
@@ -210,7 +215,7 @@ async function runMatrix(args, meta, fromForm) {
     // adds the session numbers and, for a runner that reports progress,
     // the request id (BACKEND-API.md, "Re-review fixes").
     const sent = { ...args };
-    if (Object.keys(run.sessions).length) sent.sessions = run.sessions;
+    if (!args.farm && Object.keys(run.sessions).length) sent.sessions = run.sessions;
     if (matrixWatch.supported === true) sent.request = run.request;
     else run.request = null;
     // C11: errors, the raw JSON and every copy use the masked result.
@@ -220,7 +225,7 @@ async function runMatrix(args, meta, fromForm) {
     currentRun = null;
     runs.unshift(run);
     if (runs.length > 10) for (const old of runs.splice(10)) dropEvidence(old);
-    for (const r of res.results)
+    if (!args.farm) for (const r of res.results)
       setBadge(r.target, r.ok ? "passed" : "failed",
         r.ok ? "Passed" : "Failed" + (r.failed_step ? " · " + failedAtText(run, r.target, r.failed_step) : ""));
     const summary = renderResult(run);
@@ -229,9 +234,9 @@ async function runMatrix(args, meta, fromForm) {
     else notify(summary, !res.ok);
     if (document.hidden) document.title = (res.ok ? "Passed" : "Failed") + " – " + baseTitle;
     await refresh(false);
-    for (const target of args.targets) cards.get(target)?.requestPreview();
+    if (!args.farm) for (const target of args.targets) cards.get(target)?.requestPreview();
   } catch (err) {
-    for (const target of args.targets) setBadge(target, null);
+    if (!args.farm) for (const target of args.targets) setBadge(target, null);
     setTestView("form");
     announce("The test could not run.");
     if ($("matrixDialog").open) matrixStatus(scrubSecrets(err.message), true);

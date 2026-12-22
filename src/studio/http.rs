@@ -18,6 +18,7 @@ mod calls;
 mod preview;
 mod reply;
 mod routes;
+mod upload;
 
 use calls::{boot_worker, Booting};
 pub(super) use preview::PreviewPool;
@@ -171,7 +172,8 @@ impl Router<'_> {
             "/matrix-status" => routes::matrix_status(&method, self.fleet),
             "/keep-awake" => routes::keep_awake(&mut req, self.fleet),
             "/preview" if method == Method::Post => return self.desk.previews.submit(req, self),
-            "/upload" if method == Method::Post => return self.upload(req),
+            "/upload" if method == Method::Post => return self.upload(req, false),
+            "/upload-group" if method == Method::Post => return self.upload(req, true),
             "/call" if method == Method::Post => return self.call(req),
             "/mcp-config" if method == Method::Get => self.mcp_config(),
             _ => (404, "text/plain", vec![]),
@@ -219,6 +221,7 @@ impl Router<'_> {
             return send(req, 404, TEXT, "No active session");
         };
         let fleet = self.fleet.clone();
+        let profiler = fleet.profiler.clone();
         let reply = move |reading: crate::profile::Reading| {
             if fleet.session_id(&target) != Some(session) {
                 return send(req, 404, TEXT, "Session ended");
@@ -239,7 +242,8 @@ impl Router<'_> {
         let _ = thread::Builder::new()
             .name("studio-profile".into())
             .spawn(move || {
-                reply(slot.0.profiler.read(&source));
+                let _slot = slot;
+                reply(profiler.read(&source));
             });
     }
 

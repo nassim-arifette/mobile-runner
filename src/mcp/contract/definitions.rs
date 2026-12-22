@@ -78,7 +78,12 @@ fn for_tool(name: &str) -> Definition {
             json!({"sessions":{"type":"array","items":{
                 "type":"object","required":["target","engine","paused"],
                 "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
-                    "held_by_human":boolean,"capabilities":{"type":"object","properties":{
+                    "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean,
+                    "performance":{"type":"object","properties":{
+                        "state":string,"resident":{"type":"object","properties":{
+                           "private_mib":{"type":"number"},"shared_mib":{"type":"number"},
+                           "proportional_mib":{"type":"number"}}}}},
+                    "capabilities":{"type":"object","properties":{
                         "available":boolean,"tools":strings,"limits":strings}}}
             }}}),
             &["sessions"],
@@ -112,10 +117,20 @@ fn for_tool(name: &str) -> Definition {
             &["tag"],
         ),
         "run_matrix" | "start_pair" => Write.object(
-            json!({"ok":boolean,"results":{"type":"array","items":{
+            json!({"ok":boolean,"farm":{"type":"object","properties":{
+                "parallelism":integer,"plan_only":boolean,"peak_active":integer,
+                "keep_running":boolean,"started":integer,
+                "reserve_mib":integer,"duration_ms":integer,
+                "available_mib":{"type":["integer","null"]}}},
+                "results":{"type":"array","items":{
                 "type":"object","required":["target","ok"],"properties":{
                     "target":string,"ok":boolean,"failed_step":integer,"completed":integer,
-                    "code":string,"tool":string,"error":string,"snapshot":object}
+                    "code":string,"tool":string,"error":string,"snapshot":object,
+                    "engine":string,"phase":string,"boot_ms":integer,"stop_ms":integer,
+                    "session":integer,"kept_awake":boolean,
+                    "estimated_mib":integer,"retained_mib":integer,
+                    "fits_now":{"type":["boolean","null"]},"fits_live_group":{"type":["boolean","null"]},
+                    "stop_error":string}
             }}}),
             &["ok", "results"],
         ),

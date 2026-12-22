@@ -1,0 +1,96 @@
+// A file stays in this tab until an explicit install. Pin every checked
+// session so a recreated device cannot receive an earlier selection.
+let groupUploading = false;
+function liveSelection() {
+  const members = [...$("matrixTargets").querySelectorAll("input")].filter((i) => i.checked);
+  const sessions = members.map((i) => Number(i.dataset.session));
+  const targets = members.map((i) => i.value);
+  const ext = members.every((i) => i.dataset.engine === "Android") ? "apk"
+    : members.every((i) => ["x86Sim", "vphone"].includes(i.dataset.engine)) ? "ipa" : "";
+  const pinned = !!members.length && members.length <= 64 && members.every((i, j) => {
+    const card = cards.get(i.value);
+    return Number.isSafeInteger(sessions[j]) && sessions[j] > 0 &&
+      card?.session === sessions[j];
+  });
+  const ready = pinned && !targets.some((t) => cards.get(t)?.testing);
+  return { targets, sessions, ext, ready, pinned };
+}
+function renderGroupInstall(selection = liveSelection()) {
+  const panel = $("groupInstall");
+  panel.hidden = farmState.enabled || !cards.size;
+  if (panel.hidden || groupUploading) return;
+  const { targets, ready, ext } = selection;
+  const file = $("groupBuild").files?.[0];
+  const button = $("groupSend");
+  $("groupBuild").accept = ext ? "." + ext : ".apk,.ipa";
+  button.textContent = targets.length ? "Install on " + devicesText(targets.length) : "Install on selected";
+  let reason = "";
+  if (!targets.length) reason = "Select the devices that should receive this app.";
+  else if (!ext) reason = "Select only Android devices for an APK, or x86Sim and iPhone VMs for an IPA.";
+  else if (!ready) reason = "A selected session changed or is busy. Check the selection.";
+  else if (file && !file.name.toLowerCase().endsWith("." + ext)) reason = "Choose an ." + ext + " for the selected devices.";
+  else if (file && (!file.size || file.size > 256 * 1024 * 1024)) reason = "Choose a non-empty file up to 256 MiB.";
+  button.disabled = !!reason || !file;
+  $("groupHint").textContent = reason || "Upload once. Each device installs its own copy and keeps its own app data.";
+}
+
+function openGroupInstaller() {
+  if (matrixBusy || farmState.launching) return;
+  if (!groupUploading) {
+    if (!$("matrixDialog").open) prepareTestForm();
+    else if (farmState.enabled) setFarmMode(false);
+    showTestTab("test");
+    setTestView("form");
+  }
+  openTestPanel();
+  $("groupInstall").open = true;
+  $("groupBuild").focus();
+}
+
+async function installGroupBuild() {
+  if (groupUploading || farmState.enabled || matrixBusy || farmState.launching) return;
+  renderGroupInstall();
+  if ($("groupSend").disabled) return;
+  const { sessions, targets } = liveSelection();
+  const file = $("groupBuild").files[0];
+  const ext = file.name.split(".").pop().toLowerCase();
+  const output = $("groupResults");
+  groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
+  output.textContent = "Installing " + file.name + " on " + devicesText(targets.length) + "…";
+  try {
+    const response = await authFetch("/upload-group", {
+      method: "POST",
+      headers: { "X-Mobile-Ext": ext, "X-Mobile-Sessions": JSON.stringify(sessions) },
+      body: file,
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const result = await response.json();
+    if (result.results?.length !== targets.length || result.results.some((r, i) => r.target !== targets[i]))
+      throw new Error("Missing device results. Check each device before retrying.");
+    for (const [i, row] of result.results.entries()) {
+      const card = cards.get(row.target);
+      if (row.ok && card?.session === sessions[i]) {
+        card.onFileInstalled?.();
+        card.requestPreview?.();
+      }
+    }
+    const success = result.results.filter((r) => r.ok).length;
+    const message = file.name + " installed on " + success + " of " + targets.length + ".";
+    output.textContent = [message, ...result.results.map((r) => r.target + " · " +
+      (r.ok ? "Installed" : scrubSecrets(r.error || "Install failed")))].join("\n");
+    if (!$("matrixDialog").open) notify(message, success !== targets.length);
+    else announce(message);
+  } catch (error) {
+    output.textContent = scrubSecrets(error.message);
+    if (!$("matrixDialog").open) notify(output.textContent, true);
+  } finally {
+    groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = false;
+    $("groupBuild").value = "";
+    renderGroupInstall();
+  }
+}
+$("groupSend").onclick = installGroupBuild;
+$("groupBuild").onchange = () => {
+  $("groupResults").textContent = "";
+  renderGroupInstall();
+};

@@ -88,9 +88,10 @@ function attachCardApps(c, controls) {
   // Only a path install immediately followed by a launch identifies the
   // build and app. A file upload intervening breaks that association.
   let app = null;
-  const accepts = attachCardUpload(c, controls, () => {
+  c.onFileInstalled = () => {
     if (app?.status === "installed") app.status = "suggested";
-  });
+  };
+  const accepts = attachCardUpload(c, controls, c.onFileInstalled);
   if (!Object.hasOwn(CARD_INSTALL_LABELS, engine)) return null;
   const isIsim = engine === "isim";
   const pathLabel = CARD_INSTALL_LABELS[engine];

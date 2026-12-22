@@ -1,0 +1,292 @@
+// Device sources are per test. Keep profiles and generated jobs out of saved
+// preferences. Loading the x86Sim inventory is opt-in because it may start WSL.
+const farmState = { enabled: false, revision: 0, loading: false, launching: false, pending: null, saved: null };
+const compactRamSizes = () => [512, 640, 768, 896].map((n) => [String(n), n + " MiB"]);
+const farmATD = (name) => ["google_atd", "aosp_atd"].includes(discovered.avdDetails?.[name]?.image_tag);
+function farmGuestRam(name) {
+  const image = discovered.avdDetails?.[name];
+  if (image?.image_tag === "aosp_atd") {
+    if (image.api === 30) return "512";
+    if (image.api === 35) return "640";
+  }
+  return farmATD(name) ? "768" : "1024";
+}
+const canFarm = () => !!(discovered.avds?.length || discovered.x86sim);
+
+function refreshFarmEntry() {
+  const available = canFarm();
+  $("emptyFarm").hidden = !available;
+  $("matrixBtn").disabled = !cards.size && !available && !matrixBusy;
+  $("matrixBtn").title = cards.size ? "Run a test across devices"
+    : available ? "Run a test in a device farm" : "Start a device to run a test";
+}
+
+function farmSelect(id, items, selected) {
+  const field = $(id);
+  xOptions(field, items, selected);
+  field.value = items.some(([value]) => value === selected) ? selected : items[0][0];
+}
+
+function setFarmMode(enabled, saved = null) {
+  farmState.enabled = enabled;
+  farmState.saved = saved;
+  $("matrixLive").setAttribute("aria-pressed", String(!enabled));
+  $("matrixFarm").setAttribute("aria-pressed", String(enabled));
+  $("matrixTargets").hidden = enabled;
+  $("farmControls").hidden = $("farmReserveField").hidden = $("farmEstimate").hidden = !enabled;
+  $("matrixLimits").hidden = !enabled && cards.size < 2;
+  const widths = Array.from({ length: 8 }, (_, i) => [String(i + 1), String(i + 1)]);
+  farmSelect("matrixParallelism", [["", enabled ? "Auto · 1" : "Auto · up to 8"], ...widths],
+    String(saved?.parallelism ?? ""));
+  if (enabled) {
+    const devices = Object.values(saved?.farm?.devices || {});
+    const copies = devices.filter((d) => d.avd);
+    const avds = discovered.avds || [];
+    const selected = copies[0]?.avd || (saved ? "" : avds.find(farmATD) || avds[0] || "");
+    const templates = avds.map((name) => [name, name + (farmATD(name) ? " · ATD" : "")]);
+    farmSelect("farmAvd", [["", "No Android copies"], ...templates], selected);
+    $("farmCopies").value = String(copies.length || 2);
+    const sizes = [1, 1.25, 1.5, 2, 3, 4].map((n) => [String(n * 1024), n + " GiB"]);
+    const settings = copies[0]?.options;
+    farmSelect("farmMemory", [...compactRamSizes(), ...sizes], String(settings?.memory_mb ?? farmGuestRam(selected)));
+    $("farmBoot").value = settings?.quick_boot ? "quick" : settings?.compact === false ? "standard" : "compact";
+    farmSelect("farmReserve", [512, 768, 1024, 2048, 4096].map((mib) => [String(mib),
+      mib < 1024 ? mib + " MiB" : mib / 1024 + " GiB"]), String(saved?.farm?.reserve_mib ?? 768));
+    $("farmApple").hidden = !discovered.x86sim;
+    paintFarmPhones(devices.map((d) => d.x86sim).filter(Boolean));
+  }
+  refreshFarm();
+}
+
+function paintFarmPhones(selected) {
+  const box = $("farmPhones");
+  box.replaceChildren();
+  const phones = x86.inventory?.phones || [];
+  const available = phones.filter((d) => xUsable(d) && d.state === "off" && !d.paired_boot && !xCard(d.name));
+  for (const phone of available) {
+    const input = xNode("input");
+    input.type = "checkbox";
+    input.value = phone.name;
+    input.checked = selected.includes(phone.name);
+    input.onchange = refreshFarm;
+    const label = xNode("label", undefined, "target-row");
+    const text = xNode("span", phone.name, "target-name");
+    text.title = [phone.name, phone.model, phone.os].filter(Boolean).join(" · ");
+    label.append(input, text);
+    box.append(label);
+  }
+  $("farmPhoneHint").textContent = (phones.some((d) => Object.hasOwn(d, "state")) && !available.length
+    ? "No powered-off profiles available. " : "Choose powered-off test profiles. ") +
+    "Apps and data stay on each profile." +
+    (phones.some((d) => d.paired_boot) ? " Pairs configured to start together are excluded." : "");
+}
+
+function farmPhones() {
+  return [...$("farmPhones").querySelectorAll("input")].filter((i) => i.checked).map((i) => i.value);
+}
+
+$("farmLoadPhones").onclick = async () => {
+  if (farmState.loading) return;
+  farmState.loading = $("farmLoadPhones").disabled = true;
+  $("farmPhoneHint").textContent = "Reading x86Sim…";
+  try {
+    const inventory = JSON.parse(await call("list_x86sim", { live: true }));
+    if (!Array.isArray(inventory.phones)) throw new Error("Missing x86Sim inventory.");
+    xInventory(inventory);
+    if (farmState.enabled && !matrixBusy && !farmState.launching) {
+      paintFarmPhones(farmPhones());
+      refreshFarm();
+    }
+  } catch (e) {
+    $("farmPhoneHint").textContent = scrubSecrets(e.message);
+  } finally {
+    farmState.loading = $("farmLoadPhones").disabled = false;
+  }
+};
+
+function farmChoices(strict = false) {
+  const choices = [];
+  const avd = $("farmAvd").value;
+  const count = avd ? Number($("farmCopies").value) : 0;
+  const phones = farmPhones();
+  if (avd && (!Number.isInteger(count) || count < 1 || count > 64)) {
+    if (strict) throw new Error("Choose 1–64 Android copies.");
+    return choices;
+  }
+  if (strict && (!count && !phones.length || count + phones.length > 64))
+    throw new Error("Select 1–64 farm jobs in total.");
+  const saved = farmState.saved?.farm?.devices || {};
+  const oldAndroid = Object.keys(saved).filter((t) => saved[t].avd === avd);
+  const names = new Set();
+  function add(name, engine, device, prefix) {
+    let i = 1;
+    if (!name) {
+      do { name = prefix + i++; } while (names.has(name) || cards.has(name) || Object.hasOwn(saved, name));
+    }
+    if (strict && cards.has(name)) throw new Error("Farm target " + name + " is already running.");
+    names.add(name);
+    choices.push({ value: name, dataset: { engine }, device });
+  }
+  for (let i = 0; i < count; i++) {
+    const boot = $("farmBoot").value;
+    const options = { memory_mb: Number($("farmMemory").value), compact: boot !== "standard",
+      low_ram: boot === "compact", quick_boot: boot === "quick" };
+    add(oldAndroid[i], "Android", { avd, options }, "farm-android-");
+  }
+  for (const phone of phones) {
+    const name = Object.keys(saved).find((t) => saved[t].x86sim === phone);
+    add(name, "x86Sim", { x86sim: phone, x86sim_low_ram: saved[name]?.x86sim_low_ram ?? (prefs.data.lowRam === true) }, "farm-ios-");
+  }
+  return choices;
+}
+
+function matrixScheduling(choices) {
+  const result = {};
+  const width = Number($("matrixParallelism").value);
+  if (width) result.parallelism = width;
+  if (farmState.enabled) {
+    result.farm = {
+      devices: Object.fromEntries(choices.map((i) => [i.value, i.device])),
+      reserve_mib: Number($("farmReserve").value),
+    };
+  }
+  return result;
+}
+
+function refreshFarm() {
+  farmState.revision++;
+  $("farmSummary").textContent = "";
+  $("farmCheck").disabled = false;
+  const avd = $("farmAvd").value;
+  const large = discovered.avdDetails?.[avd]?.api >= 37;
+  $("farmAndroid").hidden = $("farmBootField").hidden = !avd;
+  $("farmCopies").disabled = !farmState.enabled || !avd;
+  $("farmMemory").disabled = !avd || large;
+  if (large) $("farmMemory").value = "4096";
+  const warnings = [];
+  if (large) warnings.push("API 37+ needs at least 4 GiB.");
+  else if (Number($("farmMemory").value) < Number(farmGuestRam(avd))) warnings.push("Experimental RAM size. Android may fail to start.");
+  if (farmATD(avd)) warnings.push("ATD omits services and hardware rendering.");
+  if ($("farmBoot").value === "quick") warnings.push("Use a snapshot prepared with matching settings. The SDK can fall back to a cold boot.");
+  else if ($("farmBoot").value === "compact") warnings.push("30% display scale, Vulkan off.");
+  warnings.push("Each copy discards changes on stop.");
+  $("farmAndroidNote").textContent = avd ? warnings.join(" ") : "Choose an Android template or select x86Sim devices below.";
+  updateMatrixFields();
+}
+$("farmAvd").onchange = () => {
+  $("farmMemory").value = farmGuestRam($("farmAvd").value);
+  refreshFarm();
+};
+for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmReserve", "matrixParallelism"])
+  $(id).onchange = refreshFarm;
+$("farmCopies").oninput = refreshFarm;
+$("matrixFarm").onclick = () => setFarmMode(true);
+$("matrixLive").onclick = () => setFarmMode(false);
+
+$("farmCheck").onclick = async () => {
+  const revision = ++farmState.revision;
+  const label = $("farmSummary");
+  label.dataset.warning = "false";
+  label.textContent = "Checking available memory…";
+  $("farmCheck").disabled = true;
+  try {
+    const choices = farmChoices(true);
+    const args = { targets: choices.map((i) => i.value), steps: [], ...matrixScheduling(choices) };
+    args.farm.plan_only = true;
+    const result = JSON.parse(await call("run_matrix", args));
+    if (revision !== farmState.revision) return;
+    const { available_mib: free, reserve_mib: reserve, parallelism: width } = result.farm;
+    const costs = result.results.map((r) => r.estimated_mib);
+    if (free == null) {
+      label.textContent = "Free memory is unavailable. Jobs will run one at a time.";
+      return;
+    }
+    const blocked = costs.filter((mib) => mib + reserve > free).length;
+    const largest = Math.max(...costs);
+    const capacity = Math.max(0, Math.min(costs.length, Math.floor((free - reserve) / largest)));
+    const tests = Math.min(width, capacity);
+    const concurrency = tests === 1 ? "Tests run one at a time." : "Up to " + tests + " parallel tests.";
+    const planned = result.results.every((r) => typeof r.fits_live_group === "boolean")
+      ? result.results.filter((r) => r.fits_live_group).length : null;
+    label.dataset.warning = String(blocked > 0 || (planned !== null && planned < costs.length));
+    const live = planned === null ? "" : planned + " of " + costs.length +
+      " may fit in a live group. Memory is checked again before each start. ";
+    label.textContent = gibText(free) + " GiB available · " + gibText(largest) + " GiB estimated for the largest job. " + live +
+      (blocked ? blocked + (blocked === 1 ? " job may need" : " jobs may need") + " more memory."
+        : "Up to " + capacity + " at once at that size. " + concurrency);
+  } catch (error) {
+    if (revision !== farmState.revision) return;
+    label.dataset.warning = "true";
+    label.textContent = scrubSecrets(error.message);
+  } finally {
+    if (revision === farmState.revision) $("farmCheck").disabled = false;
+  }
+};
+
+// Normal session polling is enough to count ready devices. Do not fetch a
+// single preview until the live group is released for interactive use.
+function showFarmProgress(sessions) {
+  const group = farmState.pending;
+  if (!group || !farmState.enabled) return;
+  const members = sessions.filter((s) => s.farm_reserved && group.has(s.target));
+  if (!members.length) return;
+  const ready = members.filter((s) => s.engine !== "Busy").length;
+  const booting = members.find((s) => s.engine === "Busy");
+  $("farmSummary").textContent = ready + " of " + group.size + " ready." +
+    (booting ? " Starting " + booting.target + "…" : " Checking memory…");
+}
+
+// Launch controls do not submit or retain the form's test steps, evidence,
+// or typed app settings. The live sessions are managed like ordinary cards.
+async function startFarmGroup() {
+  if (farmState.launching || matrixBusy || groupUploading || !farmState.enabled) return;
+  const label = $("farmSummary");
+  const button = $("farmStart");
+  const revision = ++farmState.revision;
+  farmState.launching = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
+  $("farmCheck").disabled = button.disabled = true;
+  button.textContent = "Starting…";
+  label.dataset.warning = "false";
+  try {
+    const choices = farmChoices(true);
+    const targets = choices.map((i) => i.value);
+    const { farm } = matrixScheduling(choices);
+    label.textContent = "Starting " + devicesText(targets.length) + " in order. Each will stay awake.";
+    farmState.pending = new Set(targets);
+    const args = { targets, steps: [], parallelism: 1, farm: { ...farm, keep_running: true } };
+    const result = JSON.parse(await call("run_matrix", args));
+    farmState.pending = null;
+    const failed = result.results.filter((r) => !r.ok);
+    const started = result.results.filter((r) => r.ok && r.kept_awake).length;
+    const message = started + " of " + targets.length + " started and kept awake." +
+      (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
+    await refresh(false);
+    if (revision === farmState.revision && $("matrixDialog").open && !failed.length)
+      $("matrixDialog").close();
+    if (revision === farmState.revision && $("matrixDialog").open) {
+      label.dataset.warning = String(failed.length > 0);
+      label.textContent = message;
+    } else notify(message, failed.length > 0);
+  } catch (error) {
+    if (revision === farmState.revision && $("matrixDialog").open) {
+      label.dataset.warning = "true";
+      label.textContent = scrubSecrets(error.message);
+    } else notify(error, true);
+  } finally {
+    farmState.pending = null;
+    farmState.launching = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = false;
+    $("farmCheck").disabled = button.disabled = false;
+    button.textContent = "Start live group";
+    refreshFarmEntry();
+  }
+}
+$("farmStart").onclick = startFarmGroup;
+
+$("emptyFarm").onclick = () => {
+  if (farmState.launching) return openTestPanel();
+  if (matrixBusy) return $("matrixBtn").onclick();
+  prepareTestForm(true);
+  showTestTab("test");
+  setTestView("form");
+  openTestPanel();
+};

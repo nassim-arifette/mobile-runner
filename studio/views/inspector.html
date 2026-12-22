@@ -381,6 +381,7 @@
                 <svg class="perf-spark" id="perfGpuSpark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"></svg>
                 <span class="perf-range" id="perfGpuRange"></span>
               </div>
+              <p class="perf-facts" id="perfSharing" hidden></p>
               <p class="perf-facts"><span id="perfProcesses" hidden></span><span id="perfWindow" hidden></span></p>
             </section>
           </div>
@@ -428,7 +429,61 @@
                 <legend class="sr-only">Test setup</legend>
                 <section class="t-section" id="matrixDevices" aria-labelledby="matrixDevicesHead">
                   <h3 class="t-head" id="matrixDevicesHead"><span class="t-num" aria-hidden="true"></span><span class="t-title">Devices</span><span class="t-aside" id="matrixTargetCount"></span></h3>
+                  <div class="seg farm-switch" role="group" aria-label="Device source">
+                    <button type="button" id="matrixLive" aria-pressed="true">Live sessions</button>
+                    <button type="button" id="matrixFarm" aria-pressed="false">Device farm</button>
+                  </div>
+                  <div class="target-selection" id="selectionCommands" role="group" aria-label="Select live devices" hidden>
+                    <button class="link-btn" type="button" id="selectAllLive">Select all</button>
+                    <button class="link-btn" type="button" id="selectAndroidLive">Android</button>
+                    <button class="link-btn" type="button" id="selectAppleLive">iOS</button>
+                    <button class="link-btn" type="button" id="clearLive">Clear</button>
+                  </div>
                   <div class="target-list" id="matrixTargets" role="group" aria-labelledby="matrixDevicesHead"></div>
+                  <div id="groupMemory" hidden>
+                    <button class="link-btn" type="button" id="groupMeasure">Measure selected devices</button>
+                    <p class="t-hint" id="groupReadings" role="status"></p>
+                  </div>
+                  <details id="groupInstall" class="group-install" hidden>
+                    <summary>Install one app on selected devices</summary>
+                    <label class="field">APK or IPA file<input type="file" id="groupBuild" accept=".apk,.ipa"></label>
+                    <p class="t-hint" id="groupHint"></p>
+                    <button id="groupSend" type="button" class="btn" disabled>Install on selected</button>
+                    <p class="t-hint" id="groupResults" role="status"></p>
+                  </details>
+                  <div id="farmControls" hidden>
+                    <p class="t-hint">Start a group to keep devices awake in Studio, or run a test to stop each worker as it finishes.</p>
+                    <label class="field">Android template<select id="farmAvd"></select></label>
+                    <div class="farm-row" id="farmAndroid">
+                      <label class="field">Copies<input id="farmCopies" type="number" min="1" max="64" step="1" value="2" /></label>
+                      <label class="field">RAM per copy<select id="farmMemory"></select></label>
+                    </div>
+                    <label class="field" id="farmBootField">Android startup
+                      <select id="farmBoot">
+                        <option value="compact">Compact · Cold boot</option>
+                        <option value="quick">Compact · Quick Boot</option>
+                        <option value="standard">Standard · Cold boot</option>
+                      </select>
+                    </label>
+                    <p class="t-hint" id="farmAndroidNote"></p>
+                    <div id="farmApple" hidden>
+                      <div class="farm-title"><strong>x86Sim</strong><button class="link-btn" id="farmLoadPhones" type="button">List devices</button></div>
+                      <div class="target-list" id="farmPhones" role="group" aria-label="x86Sim devices"></div>
+                      <p class="t-hint" id="farmPhoneHint">Choose powered-off test profiles. Apps and data stay on each profile.</p>
+                    </div>
+                  </div>
+                  <div class="farm-row" id="matrixLimits">
+                    <label class="field">Parallel tests<select id="matrixParallelism"></select></label>
+                    <label class="field" id="farmReserveField" hidden>RAM to keep free<select id="farmReserve"></select></label>
+                  </div>
+                  <div id="farmEstimate" hidden>
+                    <div class="farm-actions">
+                      <button type="button" class="btn sm" id="farmCheck">Check capacity</button>
+                      <button type="button" class="btn sm primary" id="farmStart">Start live group</button>
+                    </div>
+                    <p class="t-hint">Live groups start one device at a time while memory allows. Stop devices from their cards.</p>
+                    <p class="t-hint" id="farmSummary" role="status" aria-live="polite"></p>
+                  </div>
                 </section>
                 <div class="t-group" id="matrixBuilds">
                   <section class="t-section" id="matrixApps" aria-labelledby="matrixAppsHead">

@@ -8,6 +8,7 @@ Mobile Runner lets an agent drive Android and iOS apps side by side on one compu
 
 - [One computer, two local devices](#one-computer-two-local-devices)
 - [Studio at a glance](#studio-at-a-glance)
+- [Start a device farm](#start-a-device-farm)
 - [Test your own builds in Studio](#test-your-own-builds-in-studio)
 - [Compile a trusted iOS project](#compile-a-trusted-ios-project)
 - [Run the same test on Android and iPhone](#run-the-same-test-on-android-and-iphone)
@@ -91,9 +92,30 @@ Call `stop` per target. An owned Android emulator stops. A vphone session detach
 
 Studio keeps display names, the theme, the layout, the preview rate and the guided test fields in `studio-prefs.json` in `MOBILE_RUNNER_HOME`. It never stores the session token there.
 
+## Start a device farm
+
+Click **Device farm** on the empty stage, or choose **Run test → Device farm** when devices are already running. AVDs provide reusable Android templates. For Apple devices, **List devices** reads the actual x86Sim inventory, which may start WSL. Choose a separate powered-off profile for each job. The farm excludes an active iPhone and Watch pair configured to start and stop together. To use one of them independently, turn off joint startup in the x86Sim pair settings first. See [Using x86Sim](#using-x86sim) to create profiles or install a missing runtime.
+
+1. Choose an Android template and the number of copies, or **No Android copies**. Each Android copy uses a private, disposable writable layer. Each x86Sim profile persists its own installed apps and data after shutdown. Use dedicated test profiles.
+2. **Check capacity** reads current host memory without starting any devices. The estimate checks the selected group in order and leaves space for earlier guests to become active again. Windows can temporarily shrink their working sets while new devices start. Windows checks both physical RAM and commit headroom. **RAM to keep free** defaults to 768 MiB. This check runs before each boot. The operating system can allocate additional memory later. Leave more space for heavy apps.
+3. **Start live group** boots one device at a time and keeps successful devices awake on the stage. A refused start leaves other sessions alone. Check the actual number started, then control each card, change **Keep awake**, or stop devices from their menus. An Android copy loses its changes on stop.
+4. To run a test on temporary workers, use **Run on … devices** instead. The runner starts each worker, executes its steps and stops it, including after a failed test. **Parallel tests** bounds overlapping workers. The farm defaults to one. Existing live sessions default to eight. A queue of 64 jobs can run on a much smaller machine.
+
+Compact startup uses a cold boot, a smaller display, two virtual CPUs, software rendering and one Mesa worker. On the tested AOSP automated test device images, Android 11 starts with 512 MiB and Android 15 with 640 MiB. Other ATDs default to 768 MiB and ordinary images to 1 GiB. API 37 and newer use at least 4 GiB. Increase guest RAM for a heavy app or an unreliable launch. [Android Test Devices](https://developer.android.com/studio/test/managed-devices) omit services and hardware rendering. Use an ordinary image when your test needs those features. Quick Boot is optional and needs a valid snapshot with compatible hardware settings.
+
+### Install one build on selected devices
+
+With live sessions, open **Run test → Live sessions** and check only the recipients. Expand **Install one app on selected devices**, choose an APK or IPA, then click **Install on … devices**. You can also search for this action with **Ctrl K**. Use an APK for Android or a compatible IPA for x86Sim or vphone. A file can be up to 256 MiB.
+
+Studio uploads the file once and streams it to a temporary host file. Each selected guest installs it separately. The results list names each recipient. An installation failure on one device does not roll back earlier successes. Check the list before retrying. Unselected devices keep their existing apps. Profiles that use the same OS image still keep app data separate.
+
+Click **Measure selected devices** for a one-time estimate of their combined memory use. The count shows how many selected sessions returned a proportional reading. Separate GPU helpers are excluded. Open a device's **Performance** panel to inspect memory. Where the operating system reports it, the panel shows private resident pages, shared resident pages and the proportional total. Shared pages can include libraries used by other processes on the host. Adding the shared value from every device would double-count pages. See [memory accounting and measurements](../PERFORMANCE.md#device-farm-measurements).
+
+For agents, see [farm jobs and selective installs](MCP-IMPROVEMENTS.md#farm-jobs-and-selective-installs).
+
 ## Test your own builds in Studio
 
-1. Start one or more local devices. Click **Run test** in the top bar, or press <kbd>T</kbd>, to open the Test panel. Under **Devices**, select up to eight active targets.
+1. Start one or more local devices. Click **Run test** in the top bar, or press <kbd>T</kbd>, to open the Test panel. Under **Live sessions**, select up to 64 targets. The first eight are selected by default.
 2. Under **Apps**, choose **Installed app** or **Local build** for each platform. Supply the Android **Package name** and/or the iPhone **Bundle ID**. For a local build, give the **APK file** or the iPhone **Build** path. Use absolute paths when possible. For per-device builds or more actions, open **Advanced** and switch the **Step editor** to **JSON**.
 3. If you select an iPhone VM (vphone), set **Wait for the iPhone VM to be ready**: how long to wait for its app service before installation (1–90 minutes, default 10). The test proceeds as soon as the service is ready. Under **Steps**, optionally enter a label in **Wait for**, a control in **Tap** and a result in **Expect**. For the counter example use `Count 0`, `Count 0`, then `Count 1`. Each label wait allows 30 seconds. Only the expected label verifies the outcome.
 4. Under **Evidence**, choose when to save **Screenshots and step timings** (**On failure**, **Every run** or **Off**) and whether to **Include device logs**. Then click **Run test** (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>). Each device shows its current step while the test runs. Each target stops at its first error. Other targets continue. The results list failed devices first, with their screenshot when one was saved. Use **Copy path** to locate the report, and **Rerun failed** or **Run again** to repeat the test. **Copy scenario**, at the bottom of the form (**Edit test** returns to it from the results), copies the same test to the clipboard as JSON. Save it as a file, for example `test.json`.
@@ -530,7 +552,7 @@ For two copies of a prepared Android AVD, call `start_android` with these argume
 {"target":"phone-b","avd":"MobileRunner","read_only":true}
 ```
 
-Send each action with its target. A single MCP connection runs independent devices concurrently and preserves order on a target. Match responses by JSON-RPC ID. Use `run_matrix` for the same ordered scenario on up to eight active targets. When restricting steps with `only`, give every target at least one step. The runner rejects uncovered targets before acting on any device. Check the returned `ok` and individual results even when the MCP request succeeds. Use `stop` to release each Android emulator started by the runner.
+Send each action with its target. A single MCP connection runs independent devices concurrently and preserves order on a target. Match responses by JSON-RPC ID. Use `run_matrix` for the same ordered scenario on up to 64 active targets, with at most eight running steps in parallel. When restricting steps with `only`, give every target at least one step. The runner rejects uncovered targets before acting on any device. Check the returned `ok` and individual results even when the MCP request succeeds. Use `stop` to release each Android emulator started by the runner.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/studio-take-over-dark.png">

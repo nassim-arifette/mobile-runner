@@ -2,7 +2,7 @@
 // #matrixDialog docks in the inspector. The Test tab shows the guided form,
 // the running view or a result; the Runs tab keeps the last 10 runs of this
 // page in memory. guidedSteps() and matrixArgs() build every scenario.
-const matrixChoices = () =>
+const matrixChoices = () => farmState.enabled ? farmChoices() :
   [...$("matrixTargets").querySelectorAll("input")].filter((i) => i.checked);
 function matrixStatus(message, failed = false) {
   $("matrixStatus").textContent = message;
@@ -57,9 +57,17 @@ function evidenceSummary() {
 function renderTestChrome() {
   const all = $("matrixTargets").querySelectorAll("input");
   const n = matrixChoices().length;
-  $("matrixTargetCount").textContent = all.length ? n + " of " + all.length + " selected" : "";
+  $("matrixTargetCount").textContent = farmState.enabled ? n + (n === 1 ? " job" : " jobs")
+    : all.length ? n + " of " + all.length + " selected" : "";
+  $("matrixLimits").hidden = !farmState.enabled && all.length < 2;
+  $("selectionCommands").hidden = farmState.enabled || all.length < 2;
+  const mixed = new Set([...all].map((i) => i.dataset.engine === "Android")).size > 1;
+  $("selectAndroidLive").hidden = $("selectAppleLive").hidden = !mixed;
   $("submitMatrixLabel").textContent = n ? "Run on " + n + (n === 1 ? " device" : " devices") : "Run test";
   $("matrixEvidenceSummary").textContent = evidenceSummary();
+  const selection = liveSelection();
+  renderGroupMemory(selection);
+  renderGroupInstall(selection);
   renderAppModes();
 }
 function updateMatrixFields() {
@@ -138,12 +146,25 @@ $("matrixInputs").oninput = () => {
   $("matrixManualCopy").hidden = true;
   renderTestChrome();
 };
+function selectLiveDevices(mode) {
+  if (matrixBusy || farmState.enabled || groupUploading) return;
+  for (const item of $("matrixTargets").querySelectorAll("input")) {
+    const android = item.dataset.engine === "Android";
+    item.checked = mode === "all" || (mode === "android" && android) || (mode === "ios" && !android);
+  }
+  updateMatrixFields();
+}
+$("selectAllLive").onclick = () => selectLiveDevices("all");
+$("clearLive").onclick = () => selectLiveDevices("none");
+$("selectAndroidLive").onclick = () => selectLiveDevices("android");
+$("selectAppleLive").onclick = () => selectLiveDevices("ios");
+
 // Device rows: display name, platform mark and agent ID. Choices made in
-// this page are kept; on open, new devices are selected (8 at most).
+// this page are kept. Select the first eight new devices by default.
 const targetNames = new Map();
 function buildTargetList(reason) {
   const box = $("matrixTargets");
-  const before = new Map([...box.querySelectorAll("input")].map((i) => [i.value, i.checked]));
+  const before = new Map([...box.querySelectorAll("input")].map((i) => [i.value, i]));
   box.replaceChildren();
   targetNames.clear();
   let checked = 0;
@@ -154,7 +175,10 @@ function buildTargetList(reason) {
     i.type = "checkbox";
     i.value = key;
     i.dataset.engine = card.engine;
-    i.checked = (before.has(key) ? before.get(key) : reason === "open") && checked < 8;
+    i.dataset.session = String(card.session ?? "");
+    const previous = before.get(key);
+    i.checked = previous ? previous.checked && previous.dataset.session === i.dataset.session
+      : reason === "open" && checked < 8;
     if (i.checked) checked++;
     i.onchange = updateMatrixFields;
     const ico = document.createElement("span");
@@ -330,8 +354,9 @@ function openTestPanel() {
 }
 // The form as Run test opens it: devices refreshed, guided mode, evidence
 // on failure and logs off (consent is asked again every time).
-function prepareTestForm() {
+function prepareTestForm(farm = false) {
   buildTargetList("open");
+  setFarmMode(farm);
   if (!testRestored && prefs.ready) restoreTestFields();
   $("matrixStableTap").checked = false;
   $("matrixReadyMinutes").value = "10";
@@ -342,12 +367,13 @@ function prepareTestForm() {
 }
 $("matrixBtn").onclick = () => {
   if ($("matrixDialog").open) return $("matrixDialog").close();
+  if (farmState.launching || groupUploading) return openTestPanel();
   if (matrixBusy) {
     showTestTab("test");
     openRun(currentRun);
     return openTestPanel();
   }
-  prepareTestForm();
+  prepareTestForm(!cards.size && canFarm());
   showTestTab("test");
   // A result that finished while the panel was closed comes first.
   if (runs[0] && !runs[0].seen) openRun(runs[0]);
@@ -388,9 +414,11 @@ $("editTest").onclick = () => {
 // pick: the targets to select (all of the run's by default).
 function restoreRun(run, pick = run.args.targets) {
   const m = run.meta || {};
+  setFarmMode(!!run.args.farm, run.args);
   if (m.mode === "guided") {
     matrixMode(false, true);
     const isAndroid = (t) => {
+      if (run.args.farm) return !!run.args.farm.devices[t]?.avd;
       const was = run.idents?.get(t);
       return (was ? JSON.parse(was)[0] : cards.get(t)?.engine) === "Android";
     };

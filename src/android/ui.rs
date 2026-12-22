@@ -7,6 +7,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Only retry a read from an owned emulator while ADB reconnects. A shell
+/// command or gesture may already have taken effect when its connection drops.
+fn read_screencap(
+    owned: bool,
+    timeout: Duration,
+    mut read: impl FnMut(Duration) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let start = Instant::now();
+    for delay_ms in [150, 300, 600] {
+        let remaining = timeout
+            .checked_sub(start.elapsed())
+            .context("screenshot timed out")?;
+        let delay = Duration::from_millis(delay_ms);
+        match read(remaining) {
+            Err(error)
+                if owned
+                    && start.elapsed() + delay < timeout
+                    && error
+                        .chain()
+                        .any(|e| e.to_string().trim_end().ends_with("device offline")) =>
+            {
+                thread::sleep(delay);
+            }
+            result => return result,
+        }
+    }
+    read(
+        timeout
+            .checked_sub(start.elapsed())
+            .context("screenshot timed out")?,
+    )
+}
+
 impl Android {
     pub fn source(&mut self) -> Result<String> {
         self.source_until(None, false).map(|(xml, _)| xml)
@@ -183,7 +216,12 @@ impl Android {
         // A compositor transition can return a well-formed but transparent
         // frame. Retry the read once, never the action that preceded it.
         let args = ["exec-out", "screencap", "-p"];
-        let image = self.execute(&args, timeout)?;
+        let capture = |limit| {
+            read_screencap(self.owned.is_some(), limit, |left| {
+                self.execute(&args, left)
+            })
+        };
+        let image = capture(timeout)?;
         let Err(first) = crate::android_png::validate(&image) else {
             return Ok(image);
         };
@@ -196,7 +234,7 @@ impl Android {
         let remaining = timeout
             .checked_sub(start.elapsed())
             .context("screenshot timed out")?;
-        let image = self.execute(&args, remaining)?;
+        let image = capture(remaining)?;
         crate::android_png::validate(&image).with_context(|| {
             let hint = if self.owned.is_some() {
                 " Try a cold boot with MOBILE_ANDROID_GPU=swiftshader and MOBILE_ANDROID_QUICKBOOT=0."
@@ -412,6 +450,34 @@ mod tests {
         assert_eq!(sample(150, "b", "[1,1][9,9]"), Some(Duration::ZERO));
         assert_eq!(sample(200, "b", ""), None);
         assert_eq!(sample(250, "b", "[1,1][9,9]"), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn only_a_transient_offline_emulator_capture_retries() {
+        let mut calls = 0;
+        let result = read_screencap(true, Duration::from_secs(3), |remaining| {
+            calls += 1;
+            if calls == 1 {
+                bail!("adb exited with exit status: 255: error: device offline");
+            }
+            assert!(remaining < Duration::from_secs(3));
+            Ok(vec![42])
+        });
+        assert_eq!(result.unwrap(), [42]);
+        assert_eq!(calls, 2);
+        for (owned, timeout, message) in [
+            (false, 1000, "device offline"),
+            (true, 20, "device offline"),
+            (true, 1000, "device unauthorized"),
+        ] {
+            let mut attempts = 0;
+            let failure = read_screencap(owned, Duration::from_millis(timeout), |_| {
+                attempts += 1;
+                bail!(message)
+            });
+            assert!(failure.is_err());
+            assert_eq!(attempts, 1);
+        }
     }
 
     #[test]

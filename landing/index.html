@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mobile Runner — Test Android and iOS side by side</title>
+<meta name="description" content="Run Android and iPhone side by side on your computer. Test your app manually or connect your AI agent with MCP. Free and open source.">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+<symbol id="cloud" viewBox="0 0 24 24"><path d="M7 19a5 5 0 1 1 0-10 6 6 0 0 1 12 2 4 4 0 0 1 0 8Z"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></symbol>
+</svg>
+<header><nav class="wrap">
+<a class="brand" href="#"><img src="mark.svg" alt="">Mobile Runner</a>
+<div class="links"><a href="#features">Features</a><a href="#remote">Cloud</a><a href="https://github.com/nassim-arifette/mobile-runner/blob/main/docs/GUIDE.md">Docs <svg><use href="#arrow"/></svg></a></div>
+<a class="git" href="https://github.com/nassim-arifette/mobile-runner"><img src="github.svg" alt="">GitHub <svg><use href="#arrow"/></svg></a>
+<button class="menu" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+</nav></header>
+<main>
+<section class="hero"><div class="wrap intro">
+<div class="copy">
+<a class="badge" href="#remote"><svg><use href="#cloud"/></svg>Mobile Runner Cloud <span>Coming soon</span> ›</a>
+<h1>Android &amp; iOS.<br><em>Side by side.</em></h1>
+<p>Run both devices on your computer. Test your app yourself or let your AI agent take the controls.</p>
+<div class="actions">
+<button class="primary" data-open="downloads"><svg><use href="#down"/></svg>Download free</button>
+<button data-open="demo"><svg><use href="#play"/></svg>Watch demo</button>
+</div>
+<small>macOS, Windows &amp; Linux <b>·</b> Open source</small>
+</div>
+<div class="scene">
+<div class="devices" aria-hidden="true">
+<div class="phone android"></div><div class="phone ios"></div>
+<div class="pointer"><svg viewBox="0 0 32 32"><path d="M3 3 28 15 18 18 14 29Z"/></svg><span>AI Agent</span></div>
+</div>
+<button class="result" aria-label="Replay simulated device checks"><i><svg><use href="#check"/></svg></i><span>All tests passed</span><strong>2/2</strong><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+</div>
+</div></section>
+<div class="partners wrap"><div>Works with</div>
+<span><img src="claude.svg" alt="">Claude Code</span><span><img src="openai.svg" alt="">Codex</span><span><img src="cursor.svg" alt="">Cursor</span><span><img src="gemini.svg" alt="">Gemini CLI</span><span><img src="mcp.svg" alt="">MCP</span></div>
+<section id="features" class="wrap block">
+<div class="eyebrow">Mobile Runner Studio</div>
+<h2>See what your agent sees.</h2>
+<div class="tabs"><button data-tab="0">Compare devices</button><button data-tab="1">Take control</button><button data-tab="2">Run tests</button></div>
+<p id="caption" aria-live="polite"></p>
+<div class="showcase"><img id="shot" width="1600" height="900" loading="lazy" alt="Mobile Runner Studio"></div>
+</section>
+<section class="wrap block" id="remote">
+<h2>Where will you run?</h2>
+<div class="options">
+<article><div class="eyebrow">Available now</div><h3>On your computer</h3><p>Keep devices, screenshots and reports on your machine. Use Xcode Simulator on Mac or experimental iPhone engines on Windows and Linux.</p><button class="primary" data-open="downloads"><svg><use href="#down"/></svg>Download free</button></article>
+<article><div class="eyebrow">Coming soon</div><h3>Mobile Runner Cloud</h3><p>Open a remote device in your browser. We’ll host the device images and SDKs so you can test without filling up your drive.</p><a class="button" href="https://github.com/nassim-arifette/mobile-runner/releases">Follow releases <svg><use href="#arrow"/></svg></a></article>
+</div>
+</section>
+</main>
+<footer class="wrap"><a class="brand" href="#"><img src="mark.svg" alt="">Mobile Runner</a><a href="https://github.com/nassim-arifette/mobile-runner#quick-start">Quick start ↗</a></footer>
+<dialog id="downloads" aria-label="Download Mobile Runner"><button class="close" aria-label="Close">×</button><h3>Download Mobile Runner</h3><p>Choose your system · v0.1.0</p>
+<div id="builds"></div><p>Unpack the ZIP and follow the <a href="https://github.com/nassim-arifette/mobile-runner#quick-start">setup guide</a>. Mac builds are unsigned. iPhone support on Windows and Linux is experimental.</p></dialog>
+<dialog id="demo" aria-label="Studio demo"><button class="close" aria-label="Close">×</button><video controls playsinline preload="none" src="demo.mp4"></video><a href="https://github.com/nassim-arifette/mobile-runner#readme">View the demo on GitHub ↗</a></dialog>
+</body></html>

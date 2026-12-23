@@ -16,7 +16,7 @@ use windows_sys::Win32::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
             TH32CS_SNAPPROCESS,
         },
-        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         SystemInformation::GetSystemTimeAsFileTime,
         Threading::{
             GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_INFORMATION,
@@ -63,6 +63,7 @@ struct Counters {
     created: u64,
     cpu_ticks: u64,
     working_set: usize,
+    private_commit: usize,
     resident: Option<Resident>,
 }
 
@@ -95,12 +96,13 @@ fn counters(pid: u32) -> Option<Counters> {
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
-    let mut mem = PROCESS_MEMORY_COUNTERS::default();
-    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-    // SAFETY: all output buffers are writable and h remains open throughout.
+    let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: h remains open. K32GetProcessMemoryInfo accepts the extended
+    // layout via the common prefix pointer and the size of the full buffer.
     unsafe {
         if GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) == 0
-            || K32GetProcessMemoryInfo(h, &mut mem, size) == 0
+            || K32GetProcessMemoryInfo(h, std::ptr::addr_of_mut!(mem).cast(), size) == 0
             || WaitForSingleObject(h, 0) != WAIT_TIMEOUT
         {
             return None;
@@ -110,6 +112,7 @@ fn counters(pid: u32) -> Option<Counters> {
         created: ticks(created),
         cpu_ticks: ticks(kernel).checked_add(ticks(user))?,
         working_set: mem.WorkingSetSize,
+        private_commit: mem.PrivateUsage,
         resident: if extended {
             sharing::measure(h, mem.WorkingSetSize)
         } else {
@@ -138,6 +141,7 @@ fn collect(
     let mut members = BTreeMap::new();
     let mut cpu_ticks = 0u64;
     let mut bytes = 0u64;
+    let mut commit = 0u64;
     let mut resident = Some(Resident::default());
     while let Some((pid, parent_created)) = pending.pop() {
         if members.contains_key(&pid) {
@@ -152,6 +156,7 @@ fn collect(
         members.insert(pid, p.created);
         cpu_ticks = cpu_ticks.checked_add(p.cpu_ticks)?;
         bytes = bytes.checked_add(p.working_set as u64)?;
+        commit = commit.checked_add(p.private_commit as u64)?;
         resident = resident.zip(p.resident).map(|(sum, part)| sum + part);
         if let Some(ids) = children.get(&pid) {
             pending.extend(ids.iter().map(|&id| (id, p.created)));
@@ -169,7 +174,10 @@ fn collect(
         memory_mib: bytes as f64 / 1_048_576.0,
         memory_kind: "working_set",
         resident,
-        pages: super::PageMetrics::default(),
+        pages: super::PageMetrics {
+            private_commit_mib: Some(commit as f64 / 1_048_576.0),
+            ..Default::default()
+        },
         processes: members.len(),
     })
 }
@@ -183,6 +191,7 @@ mod tests {
             created,
             cpu_ticks: 5_000_000,
             working_set: 1 << 20,
+            private_commit: 2 << 20,
             resident: Some(Resident {
                 private_mib: 0.75,
                 shared_mib: 0.25,
@@ -196,6 +205,7 @@ mod tests {
         let current = counters(std::process::id()).unwrap();
         assert!(current.created > 0);
         assert!(current.working_set > 0);
+        assert!(current.private_commit > 0);
         assert!(measure(0).is_none());
     }
 
@@ -217,6 +227,7 @@ mod tests {
         .unwrap();
         assert_eq!(result.processes, 3);
         assert_eq!(result.memory_mib, 3.0);
+        assert_eq!(result.pages.private_commit_mib, Some(6.));
         let resident = result.resident.unwrap();
         assert_eq!(resident.private_mib, 2.25);
         assert_eq!(resident.shared_mib, 0.75);

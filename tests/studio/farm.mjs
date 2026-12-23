@@ -273,6 +273,7 @@ test("The group reads only pinned guests and apportions shared pages once", asyn
     seen.push([name, args]);
     return Response.json(members.map((row) => ({ ...row, performance: {
       state: "ready", memory_kind: "working_set", memory_mib: 500,
+      private_commit_mib: 768,
       resident: { private_mib: 400, shared_mib: 100, proportional_mib: 450 },
     } })));
   }, devices, members);
@@ -286,6 +287,8 @@ test("The group reads only pinned guests and apportions shared pages once", asyn
   assert.deepEqual(seen, [["sessions", { measure: { "Farm λ": 1, "Farm 3": 3 } }]]);
   const text = $("groupReadings").textContent;
   assert.match(text, /900 MiB estimated for 2 of 2/);
+  assert.match(text, /1.50 GiB private commit · Windows/);
+  assert.match(text, /Farm λ · 450 MiB proportional · 768 MiB private commit/);
   assert.match(text, /800 MiB private · 100 MiB share of common pages/);
   assert.doesNotMatch(text, /other ·/);
   $("clearLive").onclick();
@@ -311,6 +314,7 @@ test("GPU helpers are apportioned across all users, including unselected phones"
   assert.match(text, /80 MiB attributed to 2 devices/);
   assert.match(text, /iPhone A · 250 MiB proportional · 48 MiB KSM mappings .* · 0 MiB proportional swap/);
   assert.doesNotMatch(text, /iPhone B .*KSM/);
+  assert.doesNotMatch(text, /private commit/);
   assert.match(text, /GPU helper sharing unknown for one device\./);
 });
 
@@ -451,6 +455,7 @@ function comparisonSample(members, index) {
   return Response.json(members.map((row) => ({
     ...row, performance: {
       state: "ready", memory_kind: "working_set", memory_mib: 500,
+      private_commit_mib: index === 1 ? 1024 : 1088,
       ksm_mapped_mib: index === 1 ? 12 : 14, swap_pss_mib: index === 1 ? 30 : 0,
       resident: index === 1 ? { private_mib: 400, shared_mib: 100, proportional_mib: 450 }
         : { private_mib: 401.5, shared_mib: 98.5, proportional_mib: 450.25 },
@@ -474,6 +479,7 @@ test("An opt-in RAM comparison measures the same recipients on both sides of one
   assert.match(text, /Share of common pages 100.0 → 97.5 MiB \(-2.5\)/);
   assert.match(text, /KSM mappings counted in full 24.0 → 28.0 MiB/);
   assert.match(text, /Proportional swap 60.0 → 0.0 MiB/);
+  assert.match(text, /Private commit \(separate\) 2048.0 → 2176.0 MiB \(\+128.0\)/);
   assert.equal($("matrixInputs").disabled, false);
   $("clearLive").onclick();
   assert.equal($("groupReadings").textContent, "");

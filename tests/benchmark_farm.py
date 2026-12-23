@@ -57,7 +57,7 @@ def profile(url, session):
     data = post(url, "/profile", json.dumps({"target": session["target"]}),
                 **{"Content-Type": "application/json"})
     require(data["session"] == session["session"], "Profile belongs to a new session")
-    return {k: data[k] for k in ("state", "memory_mib", "memory_kind", "resident") if k in data}
+    return {k: data[k] for k in ("state", "memory_mib", "memory_kind", "resident", "private_commit_mib") if k in data}
 
 
 def measure_group(agent, selected):
@@ -68,7 +68,8 @@ def measure_group(agent, selected):
     require(summary["selected"] == len(requested), "Wrong group size")
     require(summary["measured"] + len(summary["missing"]) == len(requested), "Incomplete coverage")
     if summary["missing"]:
-        require("proportional_mib" not in summary, "Partial reading presented as a total")
+        require("proportional_mib" not in summary and "private_commit_mib" not in summary,
+                "Partial reading presented as a total")
     else:
         def cost(row):
             sample = row["performance"]
@@ -79,13 +80,19 @@ def measure_group(agent, selected):
 
         require(math.isclose(sum(map(cost, measured.values())), summary["proportional_mib"]),
                 "Group cost differs from proportional costs")
+        commits = [r["performance"].get("private_commit_mib") for r in measured.values()]
+        if any(c is None for c in commits):
+            require("private_commit_mib" not in summary, "Partial commit reported as a total")
+        else:
+            require(math.isclose(sum(commits), summary["private_commit_mib"]),
+                    "Windows private commit differs from measured devices")
         if "private_mib" in summary:
             require(math.isclose(summary["private_mib"] + summary["common_share_mib"],
                                  summary["proportional_mib"]), "Invalid memory breakdown")
     require({t: r["session"] for t, r in measured.items()} == requested,
             "Measured the wrong sessions")
     fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
-              "ksm_mapped_mib", "swap_pss_mib")
+              "ksm_mapped_mib", "swap_pss_mib", "private_commit_mib")
     return {t: {k: row["performance"][k] for k in fields if k in row["performance"]}
             for t, row in measured.items()}
 

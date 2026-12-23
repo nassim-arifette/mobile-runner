@@ -52,7 +52,7 @@ pub(super) fn summarize(rows: &Value) -> Option<Value> {
         result["private_mib"] = json!(private);
         result["common_share_mib"] = json!(total - private);
     }
-    for key in ["ksm_mapped_mib", "swap_pss_mib"] {
+    for key in ["ksm_mapped_mib", "swap_pss_mib", "private_commit_mib"] {
         if let Some(sum) = samples.clone().map(|s| mib(&s[key])).sum::<Option<f64>>() {
             result[key] = json!(sum);
         }
@@ -113,6 +113,24 @@ mod tests {
         assert!(success(tool, rows.to_string(), true)
             .get("structuredContent")
             .is_none());
+    }
+
+    #[test]
+    fn windows_commit_is_separate_and_requires_a_complete_set() {
+        let row = |name, commit: Option<f64>| {
+            json!({"target":name, "performance":{
+                "state":"ready", "private_commit_mib":commit,
+                "resident":{"private_mib":30, "shared_mib":40, "proportional_mib":50}
+            }})
+        };
+        let a = row("A", Some(115.25));
+        let pair = summarize(&json!([a, row("B", Some(85.5))])).unwrap();
+        assert_eq!(pair["private_commit_mib"], 200.75);
+        assert_eq!(pair["proportional_mib"], 100.);
+        for missing in [None, Some(-1.)] {
+            let group = summarize(&json!([a, row("B", missing)])).unwrap();
+            assert!(group.get("private_commit_mib").is_none());
+        }
     }
 
     #[test]

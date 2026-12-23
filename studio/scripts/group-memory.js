@@ -54,11 +54,14 @@ function summarizeGroupMemory(samples) {
   }
   const complete = (key) => samples.length && samples.every((s) => s.state === "ready" && s[key] !== null)
     ? samples.reduce((sum, s) => sum + s[key], 0) : null;
+  const commit = complete("commit");
+  if (commit !== null)
+    header.push(perfMibText(commit) + " private commit · Windows tracks this separately from resident RAM.");
   if (samples.some((s) => s.ksm !== null))
     header.push("Linux can merge identical pages within one device. KSM totals include repeated mappings.");
   return {
     text: [...header, ...lines].join("\n"),
-    ksm: complete("ksm"),
+    commit, ksm: complete("ksm"),
     swap: complete("swap"),
     cost: measured === samples.length ? cost : null,
     private: split === samples.length ? exclusive : null,
@@ -90,6 +93,8 @@ function compareGroupMemory(before, after) {
     lines.push("Private " + change(before.private, after.private),
       "Share of common pages " + change(before.cost - before.private, after.cost - after.private));
   }
+  if (before.commit !== null && after.commit !== null)
+    lines.push("Private commit (separate) " + change(before.commit, after.commit));
   if (before.ksm !== null && after.ksm !== null)
     lines.push("KSM mappings counted in full " + change(before.ksm, after.ksm));
   if (before.swap !== null && after.swap !== null)

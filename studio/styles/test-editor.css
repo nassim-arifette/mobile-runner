@@ -468,8 +468,9 @@ details.t-more > summary:hover {
 .target-selection { display: flex; gap: 14px; align-items: center; }
 #clearLive { margin-left: auto; }
 #matrixTargets { max-height: 260px; overflow-y: auto; }
-.group-install { min-width: 0; }
-.group-install summary { color: var(--accent-text); cursor: pointer; font-weight: 500; }
+.group-install, .farm-rendering { min-width: 0; }
+.farm-rendering .farm-row { margin: 8px 0; }
+.group-install summary, .farm-rendering summary { color: var(--accent-text); cursor: pointer; font-weight: 500; }
 .group-install .field { margin: 10px 0 7px; }
 .group-install input { max-width: 100%; min-width: 0; }
 .group-install input::file-selector-button {

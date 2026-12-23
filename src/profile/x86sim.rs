@@ -2,6 +2,9 @@
 //! Read only the counters from its device list. The launcher also reports
 //! paths, command arguments and health diagnostics that must stay private.
 
+#[cfg(any(windows, target_os = "linux"))]
+mod sharing;
+
 use super::{Reading, MIN_INTERVAL};
 use crate::{linux_engine, proc};
 use serde::Deserialize;
@@ -26,7 +29,7 @@ struct Phone {
     memory_mb: Option<f64>,
     gpu_memory_mb: Option<f64>,
     gpu_shared_by: Option<usize>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     path: Option<String>,
 }
 

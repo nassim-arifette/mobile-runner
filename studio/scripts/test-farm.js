@@ -1,7 +1,7 @@
 // Device sources are per test. Keep profiles and generated jobs out of saved
 // preferences. Loading the x86Sim inventory is opt-in because it may start WSL.
 const farmState = { enabled: false, revision: 0, loading: false, launching: false, pending: null, saved: null };
-const compactRamSizes = () => [512, 640, 768, 896].map((n) => [String(n), n + " MiB"]);
+const compactRamSizes = () => [512, 544, 576, 640, 768, 896].map((n) => [String(n), n + " MiB"]);
 const farmATD = (name) => ["google_atd", "aosp_atd"].includes(discovered.avdDetails?.[name]?.image_tag);
 function farmGuestRam(name) {
   const image = discovered.avdDetails?.[name];
@@ -50,6 +50,13 @@ function setFarmMode(enabled, saved = null) {
     const settings = copies[0]?.options;
     farmSelect("farmMemory", [...compactRamSizes(), ...sizes], String(settings?.memory_mb ?? farmGuestRam(selected)));
     $("farmBoot").value = settings?.quick_boot ? "quick" : settings?.compact === false ? "standard" : "compact";
+    farmSelect("farmGpu", [["", "Use preset"], ["software", "Software"], ["host", "Host GPU"], ["auto", "Automatic"],
+      ["swiftshader", "SwiftShader"], ["lavapipe", "Lavapipe"], ["swangle", "SwANGLE"]], settings?.gpu ?? "");
+    const scales = [25, 30, 40, 50, 75, 100].map((n) => [String(n / 100), n + "%"]);
+    farmSelect("farmScale", [["", "Use preset"], ...scales], String(settings?.scale ?? ""));
+    $("farmRendering").open = !!(settings?.gpu || settings?.scale);
+    farmSelect("farmIosMemory", [["", "Use saved settings"], ["low", "Lower RAM · 3 GiB target"],
+      ["normal", "Launcher default"]], "");
     farmSelect("farmReserve", [512, 768, 1024, 2048, 4096].map((mib) => [String(mib),
       mib < 1024 ? mib + " MiB" : mib / 1024 + " GiB"]), String(saved?.farm?.reserve_mib ?? 768));
     $("farmApple").hidden = !discovered.x86sim;
@@ -104,6 +111,13 @@ $("farmLoadPhones").onclick = async () => {
   }
 };
 
+function farmPhoneLowRam(phone) {
+  const setting = $("farmIosMemory").value;
+  if (setting) return setting === "low";
+  const recipe = Object.values(farmState.saved?.farm?.devices || {}).find((d) => d.x86sim === phone);
+  return recipe?.x86sim_low_ram ?? (prefs.data.lowRam === true);
+}
+
 function farmChoices(strict = false) {
   const choices = [];
   const avd = $("farmAvd").value;
@@ -131,11 +145,13 @@ function farmChoices(strict = false) {
     const boot = $("farmBoot").value;
     const options = { memory_mb: Number($("farmMemory").value), compact: boot !== "standard",
       low_ram: boot === "compact", quick_boot: boot === "quick" };
+    if ($("farmGpu").value) options.gpu = $("farmGpu").value;
+    if ($("farmScale").value) options.scale = Number($("farmScale").value);
     add(oldAndroid[i], "Android", { avd, options }, "farm-android-");
   }
   for (const phone of phones) {
     const name = Object.keys(saved).find((t) => saved[t].x86sim === phone);
-    add(name, "x86Sim", { x86sim: phone, x86sim_low_ram: saved[name]?.x86sim_low_ram ?? (prefs.data.lowRam === true) }, "farm-ios-");
+    add(name, "x86Sim", { x86sim: phone, x86sim_low_ram: farmPhoneLowRam(phone) }, "farm-ios-");
   }
   return choices;
 }
@@ -159,16 +175,22 @@ function refreshFarm() {
   $("farmCheck").disabled = false;
   const avd = $("farmAvd").value;
   const large = discovered.avdDetails?.[avd]?.api >= 37;
-  $("farmAndroid").hidden = $("farmBootField").hidden = !avd;
+  $("farmAndroid").hidden = $("farmBootField").hidden = $("farmRendering").hidden = !avd;
+  const phones = farmPhones();
+  $("farmIosMemoryField").hidden = !phones.length;
+  $("farmIosMemoryNote").hidden = !phones.some(farmPhoneLowRam);
   $("farmCopies").disabled = !farmState.enabled || !avd;
   $("farmMemory").disabled = !avd || large;
   if (large) $("farmMemory").value = "4096";
   const warnings = [];
   if (large) warnings.push("API 37+ needs at least 4 GiB.");
   else if (Number($("farmMemory").value) < Number(farmGuestRam(avd))) warnings.push("Experimental RAM size. Android may fail to start.");
-  if (farmATD(avd)) warnings.push("ATD omits services and hardware rendering.");
+  if (farmATD(avd)) warnings.push("ATD omits some services and graphics features.");
   if ($("farmBoot").value === "quick") warnings.push("Use a snapshot prepared with matching settings. The SDK can fall back to a cold boot.");
-  else if ($("farmBoot").value === "compact") warnings.push("30% display scale, Vulkan off.");
+  if ($("farmBoot").value !== "standard") {
+    const percent = Math.round(Number($("farmScale").value || 0.3) * 100);
+    warnings.push(percent + "% display scale, Vulkan off.");
+  }
   warnings.push("Each copy discards changes on stop.");
   $("farmAndroidNote").textContent = avd ? warnings.join(" ") : "Choose an Android template or select x86Sim devices below.";
   updateMatrixFields();
@@ -177,7 +199,7 @@ $("farmAvd").onchange = () => {
   $("farmMemory").value = farmGuestRam($("farmAvd").value);
   refreshFarm();
 };
-for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmReserve", "matrixParallelism"])
+for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmIosMemory", "farmReserve", "matrixParallelism"])
   $(id).onchange = refreshFarm;
 $("farmCopies").oninput = refreshFarm;
 $("matrixFarm").onclick = () => setFarmMode(true);

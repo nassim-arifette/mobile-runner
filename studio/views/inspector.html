@@ -465,11 +465,23 @@
                         <option value="standard">Standard · Cold boot</option>
                       </select>
                     </label>
+                    <details id="farmRendering" class="farm-rendering">
+                      <summary>Android graphics and display</summary>
+                      <div class="farm-row">
+                        <label class="field">Graphics<select id="farmGpu"></select></label>
+                        <label class="field">Display scale<select id="farmScale"></select></label>
+                      </div>
+                      <p class="t-hint">Changing the display affects screenshot sizes and tap coordinates. Host graphics can use additional GPU memory.</p>
+                    </details>
                     <p class="t-hint" id="farmAndroidNote"></p>
                     <div id="farmApple" hidden>
                       <div class="farm-title"><strong>x86Sim</strong><button class="link-btn" id="farmLoadPhones" type="button">List devices</button></div>
                       <div class="target-list" id="farmPhones" role="group" aria-label="x86Sim devices"></div>
                       <p class="t-hint" id="farmPhoneHint">Choose powered-off test profiles. Apps and data stay on each profile.</p>
+                      <label class="field" id="farmIosMemoryField" hidden>x86Sim memory
+                        <select id="farmIosMemory"></select>
+                      </label>
+                      <p class="t-hint" id="farmIosMemoryNote" hidden>3 GiB is a soft target per profile. Startup can use more RAM or take longer.</p>
                     </div>
                   </div>
                   <div class="farm-row" id="matrixLimits">

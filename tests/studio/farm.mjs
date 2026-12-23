@@ -336,3 +336,49 @@ test("An incomplete group reading cannot inflate the total or replace a new sele
   assert.equal($("groupReadings").textContent, "");
   assert.equal($("groupMeasure").disabled, false);
 });
+
+test("Rendering overrides and the x86Sim soft target apply only to their own farm engines", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "list_x86sim") return Response.json(inventory);
+    assert.equal(args.farm.plan_only, true);
+    return Response.json({
+      ok: true, farm: { available_mib: 7200, reserve_mib: 768, parallelism: 1 },
+      results: args.targets.map((target) => ({ target, ok: true, estimated_mib: 1280 })),
+    });
+  }, devices);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmScale").value = "0.25";
+  $("farmScale").onchange();
+  $("farmGpu").value = "host";
+  $("farmGpu").onchange();
+  $("farmMemory").value = "544";
+  $("farmMemory").onchange();
+  assert.match($("farmAndroidNote").textContent, /25% display/);
+  assert.match($("farmAndroidNote").textContent, /Experimental/);
+  assert.equal($("farmIosMemoryField").hidden, true);
+  await $("farmLoadPhones").onclick();
+  const phone = $("farmPhones").querySelectorAll("input")[0];
+  phone.checked = true;
+  phone.onchange();
+  assert.equal($("farmIosMemoryField").hidden, false);
+  $("farmIosMemory").value = "low";
+  $("farmIosMemory").onchange();
+  assert.equal($("farmIosMemoryNote").hidden, false);
+  await $("farmCheck").onclick();
+  const jobs = ui.requests.at(-1).arguments.farm.devices;
+  assert.deepEqual(jobs["farm-android-1"].options, {
+    memory_mb: 544, compact: true, low_ram: true, quick_boot: false, gpu: "host", scale: 0.25,
+  });
+  assert.deepEqual(jobs["farm-ios-1"], { x86sim: "Téléphone λ", x86sim_low_ram: true });
+  $("farmAvd").value = "";
+  $("farmAvd").onchange();
+  assert.equal($("farmRendering").hidden, true);
+  $("farmIosMemory").value = "normal";
+  $("farmIosMemory").onchange();
+  assert.equal($("farmIosMemoryNote").hidden, true);
+  await $("farmCheck").onclick();
+  assert.deepEqual(ui.requests.at(-1).arguments.farm.devices, {
+    "farm-ios-1": { x86sim: "Téléphone λ", x86sim_low_ram: false },
+  });
+});

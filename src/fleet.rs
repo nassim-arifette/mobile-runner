@@ -16,6 +16,7 @@ pub use context::{gated, reserve, Access, Gate};
 pub use devices::requested_devices;
 pub(crate) use devices::udid_key;
 pub use sessions::idle_pause_secs;
+pub(crate) use sessions::UploadSession;
 
 use crate::{
     actions::{self, tool_kind, Reply, Runner, ToolKind},
@@ -39,6 +40,8 @@ type Slots = Mutex<SlotMap>;
 
 struct Session {
     id: u64,
+    /// Set only while a read-only screen capture owns the runner lock.
+    preview_engine: Option<&'static str>,
     /// Captured once at start so profiling never waits on the device.
     profile: Arc<crate::profile::Source>,
 }
@@ -114,6 +117,7 @@ impl Watch {
             target.to_owned(),
             Session {
                 id: self.next_session,
+                preview_engine: None,
                 profile: Arc::new(crate::profile::Source::Pending),
             },
         );

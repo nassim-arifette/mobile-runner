@@ -519,3 +519,68 @@ test("An unavailable baseline does not hide an install or reuse earlier measurem
   assert.deepEqual(events.map(([action]) => action), ["sessions", "install", "install"]);
   assert.equal($("groupReadings").textContent, "");
 });
+
+test("Selecting a count checks the first matching live sessions without uploading or replacing them", async () => {
+  const sessions = ["isim", "Android", "x86Sim", "Android", "vphone", "Android"].map((engine, i) =>
+    ({ target: "cell-" + i, engine, session: i + 71 }));
+  const requests = [];
+  const ui = await studio(0, () => Response.json({}), devices, sessions, {}, {
+    install(init) {
+      requests.push(JSON.parse(init.headers["X-Mobile-Sessions"]));
+      return Response.json({ results: [{ target: "cell-1", ok: true }, { target: "cell-5", ok: true }] });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  const checked = () => inputs.filter((i) => i.checked).map((i) => i.value);
+  const select = (value) => {
+    $("groupCount").value = value;
+    $("groupCount").onchange();
+    assert.equal($("groupCount").value, "");
+  };
+  assert.equal($("groupCountField").hidden, true);
+  $("groupBuild").files = [{ name: "Essai Ω.IPA", size: 77 }];
+  $("groupBuild").onchange();
+  assert.equal($("groupCountField").hidden, false);
+  assert.match(deepText($("groupCount")), /First 2 IPA recipients/);
+  select("2");
+  assert.deepEqual(checked(), ["cell-2", "cell-4"]);
+  $("groupBuild").files = [{ name: "résumé.APK", size: 128 }];
+  $("groupBuild").onchange();
+  assert.deepEqual(checked(), ["cell-2", "cell-4"]);
+  assert.equal($("groupSend").disabled, true);
+  assert.match(deepText($("groupCount")), /First 3 Android devices/);
+  for (const invalid of ["4", "0", "1.5", ""]) select(invalid);
+  assert.deepEqual(checked(), ["cell-2", "cell-4"]);
+  select("2");
+  assert.deepEqual(checked(), ["cell-1", "cell-3"]);
+  inputs[3].checked = false;
+  inputs[5].checked = true;
+  inputs[5].onchange();
+  assert.deepEqual(requests, []);
+  assert.equal($("groupSend").disabled, false);
+  await $("groupSend").onclick();
+  assert.deepEqual(requests, [[72, 76]]);
+});
+
+test("Choosing a count rejects a changed list and does not skip a stale session", async () => {
+  const sessions = [1, 2, 3].map((session) => ({ target: "cell-" + session, engine: "Android", session }));
+  const ui = await studio(0, () => Response.json({}), devices, sessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("clearLive").onclick();
+  $("groupBuild").files = [{ name: "browser.apk", size: 112 }];
+  $("groupBuild").onchange();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[0].dataset.session = "77";
+  for (let i = 0; i < 2; i++) {
+    $("groupCount").value = "2";
+    $("groupCount").onchange();
+    assert.ok(inputs.every((item) => !item.checked));
+    $("groupBuild").onchange();
+  }
+  $("groupBuild").files = [];
+  $("groupBuild").onchange();
+  assert.equal($("groupCountField").hidden, true);
+});

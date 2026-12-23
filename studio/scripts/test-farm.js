@@ -43,7 +43,8 @@ function setFarmMode(enabled, saved = null) {
     const copies = devices.filter((d) => d.avd);
     const avds = discovered.avds || [];
     const selected = copies[0]?.avd || (saved ? "" : avds.find(farmATD) || avds[0] || "");
-    const templates = avds.map((name) => [name, name + (farmATD(name) ? " · ATD" : "")]);
+    const templates = avds.map((name) => [name, name + (farmATD(name) ? " · ATD" : "") +
+      (discovered.avdDetails?.[name]?.quick_boot ? " · Snapshot" : "")]);
     farmSelect("farmAvd", [["", "No Android copies"], ...templates], selected);
     $("farmCopies").value = String(copies.length || 2);
     const sizes = [1, 1.25, 1.5, 2, 3, 4].map((n) => [String(n * 1024), n + " GiB"]);
@@ -216,7 +217,16 @@ function refreshFarm() {
   if (large) warnings.push("API 37+ needs at least 4 GiB.");
   else if (Number($("farmMemory").value) < Number(farmGuestRam(avd))) warnings.push("Experimental RAM size. Android may fail to start.");
   if (farmATD(avd)) warnings.push("ATD omits some services and graphics features.");
-  if ($("farmBoot").value === "quick") warnings.push("Use a snapshot prepared with matching settings. The SDK can fall back to a cold boot.");
+  if ($("farmBoot").value === "quick") {
+    const info = discovered.avdDetails?.[avd];
+    const saved = info?.quick_boot_memory_mb;
+    if (info?.quick_boot === false)
+      warnings.push("No saved snapshot. Prepare a clean template with Compact · Quick Boot and Disposable copy off, then stop it cleanly.");
+    else if (Number.isSafeInteger(saved) && saved > 0 && saved !== Number($("farmMemory").value))
+      warnings.push("The snapshot records " + saved + " MiB. Match its RAM and display settings or use a cold boot.");
+    else
+      warnings.push("Matching copies can share snapshot memory. Each keeps its own changes. The SDK may fall back to a cold boot.");
+  }
   if ($("farmBoot").value !== "standard") {
     const percent = Math.round(Number($("farmScale").value || 0.3) * 100);
     warnings.push(percent + "% display scale, Vulkan off.");

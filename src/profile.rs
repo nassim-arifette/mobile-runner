@@ -91,10 +91,12 @@ impl std::ops::Add for Resident {
     }
 }
 
-/// Optional Linux page counters in the same smaps_rollup read. KSM counts
-/// mappings in full. Swap is apportioned separately from resident memory.
+/// Optional counters outside the resident split. Linux KSM counts all
+/// mappings. Swap PSS and Windows private commit are separate costs.
 #[derive(Clone, Copy, Default, Serialize)]
 struct PageMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_commit_mib: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ksm_mapped_mib: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +107,7 @@ struct PageMetrics {
 impl PageMetrics {
     fn from_kib(ksm: Option<u64>, swap_pss: Option<u64>) -> Self {
         Self {
+            private_commit_mib: None,
             ksm_mapped_mib: ksm.map(|n| n as f64 / 1024.),
             swap_pss_mib: swap_pss.map(|n| n as f64 / 1024.),
         }

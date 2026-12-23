@@ -313,7 +313,13 @@ fn prepare_emulator(
             .ok()
             .as_deref(),
     )?;
-    if mode == BootMode::LowRam {
+    // The SDK raises small guest sizes without -lowram, even when QEMU's
+    // -m still sets a smaller physical size. A compact snapshot then records
+    // a different RAM size from its backing file and WHPX can fail to load it.
+    // Use identical limits when saving a template and starting its copies.
+    let compact_snapshot =
+        mode == BootMode::Quick && options.compact == Some(true) && guest_mb < 4096;
+    if mode == BootMode::LowRam || compact_snapshot {
         cmd.arg("-lowram");
     }
     // Limit worker-local renderer allocations only in the emulator process.
@@ -409,9 +415,9 @@ impl Android {
             );
         }
         if let Some(path) = reader {
-            if guest_mb < 1024 && !quickboot {
-                // Small cold guests may expose sys.boot_completed before the
-                // package service answers. Probe it before the first write.
+            if guest_mb < 1024 {
+                // Quick Boot can fall back to a cold boot. Small guests may
+                // expose sys.boot_completed before the package service answers.
                 let budget = until.saturating_duration_since(Instant::now());
                 device
                     .wait_ready(
@@ -677,6 +683,47 @@ mod tests {
         assert_eq!(guest_memory(Some(37), Some("2048"))?, 4096);
         assert_eq!(guest_memory(Some(37), Some("6144"))?, 6144);
         assert_eq!(guest_memory(Some(35), Some("2048"))?, 2048);
+        Ok(())
+    }
+
+    #[test]
+    fn compact_snapshots_keep_matching_sdk_and_qemu_memory_on_seed_and_clones() -> Result<()> {
+        for (compact, memory_mb, expect_lowram) in [
+            (true, 512, true),
+            (true, 640, true),
+            (true, 4096, false),
+            (false, 1024, false),
+        ] {
+            for copy in [false, true] {
+                let launch = prepare_emulator(
+                    "RunnerBootOptionsFixture",
+                    false,
+                    copy,
+                    "tcp:12345",
+                    BootOptions {
+                        compact: Some(compact),
+                        quick_boot: Some(true),
+                        low_ram: Some(false),
+                        memory_mb: Some(memory_mb),
+                        ..BootOptions::default()
+                    },
+                )?;
+                let args: Vec<_> = launch
+                    .command
+                    .get_args()
+                    .filter_map(|s| s.to_str())
+                    .collect();
+                let mb = memory_mb.to_string();
+                for flag in ["-memory", "-m"] {
+                    assert!(args.windows(2).any(|p| p == [flag, mb.as_str()]));
+                }
+                assert_eq!(args.contains(&"-lowram"), expect_lowram);
+                assert_eq!(args.contains(&"-read-only"), copy);
+                assert_eq!(args.contains(&"-no-snapshot-save"), copy);
+                assert!(!args.contains(&"-no-snapshot"));
+                assert!(launch.quickboot);
+            }
+        }
         Ok(())
     }
 

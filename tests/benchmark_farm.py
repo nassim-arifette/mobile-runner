@@ -2,6 +2,7 @@
 
 Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
+       [--quick-boot]
 
 The AVD must not already contain the counter. Only disposable copies are
 started. The first and last live members receive the APK. All other Android
@@ -56,7 +57,7 @@ def profile(url, session):
     data = post(url, "/profile", json.dumps({"target": session["target"]}),
                 **{"Content-Type": "application/json"})
     require(data["session"] == session["session"], "Profile belongs to a new session")
-    return {k: data[k] for k in ("state", "memory_mib", "memory_kind", "resident") if k in data}
+    return {k: data[k] for k in ("state", "memory_mib", "memory_kind", "resident", "private_commit_mib") if k in data}
 
 
 def measure_group(agent, selected):
@@ -67,7 +68,8 @@ def measure_group(agent, selected):
     require(summary["selected"] == len(requested), "Wrong group size")
     require(summary["measured"] + len(summary["missing"]) == len(requested), "Incomplete coverage")
     if summary["missing"]:
-        require("proportional_mib" not in summary, "Partial reading presented as a total")
+        require("proportional_mib" not in summary and "private_commit_mib" not in summary,
+                "Partial reading presented as a total")
     else:
         def cost(row):
             sample = row["performance"]
@@ -78,13 +80,19 @@ def measure_group(agent, selected):
 
         require(math.isclose(sum(map(cost, measured.values())), summary["proportional_mib"]),
                 "Group cost differs from proportional costs")
+        commits = [r["performance"].get("private_commit_mib") for r in measured.values()]
+        if any(c is None for c in commits):
+            require("private_commit_mib" not in summary, "Partial commit reported as a total")
+        else:
+            require(math.isclose(sum(commits), summary["private_commit_mib"]),
+                    "Windows private commit differs from measured devices")
         if "private_mib" in summary:
             require(math.isclose(summary["private_mib"] + summary["common_share_mib"],
                                  summary["proportional_mib"]), "Invalid memory breakdown")
     require({t: r["session"] for t, r in measured.items()} == requested,
             "Measured the wrong sessions")
     fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
-              "ksm_mapped_mib", "swap_pss_mib")
+              "ksm_mapped_mib", "swap_pss_mib", "private_commit_mib")
     return {t: {k: row["performance"][k] for k in fields if k in row["performance"]}
             for t, row in measured.items()}
 
@@ -225,9 +233,10 @@ def benchmark(args):
     env = {"MOBILE_IDLE_PAUSE_SECS": "0"}
     if args.reader:
         env["MOBILE_ANDROID_UI_APK"] = str(args.reader.resolve(strict=True))
-    devices = {t: {"avd": args.avd, "options": {"compact": True}} for t in targets}
+    devices = {t: {"avd": args.avd, "options": {"compact": True, "quick_boot": args.quick_boot}}
+               for t in targets}
     farm = {"devices": devices, "reserve_mib": args.reserve, "keep_running": True}
-    result = {"requested": len(targets), "avd": args.avd}
+    result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot}
     with contextlib.closing(Agent("--studio", env)) as agent:
         url = agent.studio_url()
         agent.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
@@ -289,6 +298,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--avd", required=True)
     parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--quick-boot", action="store_true", help="Request a matching compact snapshot")
     parser.add_argument("--variant", type=Path)
     parser.add_argument("--reader", type=Path)
     parser.add_argument("--adb", default="adb")

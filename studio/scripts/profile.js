@@ -42,6 +42,7 @@ function perfReading(data) {
     private: num(data.resident?.private_mib),
     shared: num(data.resident?.shared_mib),
     proportional: num(data.resident?.proportional_mib),
+    commit: num(data.private_commit_mib),
     ksm: num(data.ksm_mapped_mib),
     swap: num(data.swap_pss_mib),
     gpu: num(data.gpu_helper_mib),
@@ -61,6 +62,7 @@ function perfMibText(mib) {
 // several processes in a single guest use the same physical page.
 function perfPageText(s) {
   let text = "";
+  if (s.commit !== null) text += " · " + perfMibText(s.commit) + " private commit";
   if (s.ksm !== null) text += " · " + perfMibText(s.ksm) + " KSM mappings (counted in full)";
   if (s.swap !== null) text += " · " + perfMibText(s.swap) + " proportional swap";
   return text;

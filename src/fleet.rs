@@ -191,7 +191,8 @@ pub fn catalog() -> Value {
         "description": concat!(
             "List live and busy sessions. Pass capabilities=true for engine-specific tools and ",
             "restrictions. Pass measure as a map of targets to session numbers for host memory ",
-            "and CPU readings. To avoid acting on a replacement device, pass the returned session ",
+            "and CPU readings. Structured accounting excludes separate GPU helpers from proportional_mib ",
+            "and omits the total if any selected reading is missing. To avoid acting on a replacement device, pass the returned session ",
             "number with target on subsequent calls.",
         ),
         "inputSchema": schemars::schema_for!(sessions::Sessions),

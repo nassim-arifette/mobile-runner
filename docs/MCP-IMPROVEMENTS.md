@@ -87,6 +87,7 @@ For new devices, omit `sessions` and give one recipe per target in `farm.devices
       "plan_only": true,
       "keep_running": true,
       "reserve_mib": 768,
+      "pressure_wait_ms": 4000,
       "devices": {
         "pixel-a": {"avd": "MobileRunnerFarm35"},
         "pixel-b": {"avd": "MobileRunnerFarm35", "options": {"memory_mb": 768}},
@@ -99,6 +100,7 @@ For new devices, omit `sessions` and give one recipe per target in `farm.devices
 
 - A valid plan returns `ok` even if an individual `fits_now` is false or unknown. Each estimate is per job. It does not reserve RAM or check runtime availability. Discover Android templates with `devices` and power state with `list_x86sim` using `{"live":true}`. Live discovery can start WSL. The runner rechecks iOS power under the device lock.
 - `fits_now` checks each boot independently. `fits_live_group` estimates which jobs fit together in target order, allowing `retained_mib` for each already running guest. The runner rechecks the host before each actual start. A live group can be smaller if other applications need RAM.
+- A live group shares one `pressure_wait_ms` budget (0–60000 ms, default 4000). Between boots, a temporary shortfall can delay the next start only when the original group estimate fits. `pressure_holds` counts delayed targets and `pressure_waited_ms` reports scheduled delays. No boot is replayed. A separate reserve check before publishing a device can still release the new device.
 - Set `plan_only` to false to start. `keep_running` requires empty steps, width one, and no evidence or snapshot. Use `farm.started` and the successful rows with `session` and `kept_awake` as the live inventory. Stop each when finished. During startup, wait for the group reply before acting on rows with `farm_reserved`.
 - For temporary workers, omit both flags and provide steps. The runner validates all recipes and steps, starts workers one at a time, overlaps tests up to the requested width, then stops each guest. Read `boot_ms`, `stop_ms`, `farm.duration_ms` and `farm.peak_active`. Android always uses a disposable copy. x86Sim needs a unique powered-off profile and its writes persist.
 - Check every result. `FARM_LOW_MEMORY` means the target did not start. Free memory or reduce the guest size and submit only the jobs that did not start. `FARM_STOP_FAILED` blocks further admission until that call ends. Verify the device state before any new run. Do not retry an installation or action based only on a lost response.
@@ -109,7 +111,11 @@ To check the cost of selected live sessions, pass their current session numbers 
 {"name":"sessions","arguments":{"measure":{"pixel-a":1,"pixel-b":2}}}
 ```
 
-Sum `performance.resident.proportional_mib` where available. If absent, use `performance.memory_mib` only when `memory_kind` is `pss`. Count other rows as missing. A separate GPU helper can serve multiple phones. The [measurements](../PERFORMANCE.md#device-farm-measurements) explain why shared totals and guest RAM differ from physical memory usage.
+Modern MCP clients receive `structuredContent.accounting` with `selected`, `measured`, and the list of missing targets. `proportional_mib` appears only with complete coverage. If every device supplies a private breakdown, `private_mib` plus `common_share_mib` equals that total. The latter is the selected share of common pages. It cannot identify which other devices use those pages. `sample_span_ms` is the difference between the oldest and newest reported sample times. The measurements can overlap with other activity.
+
+A separate `gpu_helper_share_mib` apportions each reported helper across all its users, including unselected ones. `gpu_helper_users` without a share indicates insufficient user counts. Helper charges, swap and KSM mappings are outside the proportional total. The plain text array is unchanged.
+
+For clients that read the array, sum `performance.resident.proportional_mib` where available. If absent, use `performance.memory_mib` only when `memory_kind` is `pss`. Count other rows as missing. A separate GPU helper can serve multiple phones. The [measurements](../PERFORMANCE.md#device-farm-measurements) explain why shared totals and guest RAM differ from physical memory usage.
 
 Linux and WSL may also report `performance.ksm_mapped_mib` and `performance.swap_pss_mib`. Each field requires coverage of the entire measured process tree. KSM counts merged mappings at their full size, including duplicates within a device. Swap PSS apportions swapped pages separately. Keep both out of the resident total. A missing field means unavailable.
 

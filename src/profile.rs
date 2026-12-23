@@ -101,7 +101,7 @@ struct PageMetrics {
     swap_pss_mib: Option<f64>,
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux"))]
 impl PageMetrics {
     fn from_kib(ksm: Option<u64>, swap_pss: Option<u64>) -> Self {
         Self {

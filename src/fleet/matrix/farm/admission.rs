@@ -12,6 +12,8 @@ struct State {
     booting: bool,
     shutdown_failed: bool,
     refused_at_mib: Option<u64>,
+    pressure_holds: u64,
+    pressure_waited_ms: u64,
 }
 
 pub(super) struct Admission {
@@ -19,6 +21,7 @@ pub(super) struct Admission {
     changed: Condvar,
     reserve_mib: u64,
     initial: Option<u64>,
+    pressure_wait_ms: u64,
 }
 
 pub(super) struct Permit<'a> {
@@ -34,7 +37,18 @@ impl Admission {
             changed: Condvar::new(),
             reserve_mib,
             initial,
+            pressure_wait_ms: 0,
         }
+    }
+
+    pub(super) fn with_pressure_wait(mut self, ms: u64) -> Self {
+        self.pressure_wait_ms = ms;
+        self
+    }
+
+    pub(super) fn pressure(&self) -> (u64, u64) {
+        let state = self.state.lock().unwrap();
+        (state.pressure_holds, state.pressure_waited_ms)
     }
 
     pub(super) fn peak(&self) -> usize {
@@ -50,6 +64,16 @@ impl Admission {
         estimate: u64,
         read: impl Fn() -> Option<u64>,
     ) -> Result<Permit<'_>, (&'static str, String)> {
+        self.enter_with(estimate, read, std::thread::sleep)
+    }
+
+    fn enter_with(
+        &self,
+        estimate: u64,
+        mut read: impl FnMut() -> Option<u64>,
+        mut wait: impl FnMut(std::time::Duration),
+    ) -> Result<Permit<'_>, (&'static str, String)> {
+        let mut delay_ms = 250;
         let needed = estimate + self.reserve_mib;
         let mut state = self.state.lock().unwrap();
         loop {
@@ -104,6 +128,27 @@ impl Admission {
                         "FARM_MEMORY_UNKNOWN",
                         "Cannot start another live device without a host memory reading.".into(),
                     ));
+                }
+                // A just-started emulator can briefly consume its full boot
+                // allowance. Only wait if the original budget fits the group.
+                // All remaining targets share one finite delay budget.
+                let remaining = self.pressure_wait_ms - state.pressure_waited_ms;
+                if state.kept > 0
+                    && remaining > 0
+                    && self
+                        .initial
+                        .is_some_and(|budget| state.retained + needed <= budget)
+                {
+                    if delay_ms == 250 {
+                        state.pressure_holds += 1;
+                    }
+                    let ms = remaining.min(delay_ms);
+                    state.pressure_waited_ms += ms;
+                    drop(state);
+                    wait(std::time::Duration::from_millis(ms));
+                    state = self.state.lock().unwrap();
+                    delay_ms = (delay_ms * 2).min(1000);
+                    continue;
                 }
                 return Err(("FARM_LOW_MEMORY", format!(
                     "Estimated {estimate} MiB plus {} MiB reserved, only {} MiB available. No device started.",
@@ -186,6 +231,55 @@ impl Drop for Permit<'_> {
 mod tests {
     use super::*;
     use std::{sync::mpsc::channel, time::Duration};
+
+    #[test]
+    fn a_live_group_can_wait_for_ram_without_restarting_a_device_or_holding_the_gate() {
+        let gate = Admission::new(768, Some(4800)).with_pressure_wait(1200);
+        gate.enter(1280, || Some(4800)).unwrap().keep(768);
+        let mut free = [1840, 2047, 2048].into_iter();
+        let mut delays = Vec::new();
+        let permit = gate
+            .enter_with(
+                1280,
+                || free.next(),
+                |d| {
+                    assert_eq!(gate.kept(), 1);
+                    delays.push(d.as_millis());
+                },
+            )
+            .unwrap();
+        permit.keep(768);
+        assert_eq!(delays, [250, 500]);
+        assert_eq!(gate.pressure(), (1, 750));
+
+        // The next two devices can use only the last 450 ms between them.
+        for _ in 0..2 {
+            let error = gate
+                .enter_with(1280, || Some(2047), |d| delays.push(d.as_millis()))
+                .err()
+                .unwrap();
+            assert_eq!(error.0, "FARM_LOW_MEMORY");
+        }
+        assert_eq!(delays, [250, 500, 250, 200]);
+        assert_eq!(gate.pressure(), (2, 1200));
+        assert_eq!(gate.kept(), 2);
+    }
+
+    #[test]
+    fn never_wait_for_missing_counters_or_an_underfunded_group() {
+        let gate = Admission::new(768, Some(3600)).with_pressure_wait(60_000);
+        let denied = |cost, free| {
+            gate.enter_with(cost, || free, |_| panic!("unexpected wait"))
+                .err()
+                .unwrap()
+                .0
+        };
+        assert_eq!(denied(1280, Some(0)), "FARM_LOW_MEMORY");
+        gate.enter(1280, || Some(3600)).unwrap().keep(768);
+        assert_eq!(denied(1280, None), "FARM_MEMORY_UNKNOWN");
+        assert_eq!(denied(2304, Some(3000)), "FARM_LOW_MEMORY");
+        assert_eq!(gate.pressure(), (0, 0));
+    }
 
     #[test]
     fn transient_boot_pressure_keeps_the_device_and_never_relaxes_the_reserve() {

@@ -124,7 +124,7 @@ test("Switching to live sessions drops the farm recipe and keeps an explicit con
 
 test("A live group uses ATD defaults, keeps existing sessions and sends no application inputs", async () => {
   const ui = await studio(0, () => Response.json({
-    ok: false, farm: { started: 1, keep_running: true }, results: [
+    ok: false, farm: { started: 1, keep_running: true, pressure_waited_ms: 750 }, results: [
       { target: "farm-android-2", ok: true, session: 11, kept_awake: true },
       { target: "farm-android-3", ok: false, code: "FARM_LOW_MEMORY", error: "Need more memory" },
     ],
@@ -150,7 +150,7 @@ test("A live group uses ATD defaults, keeps existing sessions and sends no appli
   assert.deepEqual(args.farm.devices["farm-android-3"].options, {
     memory_mb: 640, compact: true, low_ram: false, quick_boot: true,
   });
-  assert.match($("farmSummary").textContent, /1 of 2 started.*Need more memory/);
+  assert.match($("farmSummary").textContent, /1 of 2 started.*0\.75 s for free memory.*Need more memory/);
   assert.equal($("farmStart").disabled, false);
   assert.equal($("matrixInputs").disabled, false);
 });

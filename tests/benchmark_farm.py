@@ -2,6 +2,7 @@
 
 Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
+       [--quick-boot]
 
 The AVD must not already contain the counter. Only disposable copies are
 started. The first and last live members receive the APK. All other Android
@@ -225,9 +226,10 @@ def benchmark(args):
     env = {"MOBILE_IDLE_PAUSE_SECS": "0"}
     if args.reader:
         env["MOBILE_ANDROID_UI_APK"] = str(args.reader.resolve(strict=True))
-    devices = {t: {"avd": args.avd, "options": {"compact": True}} for t in targets}
+    devices = {t: {"avd": args.avd, "options": {"compact": True, "quick_boot": args.quick_boot}}
+               for t in targets}
     farm = {"devices": devices, "reserve_mib": args.reserve, "keep_running": True}
-    result = {"requested": len(targets), "avd": args.avd}
+    result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot}
     with contextlib.closing(Agent("--studio", env)) as agent:
         url = agent.studio_url()
         agent.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
@@ -289,6 +291,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--avd", required=True)
     parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--quick-boot", action="store_true", help="Request a matching compact snapshot")
     parser.add_argument("--variant", type=Path)
     parser.add_argument("--reader", type=Path)
     parser.add_argument("--adb", default="adb")

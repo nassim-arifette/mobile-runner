@@ -120,13 +120,14 @@ from this workload cannot predict how much memory a large application needs.
 - Android 15 ATD failed to reach readiness within 240 s at 512 MiB and
   within 245 s at 520 MiB. At 528 MiB, a first boot timed out at 222 s
   and a second reached readiness in 46 s, then passed 100 taps.
-  A 536 MiB guest reached readiness in 53 s and
-  passed 100 taps. At 544 MiB, two runs passed 70 and 100 taps in the
+  Two 536 MiB guests reached readiness in 53 and 58 s and
+  passed 100 taps each. A subsequent startup at that size failed with
+  low-memory events before installation. At 544 MiB, two runs passed 70 and 100 taps in the
   same app. At 576 MiB one boot timed out and a second passed
   70 taps. Separate 592 and 608 MiB runs passed 50 taps each.
   The multi-device runs used 640 MiB.
-  A prepared 640 MiB Quick Boot snapshot failed
-  to restore on this WHPX machine. Keep cold boot for this setup.
+  The first 640 MiB Quick Boot snapshots failed to restore with an
+  inconsistent SDK memory size. See the controlled restore check below.
 - Android 11 ATD timed out at 384 MiB. At 448 MiB Android reported boot
   completion but the package service failed while installing the UI reader.
   At 480 MiB both trials lost the ADB connection during the workload.
@@ -157,6 +158,25 @@ The compact ATD profile reduced private resident memory by about 36%
 against the original Google APIs run. With the Google APIs image unchanged,
 the difference was +0.8%. The ATD comparison changes the guest image,
 RAM, screen size and number of renderer workers together.
+
+### Compact snapshots on Windows
+
+On this WHPX machine with Android Emulator 37.3.10, the emulator increased
+a requested 640 MiB to 2,560 MiB in the Android 15 hardware metadata. QEMU
+still used 640 MiB. A read-only restore failed with `kvm-tpr-opt`. A separate
+test with the same image, 640 MiB and the emulator's `-lowram` flag during
+both preparation and restore recorded 640 MiB in the hardware and used a
+640 MiB RAM image. The read-only copy restored successfully. This switch
+[allows smaller guest sizes in the emulator](https://android.googlesource.com/platform/external/qemu/+/emu-master-dev/android/android-emu/android/main-common.c#1295).
+It does not guarantee that the guest OS is configured as Android Go.
+
+The isolated Android 11 test reached `sys.boot_completed` in 45.85 s at
+512 MiB and a read-only copy reached it in 3.48 s. Android 15 took 40.07 s
+and 3.20 s respectively at 640 MiB. Each is one observation, excluding
+UI reader startup and app work. The original seed had no test app installed.
+[File-backed Quick Boot](https://developer.android.com/studio/releases/emulator)
+can share clean RAM pages. A RAM image on disk cannot establish how much
+memory the host actually shares under load.
 
 ### Selective installation and shared RAM
 

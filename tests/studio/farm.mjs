@@ -704,3 +704,25 @@ test("Only an explicit Android check compares each selected APK with the latest 
   $("groupVerifyApk").onchange();
   assert.equal($("groupAppResults").textContent, "");
 });
+test("The farm identifies snapshot RAM mismatches without assuming that sharing will work", async () => {
+  const ui = await studio(0, () => Response.json({}), {
+    ...devices, avds: { ok:true, output:"Ready\nClean" }, avd_details: [
+      { name:"Ready", image_tag:"aosp_atd", api:35, quick_boot:true, quick_boot_memory_mb:640 },
+      { name:"Clean", image_tag:"aosp_atd", api:30, quick_boot:false },
+    ],
+  });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmBoot").value = "quick";
+  $("farmBoot").onchange();
+  assert.match($("farmAndroidNote").textContent, /can share snapshot memory/);
+  $("farmMemory").value = "512";
+  $("farmMemory").onchange();
+  assert.match($("farmAndroidNote").textContent, /snapshot records 640 MiB/);
+  $("farmAvd").value = "Clean";
+  $("farmAvd").onchange();
+  assert.match($("farmAndroidNote").textContent, /No saved snapshot/);
+  $("farmBoot").value = "compact";
+  $("farmBoot").onchange();
+  assert.doesNotMatch($("farmAndroidNote").textContent, /snapshot/);
+});

@@ -106,6 +106,17 @@ Click **Device farm** on the empty stage, or choose **Run test → Device farm**
 
 Compact startup uses a cold boot, a smaller display, two virtual CPUs, software rendering and one Mesa worker. On the tested AOSP automated test device images, Android 11 starts with 512 MiB and Android 15 with 640 MiB. Other ATDs default to 768 MiB and ordinary images to 1 GiB. API 37 and newer use at least 4 GiB. Increase guest RAM for a heavy app or an unreliable launch. [Android Test Devices](https://developer.android.com/studio/test/managed-devices) omit services and hardware rendering. Use an ordinary image when your test needs those features. Quick Boot is optional and needs a valid snapshot with compatible hardware settings.
 
+### Share Android startup memory
+
+Use a dedicated clean test AVD. A snapshot can retain installed apps, sign-ins and app data. Every new copy starts from that state. Leave personal devices out of this workflow.
+
+1. In the Android launch settings, choose the test AVD and **Compact · Quick Boot**. Turn off **Disposable copy** for this one start. Keep the display, graphics, CPU and RAM settings you will use later.
+2. Wait until Android is ready and **Stop** this template cleanly. The SDK can save the startup state on exit. Refresh the device list.
+3. In **Device farm**, pick the same template marked **Snapshot** and **Compact · Quick Boot**. Check any memory warnings. Select a copy count and use **Check capacity** before starting the live group.
+4. **Measure selected devices** again after opening the app. A successful restore can share read-only pages across copies. A write gives that guest its own page. With busy apps, the share may shrink. A saved snapshot is no guarantee of a successful restore or a given RAM saving.
+
+Use a separate template for other memory or display settings. If the SDK cannot restore a device, start a clean test AVD with **Compact · Cold boot**. Do not delete a personal snapshot while troubleshooting.
+
 ### Install one build on selected devices
 
 From a device menu, choose **Install on selected devices…**. Only that card starts checked. You can also open **Run test → Live sessions**. Check only the recipients. Expand **Install one app on selected devices**, choose an APK or IPA, then click **Install on … devices**. You can also search for this action with **Ctrl K**. Use an APK for Android or a compatible IPA for x86Sim or vphone. A file can be up to 256 MiB.

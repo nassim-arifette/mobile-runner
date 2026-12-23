@@ -229,11 +229,34 @@ fn avd_home_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join(".android").join("avd"))
 }
 
+fn snapshot_dir(avd: &str) -> Option<std::path::PathBuf> {
+    let dir = avd_home_dir()?
+        .join(format!("{avd}.avd"))
+        .join("snapshots/default_boot");
+    has_snapshot_files(&dir).then_some(dir)
+}
+
 pub(super) fn avd_has_quickboot(avd: &str) -> bool {
-    avd_home_dir().is_some_and(|d| {
-        let dir = d.join(format!("{avd}.avd")).join("snapshots/default_boot");
-        has_snapshot_files(&dir)
-    })
+    snapshot_dir(avd).is_some()
+}
+
+/// Report only the recorded hardware size. The SDK can still reject a
+/// snapshot because of other hardware, image or emulator version changes.
+fn saved_ram_mib(dir: &Path) -> Option<u32> {
+    use std::io::Read;
+    let file = std::fs::File::open(dir.join("hardware.ini")).ok()?;
+    let mut text = String::new();
+    file.take(65537).read_to_string(&mut text).ok()?;
+    if text.len() > 65536 {
+        return None;
+    }
+    let mut fields = text.lines().filter_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "hw.ramSize").then_some(value.trim())
+    });
+    let field = fields.next()?;
+    let mib = field.strip_suffix('M').unwrap_or(field).parse().ok()?;
+    (fields.next().is_none() && (1..=32768).contains(&mib)).then_some(mib)
 }
 
 fn has_snapshot_files(dir: &std::path::Path) -> bool {
@@ -335,6 +358,7 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
         .filter(|s| !s.is_empty())
         .map(|name| {
             let info = avd_info(name);
+            let snapshot = snapshot_dir(name);
             serde_json::json!({
                 "name": name,
                 "model": info.model,
@@ -344,7 +368,8 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
                 "image_version": info.image_version,
                 "image_label": info.image_label(),
                 "image_tag": info.image_tag,
-                "quick_boot": avd_has_quickboot(name),
+                "quick_boot": snapshot.is_some(),
+                "quick_boot_memory_mb": snapshot.as_deref().and_then(saved_ram_mib),
                 "screen": info.screen,
                 "abi": info.abi,
                 "summary": info.summary(),
@@ -592,6 +617,18 @@ mod tests {
         assert!(!has_snapshot_files(root));
         std::fs::write(root.join("snapshot.pb"), b"metadata")?;
         assert!(has_snapshot_files(root));
+        assert_eq!(saved_ram_mib(root), None);
+        let hw = root.join("hardware.ini");
+        for (text, expected) in [
+            ("avd.name = λ\r\nhw.ramSize = 640\r\n", Some(640)),
+            ("hw.ramSize=512M", Some(512)),
+            ("hw.ramSize=0", None),
+            ("hw.ramSize=512\nhw.ramSize=2560", None),
+            ("disk.size=1000", None),
+        ] {
+            std::fs::write(&hw, text)?;
+            assert_eq!(saved_ram_mib(root), expected);
+        }
         Ok(())
     }
 

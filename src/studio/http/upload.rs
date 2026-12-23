@@ -2,7 +2,11 @@
 //! numbers are unique for the lifetime of the authenticated Studio server.
 //! Runner preflight then checks the same numbers again before dispatch.
 use super::{body, header, Fleet, Request};
-use crate::{actions::Reply, fleet::MAX_MATRIX_TARGETS, studio::Info};
+use crate::{
+    actions::Reply,
+    fleet::{UploadSession, MAX_MATRIX_TARGETS},
+    studio::Info,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io::Read};
@@ -37,7 +41,7 @@ impl Upload {
                 "Use session numbers only for group uploads"
             );
             let ids = ids.context("Select live sessions before uploading")?;
-            Self::selection(ids, &ext, &fleet.session_rows(false))?
+            Self::selection(ids, &ext, &fleet.upload_sessions())?
         } else {
             ensure!(ids.is_none(), "Use /upload-group for multiple devices");
             let target = super::calls::upload_target(
@@ -68,7 +72,7 @@ impl Upload {
         Ok((upload, ext))
     }
 
-    fn selection(ids: &str, ext: &str, rows: &Value) -> Result<Self> {
+    fn selection(ids: &str, ext: &str, rows: &BTreeMap<u64, UploadSession>) -> Result<Self> {
         ensure!(ids.len() <= 2048, "Session header too long");
         let ids: Vec<u64> =
             serde_json::from_str(ids).context("Expected an array of session numbers")?;
@@ -80,18 +84,16 @@ impl Upload {
         let mut sessions = BTreeMap::new();
         for id in ids {
             let row = rows
-                .as_array()
-                .and_then(|list| list.iter().find(|r| r["session"] == id))
+                .get(&id)
                 .context("Session changed. Refresh the selection before installing")?;
-            let target = row["target"].as_str().context("Session target missing")?;
-            ensure!(
-                row["farm_reserved"] != true && row["engine"] != "Busy",
-                "Device {target:?} is busy. Check it before installing"
-            );
+            let target = row.target.as_str();
+            let engine = row.engine.with_context(|| {
+                format!("Device {target:?} is busy. Check it before installing")
+            })?;
             ensure!(
                 matches!(
-                    (ext, row["engine"].as_str()),
-                    ("apk", Some("Android")) | ("ipa", Some("x86Sim" | "vphone"))
+                    (ext, engine),
+                    ("apk", "Android") | ("ipa", "x86Sim" | "vphone")
                 ),
                 "Device {target:?} does not accept .{ext} uploads"
             );
@@ -157,15 +159,26 @@ impl Upload {
 mod tests {
     use super::*;
 
-    fn rows() -> Value {
-        json!([
-            {"session":4, "target":"Pixel ✓", "engine":"Android"},
-            {"session":1, "target":"other", "engine":"Android"},
-            {"session":6, "target":"Device λ", "engine":"x86Sim"},
-            {"session":5, "target":"vm", "engine":"vphone"},
-            {"session":9, "target":"busy", "engine":"Busy"},
-            {"session":3, "target":"reserved", "engine":"Android","farm_reserved":true}
-        ])
+    fn rows() -> BTreeMap<u64, UploadSession> {
+        [
+            (4, "Pixel ✓", Some("Android")),
+            (1, "other", Some("Android")),
+            (6, "Device λ", Some("x86Sim")),
+            (5, "vm", Some("vphone")),
+            (9, "busy", None),
+            (3, "reserved", None),
+        ]
+        .into_iter()
+        .map(|(id, name, engine)| {
+            (
+                id,
+                UploadSession {
+                    target: name.into(),
+                    engine,
+                },
+            )
+        })
+        .collect()
     }
 
     #[test]

@@ -24,6 +24,13 @@ pub(super) struct Sessions {
     measure: Option<BTreeMap<String, u64>>,
 }
 
+/// Opaque session numbers are the only identifiers accepted by group uploads.
+/// No engine means this session is busy and cannot accept a new upload.
+pub(crate) struct UploadSession {
+    pub(crate) target: String,
+    pub(crate) engine: Option<&'static str>,
+}
+
 /// Whether a slot is a session as `sessions` lists it: it has a device, or a
 /// call such as a boot holds it. Never waits for a busy runner.
 fn live(slot: &Mutex<Runner>) -> bool {
@@ -218,15 +225,77 @@ impl Fleet {
         max_width: Option<u32>,
         previous: Option<&str>,
     ) -> Result<Option<crate::capture::Frame>> {
+        self.with_preview(target, |runner| {
+            runner.preview_since(live, max_width, previous)
+        })
+    }
+
+    fn with_preview<T>(
+        &self,
+        target: &str,
+        capture: impl FnOnce(&mut Runner) -> Result<T>,
+    ) -> Result<Option<T>> {
         let slot = self.slots.lock().unwrap().get(target).cloned();
         let Some(slot) = slot else { return Ok(None) };
-        let Ok(mut runner) = slot.try_lock() else {
-            return Ok(None);
+        let mut runner = {
+            // Publish the reason for the busy slot atomically with taking
+            // the lock. Never block on a runner while holding the watch.
+            let mut watch = self.watch();
+            if watch.farm.contains(target) {
+                return Ok(None);
+            }
+            let Ok(runner) = slot.try_lock() else {
+                return Ok(None);
+            };
+            let Some(session) = watch.sessions.get_mut(target) else {
+                return Ok(None);
+            };
+            if runner.is_paused() || runner.engine().is_none() {
+                return Ok(None);
+            }
+            session.preview_engine = runner.engine();
+            runner
         };
-        if runner.is_paused() || runner.engine().is_none() || self.watch().farm.contains(target) {
-            return Ok(None);
+        let result = capture(&mut runner);
+        let mut watch = self.watch();
+        if let Some(session) = watch.sessions.get_mut(target) {
+            session.preview_engine = None;
         }
-        Ok(Some(runner.preview_since(live, max_width, previous)?))
+        drop(runner);
+        result.map(Some)
+    }
+
+    /// The HTTP dispatcher must never wait for a live preview. Only a
+    /// preview may supply its engine while busy. Matrix preflight still
+    /// locks each runner and verifies the session again after the upload.
+    pub(crate) fn upload_sessions(&self) -> BTreeMap<u64, UploadSession> {
+        let slots = self.slots.lock().unwrap();
+        let watch = self.watch();
+        watch
+            .sessions
+            .iter()
+            .filter_map(|(name, session)| {
+                let slot = slots.get(name)?;
+                let engine = if watch.farm.contains(name)
+                    || watch.progress.get(name).is_some_and(|p| p.running())
+                {
+                    None
+                } else {
+                    match slot.try_lock() {
+                        Ok(runner) => runner.engine(),
+                        Err(std::sync::TryLockError::WouldBlock) => session.preview_engine,
+                        Err(std::sync::TryLockError::Poisoned(_)) => None,
+                    }
+                };
+                Some((
+                    session.id,
+                    UploadSession {
+                        target: name.clone(),
+                        engine,
+                    },
+                ))
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -285,7 +354,7 @@ impl Fleet {
         Ok(rows)
     }
 
-    pub(crate) fn session_rows(&self, capabilities: bool) -> Value {
+    fn session_rows(&self, capabilities: bool) -> Value {
         let slots = self.slots.lock().unwrap();
         // Progress comes from the watch, so a runner locked by a matrix still
         // shows it. try_lock never waits while the watch is held.
@@ -331,5 +400,43 @@ impl Fleet {
     pub fn has_session(&self, target: &str) -> bool {
         let slots = self.slots.lock().unwrap();
         slots.get(target).is_some_and(|slot| live(slot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_resolution_distinguishes_previews_from_mutations_and_farm_reservations() {
+        let fleet = Fleet::default();
+        let name = "pixel-1";
+        let slot = fleet.test_runner(name, Fleet::test_android("test-λ", false, false));
+        let id = fleet.session_id(name).unwrap();
+        let engine = || fleet.upload_sessions()[&id].engine;
+
+        assert_eq!(engine(), Some("Android"));
+        let error = fleet.with_preview::<()>(name, |_| {
+            // The same lookup cannot wait on this capture's runner lock.
+            assert_eq!(fleet.sessions()[0]["engine"], "Busy");
+            assert_eq!(engine(), Some("Android"));
+            assert!(fleet.with_preview(name, |_| Ok(())).unwrap().is_none());
+            anyhow::bail!("capture failed")
+        });
+        assert!(error.is_err());
+        {
+            let _action = slot.lock().unwrap();
+            assert_eq!(engine(), None);
+        }
+        assert_eq!(fleet.with_preview(name, |_| Ok(7)).unwrap(), Some(7));
+        {
+            let _action = slot.lock().unwrap();
+            assert_eq!(engine(), None);
+        }
+        fleet.watch().farm.insert(name.to_owned());
+        assert_eq!(engine(), None);
+        assert!(fleet.with_preview(name, |_| Ok(())).unwrap().is_none());
+        fleet.watch().begin_session(name);
+        assert!(!fleet.upload_sessions().contains_key(&id));
     }
 }

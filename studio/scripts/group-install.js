@@ -1,6 +1,45 @@
 // A file stays in this tab until an explicit install. Pin every checked
 // session so a recreated device cannot receive an earlier selection.
 let groupUploading = false;
+// Selecting a count replaces the checks once. Membership must never follow
+// a change in the live list, even if the new list has the same length.
+function uploadRecipients(file) {
+  const ext = /\.(apk|ipa)$/i.exec(file?.name || "")?.[1].toLowerCase();
+  if (!ext) return null;
+  const rows = [...$("matrixTargets").querySelectorAll("input")]
+    .filter((i) => uploadExtension(i.dataset.engine) === ext).slice(0, 64);
+  if (rows.length < 2) return null;
+  const key = JSON.stringify([ext, ...rows.map((i) => [i.value, i.dataset.session])]);
+  return { rows, key, label: ext === "apk" ? "Android device" : "IPA recipient" };
+}
+function renderRecipientCount(file) {
+  const field = $("groupCount");
+  const choices = uploadRecipients(file);
+  $("groupCountField").hidden = !choices;
+  field.disabled = !choices || groupMeter.busy;
+  if (field.dataset.key === (choices?.key || "")) return;
+  field.dataset.key = choices?.key || "";
+  const options = choices ? choices.rows.map((_, i) => [
+    String(i + 1), i ? "First " + (i + 1) + " " + choices.label + "s" : "First " + choices.label,
+  ]) : [];
+  xOptions(field, [["", "Use checked devices"], ...options], "");
+}
+$("groupCount").onchange = () => {
+  const field = $("groupCount");
+  const count = Number(field.value);
+  field.value = "";
+  if (groupUploading || matrixBusy || farmState.enabled || groupMeter.busy) return;
+  const choices = uploadRecipients($("groupBuild").files?.[0]);
+  if (!choices || choices.key !== field.dataset.key || !Number.isInteger(count) ||
+      count < 1 || count > choices.rows.length) return;
+  const chosen = new Set(choices.rows.slice(0, count));
+  for (const item of chosen) {
+    if (cards.get(item.value)?.session !== Number(item.dataset.session)) return;
+  }
+  for (const item of $("matrixTargets").querySelectorAll("input")) item.checked = chosen.has(item);
+  updateMatrixFields();
+  announce("Selected " + devicesText(count) + " in list order. Review the checks before installing.");
+};
 function liveSelection() {
   const members = [...$("matrixTargets").querySelectorAll("input")].filter((i) => i.checked);
   const sessions = members.map((i) => Number(i.dataset.session));
@@ -21,6 +60,7 @@ function renderGroupInstall(selection = liveSelection()) {
   if (panel.hidden || groupUploading) return;
   const { targets, ready, ext } = selection;
   const file = $("groupBuild").files?.[0];
+  renderRecipientCount(file);
   const button = $("groupSend");
   $("groupBuild").accept = ext ? "." + ext : ".apk,.ipa";
   button.textContent = targets.length ? "Install on " + devicesText(targets.length) : "Install on selected";

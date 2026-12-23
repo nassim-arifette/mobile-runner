@@ -61,7 +61,8 @@ def measure_group(agent, selected):
     measured = {row["target"]: row for row in report if "performance" in row}
     require({t: r["session"] for t, r in measured.items()} == requested,
             "Measured the wrong sessions")
-    fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by")
+    fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
+              "ksm_mapped_mib", "swap_pss_mib")
     return {t: {k: row["performance"][k] for k in fields if k in row["performance"]}
             for t, row in measured.items()}
 
@@ -75,11 +76,27 @@ def installed(adb, session):
     return "package:" + PACKAGE in packages.splitlines()
 
 
+def check_apps(agent, live, installed_on, launched):
+    """Compare MCP with the package distribution checked independently via adb."""
+    apps = {}
+    for row, expected in zip(live, installed_on, strict=True):
+        target = row["target"]
+        app = tool(agent, "app_status", id=PACKAGE, target=target, session=row["session"])
+        require(app["id"] == PACKAGE and not app["paused"], "Invalid app status")
+        require(app.get("installed") is expected, "App status disagrees with adb")
+        if launched and expected:
+            require(app.get("running") is True, "Counter process missing after verified actions")
+        else:
+            require(app.get("running") is not True, "Unexpected running counter process")
+        apps[target] = app
+    return apps
+
+
 def check_rows(result, targets):
     rows = result["results"]
     require([r["target"] for r in rows] == targets, "Unexpected device selection or order")
     for row in rows:
-        require(row["ok"], f"{row['target']} failed at {row.get('tool', 'install')} "
+        require(row["ok"], f"{row['target']} failed at {row.get('tool') or row.get('phase') or 'install'} "
                 f"({row.get('code', 'unknown')})")
 
 
@@ -174,9 +191,11 @@ def benchmark(args):
             after = [installed(args.adb, s) for s in live]
             require(after == [s in selected for s in live], "Unexpected package distribution")
             result["after"] = after
+            result["installed_apps"] = check_apps(agent, live, after, False)
             result["checks"] = exercise(agent, live, args.rounds)
             result["active"] = [profile(url, s) for s in live]
             result["measured"] = measure_group(agent, selected)
+            result["active_apps"] = check_apps(agent, live, after, True)
         finally:
             for name, session in reversed(owned.items()):
                 tool(agent, "stop", target=name, session=session)

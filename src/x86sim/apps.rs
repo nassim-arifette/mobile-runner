@@ -35,20 +35,72 @@ fn denied_during_install(error: &anyhow::Error, id: &str) -> bool {
         ))
 }
 
+fn exact_app<'a>(data: &'a Value, phone: &str, id: &str) -> Option<&'a Value> {
+    let [app] = data["apps"].as_array()?.as_slice() else {
+        return None;
+    };
+    (data["phone"] == phone && app["bundle_id"] == id).then_some(app)
+}
+
 fn confirmed_stopped(data: &Value, phone: &str, id: &str) -> bool {
-    let Some([app]) = data["apps"].as_array().map(Vec::as_slice) else {
+    let Some(app) = exact_app(data, phone, id) else {
         return false;
     };
-    data["phone"] == phone
-        && app["bundle_id"] == id
-        && app["installed"] == true
+    app["installed"] == true
         && app["running"] == false
         && app
             .get("processes")
             .is_none_or(|p| p.as_array().is_some_and(Vec::is_empty))
 }
 
+// Never forward process IDs, paths, log lines or previous crash details.
+fn app_summary(data: &Value, phone: &str, id: &str) -> Result<Value> {
+    let app = exact_app(data, phone, id).context("x86Sim did not identify this app and phone")?;
+    let installed = app["installed"]
+        .as_bool()
+        .context("missing x86Sim install state")?;
+    let running = app["running"]
+        .as_bool()
+        .context("missing x86Sim process state")?;
+    let mut result = json!({"id":id, "paused":false, "installed":installed, "running":running});
+    if let Some(rows) = app["processes"]
+        .as_array()
+        .filter(|v| !v.is_empty() && running)
+    {
+        let total = rows.iter().try_fold(0., |sum, p| {
+            let rss = p["memory_mb"].as_f64().filter(|x| *x > 0.)?;
+            Some(sum + rss)
+        });
+        if let Some(rss) = total.filter(|x| x.is_finite()) {
+            result["memory_mib"] = json!(rss);
+            result["memory_kind"] = json!("process_rss");
+        }
+    }
+    Ok(result)
+}
+
 impl X86Sim {
+    pub fn app_status(&mut self, id: &str) -> Result<Value> {
+        // An empty filter would request every application.
+        if id.len() > 255
+            || !id.split('.').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            return Err(crate::tool_error::invalid(
+                "expected an x86Sim bundle identifier",
+            ));
+        }
+        if self.paused {
+            return Ok(json!({"id":id, "paused":true}));
+        }
+        let reply = self.call("app_state", json!({"bundle_id":id}), RPC_TIMEOUT)?;
+        app_summary(&reply["structuredContent"], &self.phone, id)
+    }
+
     pub fn install(&mut self, path: &Path) -> Result<()> {
         self.apps.installed = None;
         let reply = self.call(
@@ -118,6 +170,25 @@ impl X86Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_only_verified_apps_and_complete_process_rss() {
+        let app = json!({"bundle_id":"com.example.a", "installed":true, "running":true,
+            "last_exit":{"line":"private"}, "processes":[{"host_pid":3,"memory_mb":12.5},{"memory_mb":4}]});
+        let mut data = json!({"phone":"A λ", "apps":[app]});
+        let parse = |d: &Value| app_summary(d, "A λ", "com.example.a");
+        assert_eq!(
+            parse(&data).unwrap(),
+            json!({"id":"com.example.a","paused":false,
+          "installed":true,"running":true,"memory_mib":16.5,"memory_kind":"process_rss"})
+        );
+        data["apps"][0]["processes"][1] = json!({});
+        assert!(parse(&data).unwrap().get("memory_mib").is_none());
+        assert!(app_summary(&data, "B", "com.example.a").is_err());
+        assert!(app_summary(&data, "A λ", "com.example.other").is_err());
+        data["apps"] = json!([app, app]);
+        assert!(parse(&data).is_err());
+    }
 
     #[test]
     fn only_a_specific_refusal_can_precede_a_second_launch() {

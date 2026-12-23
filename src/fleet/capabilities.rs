@@ -52,6 +52,7 @@ impl Capabilities {
                     "source",
                     "android_action",
                     "android_stats",
+                    "app_status",
                     "logcat",
                     "wait_ready",
                 ]);
@@ -67,7 +68,7 @@ impl Capabilities {
                 limits.push("Appium controls depend on the connected XCUITest server.");
             }
             "x86Sim" => {
-                tools.push("x86sim_action");
+                tools.extend(["x86sim_action", "app_status"]);
                 keys = &[
                     "home",
                     "back",

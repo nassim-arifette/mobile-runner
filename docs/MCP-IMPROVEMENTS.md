@@ -2,7 +2,7 @@
 
 ## Using the managed server
 
-Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tools/list`. The managed server offers **50 tools**, all with input schemas and behavior hints. **40 tools** also publish an `outputSchema` and return `structuredContent` alongside the original text. The 2024-11-05 protocol retains text and PNG responses without those extra fields. Screenshots remain inline PNGs in every version.
+Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tools/list`. The managed server offers **51 tools**, all with input schemas and behavior hints. **40 tools** also publish an `outputSchema` and return `structuredContent` alongside the original text. The 2024-11-05 protocol retains text and PNG responses without those extra fields. Screenshots remain inline PNGs in every version.
 
 ### Discover a device and protect the next action
 
@@ -127,6 +127,14 @@ For one local APK on two selected live devices, supply the path once. Leave the 
   }
 }
 ```
+
+To verify one app, call `app_status` on each session of interest. It uses an exact Android package name or x86Sim bundle ID. You can also check an unselected control with a separate read. This never installs, launches or resumes a device.
+
+```json
+{"name":"app_status","arguments":{"target":"pixel","session":17,"id":"org.example.mobilercounter"}}
+```
+
+A paused session returns only `id` and `paused: true`. Otherwise check `installed` and, when available, `running`. Read `memory_mib` with `memory_kind`. Android `guest_pss` is the main process's proportional RAM inside Android. `swap_pss_mib` reports its proportional swap when available. On x86Sim, `process_rss` sums resident mappings across reported app processes and can count shared pages multiple times. Omitted values are unknown. Never add these app readings to emulator totals.
 
 Studio's authenticated `POST /upload-group` accepts a raw file of up to 256 MiB with `X-Mobile-Ext: apk` or `ipa` and a JSON array of live session numbers in `X-Mobile-Sessions`. It validates the whole selection, stages one temporary file, and runs an installation matrix with at most two installers. Mixed incompatible targets, stale sessions and duplicates are rejected. The existing `/upload` remains single-device only.
 

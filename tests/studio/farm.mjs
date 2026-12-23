@@ -590,3 +590,67 @@ test("Choosing a count rejects a changed list and does not skip a stale session"
   $("groupBuild").onchange();
   assert.equal($("groupCountField").hidden, true);
 });
+
+test("An app check contacts only the selected live sessions and distinguishes guest PSS from host RSS", async () => {
+  const members = [
+    {target:"A λ", engine:"Android", session:2},
+    {target:"Control", engine:"Android", session:6},
+    {target:"東京", engine:"x86Sim", session:8},
+    {target:"Off", engine:"Android", session:11},
+    {target:"Idle", engine:"Android", session:15},
+  ];
+  const seen = [];
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    seen.push([name, args.target, args.session, args.id]);
+    const id = args.id;
+    if (args.target==="Off") return Response.json({id, paused:true});
+    if (args.target==="Idle") return Response.json({id, paused:false, installed:false, running:false});
+    const android = args.target==="A λ";
+    return Response.json({ id, paused:false, installed:true, running:true,
+      memory_kind:android?"guest_pss":"process_rss", memory_mib:android?16.25:120,
+      swap_pss_mib:android?0:null });
+  },devices,members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[1].checked = false;
+  inputs[1].onchange();
+  const field = $("groupAppId");
+  field.value = "x; foo";
+  field.oninput();
+  assert.equal($("groupCheckApp").disabled, true);
+  field.value = "org.example.demo";
+  field.oninput();
+  assert.deepEqual(seen, []);
+  await $("groupCheckApp").onclick();
+  assert.deepEqual(seen, members.filter((_,i)=>i!==1).map((m)=>["app_status",m.target,m.session,field.value]));
+  const text = $("groupAppResults").textContent;
+  assert.match(text,/A λ · Installed · Running · 16.3 MiB Android main process PSS · 0.0 MiB swap PSS/);
+  assert.match(text,/東京 · Installed · Running · 120.0 MiB x86Sim process RSS/);
+  assert.match(text,/Off · Paused · skipped/);
+  assert.match(text,/Idle · Not installed/);
+  assert.doesNotMatch(text,/Control/);
+  field.value = "org.example.other";
+  field.oninput();
+  assert.equal($("groupAppResults").textContent,"");
+});
+
+test("Changing the live selection cancels queued app checks and clears late results", async () => {
+  const members = ["A","B","C","D"].map((target,i)=>({target,engine:"Android",session:i+1}));
+  const pending = [];
+  const ui = await studio(0, () => new Promise((resolve) => pending.push(resolve)),devices,members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("groupAppId").value = "com.example.demo";
+  $("groupAppId").oninput();
+  const running = $("groupCheckApp").onclick();
+  await settle(ui);
+  assert.equal(pending.length,2);
+  assert.equal($("groupMeasure").disabled,true);
+  $("clearLive").onclick();
+  for (const complete of pending) complete(Response.json({id:"com.example.demo",paused:false,installed:true,running:false}));
+  await running;
+  assert.equal(pending.length,2);
+  assert.equal($("groupAppResults").textContent,"");
+  assert.equal($("groupCheckApp").disabled,true);
+});

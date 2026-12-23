@@ -9,9 +9,11 @@ function renderGroupMemory(selection) {
   if (groupMeter.key !== key) {
     groupMeter.key = key;
     groupMeter.revision++;
+    resetAppCheck();
     $("groupReadings").textContent = "";
   }
   $("groupMeasure").disabled = !key || groupMeter.busy;
+  renderAppCheck(selection);
 }
 
 function summarizeGroupMemory(samples) {

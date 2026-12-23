@@ -367,6 +367,21 @@ class X86SimTest(unittest.TestCase):
                          ["initialize", "notifications/initialized", "host_check", "phones_list"])
         self.assertEqual(self.value("sessions"), [])
 
+    def test_app_status_pins_a_live_session_without_launch_or_resume(self):
+        self.ok("start_ios", x86sim="busy")
+        (self.root / "after-install").write_text("running")
+        before = len(self.calls())
+        self.assertEqual(self.value("app_status", id="org.example.demo"),
+                         dict(id="org.example.demo", installed=True, running=True, paused=False))
+        self.assertEqual([name for _, name, _ in self.calls()[before:]], ["app_state"])
+        self.assertTrue(self.client.tool("app_status", id="").get("isError"))
+        self.ok("pause_device")
+        before = len(self.calls())
+        self.assertEqual(self.value("app_status", id="org.example.demo"),
+                         dict(id="org.example.demo", paused=True))
+        self.assertEqual(len(self.calls()), before)
+        self.ok("stop")
+
     def test_explicit_install_denial_requires_a_fresh_stopped_app_before_launch(self):
         path = self.root / "example.ipa"
         path.write_bytes(b"fixture")

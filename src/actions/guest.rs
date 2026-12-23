@@ -31,6 +31,19 @@ impl Runner {
         self.screenshot(Empty {})
     }
 
+    pub(super) fn app_status(&mut self, a: Launch) -> Result<Reply> {
+        let reply = match self.current()? {
+            Device::Android(d) => d.app_status(&a.id)?,
+            Device::X86Sim(d) => d.app_status(&a.id)?,
+            _ => {
+                return Err(crate::tool_error::invalid(
+                    "app_status requires Android or x86Sim",
+                ))
+            }
+        };
+        Ok(reply.into())
+    }
+
     pub(super) fn launch(&mut self, a: Launch) -> Result<Reply> {
         match self.current()? {
             Device::Android(d) => d.launch(&a.id)?,

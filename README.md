@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://github.com/nassim-arifette/mobile-runner/releases/latest"><img src="https://img.shields.io/github/v/release/nassim-arifette/mobile-runner?label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows%20x64%20%C2%B7%20Linux%20x64%20%C2%B7%20macOS-7c6cf6" alt="Windows x64, Linux x64 and macOS">
-  <img src="https://img.shields.io/badge/MCP-50%20tools-7c6cf6" alt="50 MCP tools">
+  <img src="https://img.shields.io/badge/MCP-51%20tools-7c6cf6" alt="51 MCP tools">
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-7c6cf6" alt="License: MIT or Apache-2.0"></a>
 </p>
 
@@ -42,7 +42,7 @@ Testing a mobile app usually means two machines, two toolchains and a lot of swi
 
 - **Both platforms, one window.** Android emulators and iPhones (the Xcode Simulator on a Mac, [experimental engines](#what-runs-where) on Windows and Linux) run next to each other in **Studio**, a local web app. Tap, type and swipe, or drop an APK on Android or a compatible IPA on x86Sim or an iPhone VM. Use **Install on selected devices…** in a card menu to send one file to a group.
 - **Android emulators.** Choose SDK profiles for phones, tablets, foldables, Wear OS, TV, Automotive, XR, glasses and desktop. [Browse system images and controls](docs/GUIDE.md#android-emulators-and-controls), adjust graphics and memory, simulate conditions and record the preview.
-- **Built for AI agents.** A single [MCP](https://modelcontextprotocol.io) server gives Claude Code, Codex, Cursor or any MCP client 50 tools to start devices, find controls, verify actions and run checks. Connect it through Studio to watch each call live.
+- **Built for AI agents.** A single [MCP](https://modelcontextprotocol.io) server gives Claude Code, Codex, Cursor or any MCP client 51 tools to start devices, find controls, verify actions and run checks. Connect it through Studio to watch each call live.
 - **You stay in control.** See which agent is working on which device, follow its activity feed and **Take over** a phone with one click. While you hold a device, the agent can still look at it, but its actions there are refused until you **Hand back**. A hold lasts 30 minutes and renews while you keep using the device.
 - **[Device farm](docs/GUIDE.md#start-a-device-farm).** Start a live group, send one build to selected devices, or queue up to 64 jobs with up to eight tests in parallel. Check host memory before launching.
 - **Local and private.** Everything runs on your computer. Studio listens on `127.0.0.1` only, and every action needs a secret created for that session.

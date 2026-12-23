@@ -455,6 +455,15 @@
                     <button id="groupSend" type="button" class="btn" disabled>Install on selected</button>
                     <p class="t-hint" id="groupResults" role="status"></p>
                   </details>
+                  <details id="groupAppStatus" class="group-install" hidden>
+                    <summary>Check an app on selected devices</summary>
+                    <label class="field">Android package or x86Sim bundle ID
+                      <input id="groupAppId" type="text" maxlength="255" placeholder="org.example.app" spellcheck="false" autocomplete="off" autocapitalize="off">
+                    </label>
+                    <p class="t-hint" id="groupAppHint"></p>
+                    <button id="groupCheckApp" type="button" class="btn" disabled>Check app</button>
+                    <p class="t-hint" id="groupAppResults" role="status"></p>
+                  </details>
                   <div id="farmControls" hidden>
                     <p class="t-hint">Start a group to keep devices awake in Studio, or run a test to stop each worker as it finishes.</p>
                     <label class="field">Android template<select id="farmAvd"></select></label>

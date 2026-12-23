@@ -80,7 +80,8 @@ fn for_tool(name: &str) -> Definition {
                 "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
                     "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean,
                     "performance":{"type":"object","properties":{
-                        "state":string,"resident":{"type":"object","properties":{
+                        "state":string, "ksm_mapped_mib":{"type":"number","minimum":0},
+                        "swap_pss_mib":{"type":"number","minimum":0}, "resident":{"type":"object","properties":{
                            "private_mib":{"type":"number"},"shared_mib":{"type":"number"},
                            "proportional_mib":{"type":"number"}}}}},
                     "capabilities":{"type":"object","properties":{
@@ -168,6 +169,12 @@ fn for_tool(name: &str) -> Definition {
         "x86sim_action" => Write.variants(
             json!({"tools":objects,"content":objects,"structuredContent":object}),
             &[&["tools"], &["content"], &["structuredContent"]],
+        ),
+        "app_status" => ReadOnly.object(
+            json!({"id":string, "paused":boolean, "installed":boolean, "running":boolean,
+                "memory_mib":{"type":"number","minimum":0}, "swap_pss_mib":{"type":"number","minimum":0},
+                "memory_kind":{"enum":["guest_pss","process_rss"]}}),
+            &["id","paused"],
         ),
         "android_stats" => ReadOnly.object(json!({"paused":boolean}), &["paused"]),
         "android_action" => Write.variants(

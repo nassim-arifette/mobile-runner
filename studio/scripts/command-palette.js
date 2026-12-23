@@ -19,7 +19,7 @@ const ACTION_KEYS = {
 // Performance (gauge) reads host processes only.
 const TEST_SAFE = new Set(["copy-id", "rename", "expand", "bezel", "agent", "hand", "awake", "pauseall", "gauge"]);
 // C20: card commands that only read the device, allowed while a test runs.
-const READ_ONLY_COMMANDS = new Set(["snapshot", "source", "vphone_apps", "screenshot", "device_logs"]);
+const READ_ONLY_COMMANDS = new Set(["snapshot", "source", "app_status", "vphone_apps", "screenshot", "device_logs"]);
 // Other words people search for, by action icon.
 const ACTION_WORDS = {
   camera: "screenshot capture take picture", pause: "resume suspend freeze", expand: "spotlight large zoom",

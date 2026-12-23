@@ -310,7 +310,9 @@ async function startFarmGroup() {
     farmState.pending = null;
     const failed = result.results.filter((r) => !r.ok);
     const started = result.results.filter((r) => r.ok && r.kept_awake).length;
+    const waited = result.farm?.pressure_waited_ms;
     const message = started + " of " + targets.length + " started and kept awake." +
+      (waited > 0 ? " Waited " + (waited / 1000).toFixed(2) + " s for free memory between starts." : "") +
       (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
     await refresh(false);
     if (revision === farmState.revision && $("matrixDialog").open && !failed.length)

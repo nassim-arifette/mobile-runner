@@ -163,6 +163,20 @@ fn live_group_starts_accept_only_an_explicit_boot_only_request() -> Result<()> {
     input["farm"]["keep_running"] = json!(true);
     let plan = matrix(&fleet, input.clone())?;
     assert_eq!(plan["farm"]["keep_running"], true);
+    assert_eq!(plan["farm"]["pressure_wait_ms"], 4000);
+    for ms in [0, 60_000] {
+        let mut configured = input.clone();
+        configured["farm"]["pressure_wait_ms"] = json!(ms);
+        assert_eq!(
+            matrix(&fleet, configured.clone())?["farm"]["pressure_wait_ms"],
+            ms
+        );
+        configured["farm"]["keep_running"] = json!(false);
+        assert!(matrix(&fleet, configured).is_err());
+    }
+    let mut invalid = input.clone();
+    invalid["farm"]["pressure_wait_ms"] = json!(60_001);
+    assert!(matrix(&fleet, invalid).is_err());
     for (field, value) in [
         ("snapshot", json!({})),
         ("evidence", json!({"when":"always"})),

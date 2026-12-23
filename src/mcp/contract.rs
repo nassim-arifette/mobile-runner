@@ -4,6 +4,7 @@ use crate::{fleet, studio, tool_error};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+mod accounting;
 mod definitions;
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,9 @@ pub(super) fn success(tool: &Value, text: String, legacy: bool) -> Value {
         // Preserve the original reply verbatim, including older text formats.
         if let Ok(value) = serde_json::from_str::<Value>(&text) {
             if tool["name"] == "sessions" && value.is_array() {
+                if let Some(summary) = accounting::summarize(&value) {
+                    result["structuredContent"]["accounting"] = summary;
+                }
                 result["structuredContent"]["sessions"] = value;
             } else if value.is_object() {
                 result["structuredContent"] = value;

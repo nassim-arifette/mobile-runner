@@ -70,6 +70,7 @@ fn for_tool(name: &str) -> Definition {
     let string = json!({"type":"string"});
     let boolean = json!({"type":"boolean"});
     let integer = json!({"type":"integer","minimum":0});
+    let mib = json!({"type":"number","minimum":0});
     let object = json!({"type":"object"});
     let objects = json!({"type":"array","items":object});
     let strings = json!({"type":"array","items":string});
@@ -86,6 +87,11 @@ fn for_tool(name: &str) -> Definition {
                            "proportional_mib":{"type":"number"}}}}},
                     "capabilities":{"type":"object","properties":{
                         "available":boolean,"tools":strings,"limits":strings}}}
+            }},"accounting":{"type":"object","required":["selected","measured","missing"],"properties":{
+                "selected":integer,"measured":integer,"missing":strings,"sample_span_ms":integer,
+                "proportional_mib":mib,"private_mib":mib,"common_share_mib":mib,
+                "gpu_helper_users":integer,"gpu_helper_share_mib":mib,
+                "ksm_mapped_mib":mib,"swap_pss_mib":mib
             }}}),
             &["sessions"],
         ),
@@ -122,6 +128,7 @@ fn for_tool(name: &str) -> Definition {
                 "parallelism":integer,"plan_only":boolean,"peak_active":integer,
                 "keep_running":boolean,"started":integer,
                 "reserve_mib":integer,"duration_ms":integer,
+                "pressure_wait_ms":integer,"pressure_waited_ms":integer,"pressure_holds":integer,
                 "available_mib":{"type":["integer","null"]}}},
                 "results":{"type":"array","items":{
                 "type":"object","required":["target","ok"],"properties":{

@@ -28,6 +28,10 @@ pub(super) struct Farm {
     /// Leave this much physical memory and Windows commit free. Defaults to 768 MiB.
     #[schemars(range(min = 0, max = 1048576))]
     reserve_mib: Option<u64>,
+    /// For keep_running only. Total time to wait for transient memory
+    /// pressure between boots. Defaults to 4000 ms per group. Zero disables it.
+    #[schemars(range(min = 0, max = 60000))]
+    pressure_wait_ms: Option<u64>,
     /// Validate recipes and report memory estimates without booting any device.
     #[serde(default)]
     pub(super) plan_only: bool,
@@ -51,6 +55,14 @@ impl Farm {
         if reserve > 1_048_576 {
             return Err(tool_error::invalid("reserve_mib must be 0..1048576"));
         }
+        let pressure_wait =
+            self.pressure_wait_ms
+                .unwrap_or(if self.keep_running { 4000 } else { 0 });
+        if pressure_wait > 60_000 || (!self.keep_running && self.pressure_wait_ms.is_some()) {
+            return Err(tool_error::invalid(
+                "pressure_wait_ms requires keep_running and must be 0..60000",
+            ));
+        }
         let jobs = device::prepare(&self.devices, &run)
             .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
         let names = &run.matrix.targets;
@@ -61,6 +73,9 @@ impl Farm {
             "plan_only": self.plan_only, "keep_running": self.keep_running, "parallelism": width,
             "reserve_mib": reserve, "available_mib": free,
         });
+        if self.keep_running {
+            summary["pressure_wait_ms"] = json!(pressure_wait);
+        }
         let Some(mut lease) = lease else {
             let mut budget = free.map(|mib| mib.saturating_sub(reserve));
             let rows = names
@@ -87,7 +102,7 @@ impl Farm {
             return Ok(result.into());
         };
 
-        let admission = Admission::new(reserve, free);
+        let admission = Admission::new(reserve, free).with_pressure_wait(pressure_wait);
         let trackers: Vec<_> = names
             .iter()
             .map(|name| {
@@ -128,6 +143,9 @@ impl Farm {
                     lease.publish(name);
                 }
             }
+            let (holds, waited) = admission.pressure();
+            summary["pressure_holds"] = json!(holds);
+            summary["pressure_waited_ms"] = json!(waited);
             summary["started"] = json!(admission.kept());
         }
         summary["peak_active"] = json!(admission.peak());

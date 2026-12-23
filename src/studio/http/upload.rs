@@ -161,7 +161,7 @@ mod tests {
         json!([
             {"session":4, "target":"Pixel ✓", "engine":"Android"},
             {"session":1, "target":"other", "engine":"Android"},
-            {"session":6, "target":"Appareil λ", "engine":"x86Sim"},
+            {"session":6, "target":"Device λ", "engine":"x86Sim"},
             {"session":5, "target":"vm", "engine":"vphone"},
             {"session":9, "target":"busy", "engine":"Busy"},
             {"session":3, "target":"reserved", "engine":"Android","farm_reserved":true}
@@ -172,7 +172,7 @@ mod tests {
     fn upload_targets_are_exact_pinned_and_ordered() -> Result<()> {
         for (ids, ext, names) in [
             ("[1,4]", "apk", json!(["other", "Pixel ✓"])),
-            ("[6,5]", "ipa", json!(["Appareil λ", "vm"])),
+            ("[6,5]", "ipa", json!(["Device λ", "vm"])),
         ] {
             let plan = Upload::selection(ids, ext, &rows())?;
             let info = plan.info(ext);

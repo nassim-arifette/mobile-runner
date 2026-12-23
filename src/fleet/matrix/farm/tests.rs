@@ -23,7 +23,7 @@ fn matrix(fleet: &Fleet, args: Value) -> Result<Value> {
 fn planning_a_full_farm_is_read_only_and_preserves_input_order() -> Result<()> {
     let fleet = Fleet::default();
     let mut args = args(64);
-    args["farm"]["devices"]["worker-0"] = json!({"x86sim":"Téléphone λ"});
+    args["farm"]["devices"]["worker-0"] = json!({"x86sim":"Test phone λ"});
     let result = matrix(&fleet, args.clone())?;
     assert_eq!(result["ok"], true);
     assert_eq!(result["farm"]["parallelism"], 1);

@@ -10,7 +10,7 @@ const devices = {
   x86sim_configured: true,
 };
 const inventory = { phones: [
-  { name: "Téléphone λ", model: "iPhone", installed: true, state: "off" },
+  { name: "Test phone λ", model: "iPhone", installed: true, state: "off" },
   { name: "Busy", installed: true, state: "running" },
   { name: "Paired Watch", installed: true, state: "off", paired_boot: true },
   { name: "Unavailable", installed: true, state: "off", unavailable: true },
@@ -78,7 +78,7 @@ test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only fail
   await $("copyScenario").onclick();
   const args = JSON.parse(ui.clipboard.text)[0].arguments;
   assert.deepEqual(args.targets, ["farm-android-1", "farm-android-2", "farm-ios-1"]);
-  assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Téléphone λ");
+  assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
   assert.equal(args.farm.plan_only, undefined);
   assert.equal(args.parallelism, undefined);
   assert.equal(args.sessions, undefined);
@@ -177,7 +177,7 @@ test("The farm ignores a stale capacity response after a selection change", asyn
 });
 
 test("One upload goes only to the selected live sessions and partial results stay visible", async () => {
-  const sessions = ["Téléphone λ", "Pixel", "Not selected"].map((target, i) =>
+  const sessions = ["Test phone λ", "Pixel", "Not selected"].map((target, i) =>
     ({ target, engine: "Android", session: i + 21 }));
   const file = { name: "test.APK", size: 1024 };
   const sent = [];
@@ -185,7 +185,7 @@ test("One upload goes only to the selected live sessions and partial results sta
     install(init) {
       sent.push(init);
       return Response.json({ ok: false, results: [
-        { target: "Téléphone λ", ok: true },
+        { target: "Test phone λ", ok: true },
         { target: "Pixel", ok: false, error: "No space left" },
       ] });
     },
@@ -204,7 +204,7 @@ test("One upload goes only to the selected live sessions and partial results sta
   assert.equal(sent[0].body, file);
   assert.equal(sent[0].headers["X-Mobile-Ext"], "apk");
   assert.deepEqual(JSON.parse(sent[0].headers["X-Mobile-Sessions"]), [21, 22]);
-  assert.match($("groupResults").textContent, /1 of 2.*\nTéléphone λ · Installed\nPixel · No space left/);
+  assert.match($("groupResults").textContent, /1 of 2.*\nTest phone λ · Installed\nPixel · No space left/);
   assert.equal($("matrixInputs").disabled, false);
 });
 
@@ -370,7 +370,7 @@ test("Rendering overrides and the x86Sim soft target apply only to their own far
   assert.deepEqual(jobs["farm-android-1"].options, {
     memory_mb: 544, compact: true, low_ram: true, quick_boot: false, gpu: "host", scale: 0.25,
   });
-  assert.deepEqual(jobs["farm-ios-1"], { x86sim: "Téléphone λ", x86sim_low_ram: true });
+  assert.deepEqual(jobs["farm-ios-1"], { x86sim: "Test phone λ", x86sim_low_ram: true });
   $("farmAvd").value = "";
   $("farmAvd").onchange();
   assert.equal($("farmRendering").hidden, true);
@@ -379,7 +379,7 @@ test("Rendering overrides and the x86Sim soft target apply only to their own far
   assert.equal($("farmIosMemoryNote").hidden, true);
   await $("farmCheck").onclick();
   assert.deepEqual(ui.requests.at(-1).arguments.farm.devices, {
-    "farm-ios-1": { x86sim: "Téléphone λ", x86sim_low_ram: false },
+    "farm-ios-1": { x86sim: "Test phone λ", x86sim_low_ram: false },
   });
 });
 
@@ -402,15 +402,15 @@ test("The shared code check asks only about chosen profiles and drops outdated a
   assert.equal($("farmCode").hidden, false);
   assert.equal(ui.requests.length, 1);
   const status = () => Response.json({ code_groups: [{
-    profiles: ["Téléphone λ", "QA B"], code_mib: 284, current_profiles: 2, room_low: false,
+    profiles: ["Test phone λ", "QA B"], code_mib: 284, current_profiles: 2, room_low: false,
   }] });
   const first = $("farmCheckCode").onclick();
   await ui.tick();
   assert.equal(ui.requests.at(-1).name, "list_x86sim");
-  assert.deepEqual(ui.requests.at(-1).arguments, { cache_for: ["Téléphone λ", "QA B"] });
+  assert.deepEqual(ui.requests.at(-1).arguments, { cache_for: ["Test phone λ", "QA B"] });
   reply(status());
   await first;
-  assert.match($("farmCodeReport").textContent, /Téléphone λ, QA B · 284 MiB of matching code/);
+  assert.match($("farmCodeReport").textContent, /Test phone λ, QA B · 284 MiB of matching code/);
   const second = $("farmCheckCode").onclick();
   await ui.tick();
   phones[0].checked = false;
@@ -419,4 +419,103 @@ test("The shared code check asks only about chosen profiles and drops outdated a
   await second;
   assert.equal($("farmCodeReport").textContent, "");
   assert.equal($("farmCheckCode").disabled, false);
+});
+async function comparisonDialog(reply) {
+  const members = ["Pilot λ", "Control", "Pilot 3"].map((target, i) =>
+    ({ target, engine: "Android", session: i + 41 }));
+  const events = [];
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    events.push([name, args]);
+    return reply(members, events.length);
+  }, devices, members, {}, {
+    install(init) {
+      events.push(["install", JSON.parse(init.headers["X-Mobile-Sessions"])]);
+      return Response.json({ results: [{ target: "Pilot λ", ok: true }, { target: "Pilot 3", ok: true }] });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[1].checked = false;
+  inputs[1].onchange();
+  $("groupBuild").files = [{ name: "test.apk", size: 1024 }];
+  $("groupBuild").onchange();
+  $("groupCompare").checked = true;
+  return { ui, $, inputs, events };
+}
+
+function comparisonSample(members, index) {
+  return Response.json(members.map((row) => ({
+    ...row, performance: {
+      state: "ready", memory_kind: "working_set", memory_mib: 500,
+      resident: index === 1 ? { private_mib: 400, shared_mib: 100, proportional_mib: 450 }
+        : { private_mib: 401.5, shared_mib: 98.5, proportional_mib: 450.25 },
+    },
+  })));
+}
+
+test("An opt-in RAM comparison measures the same recipients on both sides of one upload", async () => {
+  const { ui, $, events } = await comparisonDialog(comparisonSample);
+  const upload = $("groupSend").onclick();
+  await settle(ui);
+  const read = ["sessions", { measure: { "Pilot λ": 41, "Pilot 3": 43 } }];
+  assert.deepEqual(events, [read, ["install", [41, 43]]]);
+  assert.match($("groupResults").textContent, /installed on 2 of 2/);
+  await ui.tick(1100);
+  await upload;
+  assert.deepEqual(events, [read, ["install", [41, 43]], read]);
+  const text = $("groupReadings").textContent;
+  assert.match(text, /Proportional 900.0 → 900.5 MiB \(\+0.5\)/);
+  assert.match(text, /Private 800.0 → 803.0 MiB \(\+3.0\)/);
+  assert.match(text, /Share of common pages 100.0 → 97.5 MiB \(-2.5\)/);
+  assert.equal($("matrixInputs").disabled, false);
+  $("clearLive").onclick();
+  assert.equal($("groupReadings").textContent, "");
+});
+
+test("Replacing a recipient during the pre-install sample cancels delivery", async () => {
+  let finish;
+  const { $, inputs, events } = await comparisonDialog((rows) =>
+    new Promise((resolve) => { finish = () => resolve(comparisonSample(rows, 1)); }));
+  const upload = $("groupSend").onclick();
+  inputs[0].dataset.session = "89";
+  inputs[0].onchange();
+  finish();
+  await upload;
+  assert.equal(events.length, 1);
+  assert.match($("groupResults").textContent, /Selection changed. No file was sent/);
+  assert.equal($("groupReadings").textContent, "");
+});
+
+test("Missing after-install readings preserve delivery results without replay or partial totals", async () => {
+  for (const broken of ["missing", "partial"]) {
+    const { ui, $, events } = await comparisonDialog((rows, index) => {
+      if (index === 1) return comparisonSample(rows, index);
+      return Response.json(broken === "missing" ? [] : rows.map((row, i) => ({
+        ...row, performance: { state: i ? "unavailable" : "ready", memory_kind: "pss", memory_mib: 420 },
+      })));
+    });
+    const upload = $("groupSend").onclick();
+    await settle(ui);
+    await ui.tick(1100);
+    await upload;
+    assert.equal(events.filter(([event]) => event === "install").length, 1);
+    assert.match($("groupResults").textContent, /installed on 2 of 2/);
+    assert.match($("groupReadings").textContent, /unavailable|Incomplete readings/);
+    assert.doesNotMatch($("groupReadings").textContent, / → /);
+  }
+});
+test("An unavailable baseline does not hide an install or reuse earlier measurements", async () => {
+  const { $, events } = await comparisonDialog((rows) =>
+    Response.json(rows.map((row) => ({ ...row, performance: { state: "pending" } }))));
+  await $("groupSend").onclick();
+  assert.match($("groupResults").textContent, /installed on 2 of 2/);
+  assert.match($("groupReadings").textContent, /Before-install memory unavailable/);
+  assert.deepEqual(events.map(([action]) => action), ["sessions", "install"]);
+  $("groupCompare").checked = false;
+  $("groupBuild").files = [{ name: "next.apk", size: 1024 }];
+  $("groupBuild").onchange();
+  await $("groupSend").onclick();
+  assert.deepEqual(events.map(([action]) => action), ["sessions", "install", "install"]);
+  assert.equal($("groupReadings").textContent, "");
 });

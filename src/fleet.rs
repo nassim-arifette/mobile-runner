@@ -46,13 +46,15 @@ struct Session {
 /// Also bounds per-target progress, keep-awake flags and the ended-session feed.
 const MAX_TARGETS: usize = 64;
 
-const MAX_MATRIX_TARGETS: usize = 8;
+pub(crate) const MAX_MATRIX_TARGETS: usize = MAX_TARGETS;
+pub(crate) const MAX_PARALLEL: usize = 8;
 
 #[derive(Default, Clone)]
 pub struct Fleet {
     slots: Arc<Slots>,
     shutting_down: Arc<AtomicBool>,
     watch: Arc<Mutex<Watch>>,
+    pub(crate) profiler: Arc<crate::profile::Profiler>,
 }
 
 /// Fleet state that stays readable while a runner is locked: matrix progress
@@ -61,6 +63,8 @@ pub struct Fleet {
 #[derive(Default)]
 struct Watch {
     progress: BTreeMap<String, Progress>,
+    /// Reserved for one temporary farm, including jobs still waiting for RAM.
+    farm: BTreeSet<String>,
     /// The id of the latest `run_matrix` call.
     runs: u64,
     /// Targets the idle monitor must not pause.
@@ -182,7 +186,8 @@ pub fn catalog() -> Value {
         "name": "sessions",
         "description": concat!(
             "List live and busy sessions. Pass capabilities=true for engine-specific tools and ",
-            "restrictions. To avoid acting on a replacement device, pass the returned session ",
+            "restrictions. Pass measure as a map of targets to session numbers for host memory ",
+            "and CPU readings. To avoid acting on a replacement device, pass the returned session ",
             "number with target on subsequent calls.",
         ),
         "inputSchema": schemars::schema_for!(sessions::Sessions),
@@ -202,7 +207,13 @@ pub fn catalog() -> Value {
     tools.push(json!({
         "name": "run_matrix",
         "description": format!(concat!(
-            "Run ordered steps in parallel on 1–8 active targets. Supported steps are {}. ",
+            "Run ordered steps on 1–64 targets, up to 8 at once. Set parallelism to bound workers. ",
+            "For a device farm, supply farm.devices keyed by target to boot and stop ",
+            "read-only Android copies or powered-off x86Sim profiles. Use farm.plan_only to ",
+            "check estimated memory before booting. To keep several guests live, use ",
+            "farm.keep_running=true with steps=[] and parallelism=1. Successful boots ",
+            "stay awake until stopped or released from keep-awake. x86Sim data persists. ",
+            "Supported steps are {}. ",
             "Use the only field to restrict a step to specific targets. Each ",
             "target must have at least one applicable step. Set preflight=true to validate ",
             "all steps and target compatibility before execution. Stops each target at its first ",
@@ -280,6 +291,10 @@ impl Fleet {
         let mut slots = self.slots.lock().unwrap();
         self.check_running()?;
         if let Some(slot) = slots.get(key) {
+            ensure!(
+                !self.watch().farm.contains(key),
+                "target {key:?} belongs to a running farm"
+            );
             return Ok(slot.clone());
         }
         if !start {
@@ -287,11 +302,17 @@ impl Fleet {
         }
         // Prune empty slots only when allocating a new one. The hot
         // path for an existing target should never lock its neighbours.
-        slots.retain(|_, v| Arc::strong_count(v) > 1 || v.lock().unwrap().engine().is_some());
-        // A claim is only made under the runner lock of a listed slot.
-        self.watch().retain_slots(&slots);
+        self.prune_empty_slots(&mut slots);
         ensure!(slots.len() < MAX_TARGETS, "too many active targets");
         Ok(slots.entry(key.to_owned()).or_default().clone())
+    }
+
+    fn prune_empty_slots(&self, slots: &mut SlotMap) {
+        slots.retain(|_, slot| {
+            Arc::strong_count(slot) > 1 || slot.lock().unwrap().engine().is_some()
+        });
+        // A claim is only made under the runner lock of a listed slot.
+        self.watch().retain_slots(slots);
     }
 
     /// Runs one tool. A gate set with `gated` on this thread applies to each
@@ -314,7 +335,7 @@ impl Fleet {
         }
         if name == "sessions" {
             let options: sessions::Sessions = serde_json::from_value(args).map_err(invalid)?;
-            return Ok(self.session_rows(options.capabilities).into());
+            return Ok(self.list_sessions(options)?.into());
         }
         if tool_kind(name).is_global() {
             return Runner::default().call(name, args);

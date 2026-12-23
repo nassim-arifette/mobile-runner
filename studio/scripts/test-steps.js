@@ -79,17 +79,22 @@ function guidedSteps(choices) {
   if (stableTap) wait(tap, targets.Android, { actionable: true, stable_ms: 400 });
   if (tap) steps.push({ name: "tap_element", arguments: { label: tap } });
   wait(guidedLabel("matrixExpected"));
+  if (farmState.enabled) {
+    // x86Sim already verified its home screen during the exclusive boot.
+    if (targets.Android.length) steps[0].only = targets.Android;
+    else steps.shift();
+  }
   return steps;
 }
 function matrixArgs() {
-  const choices = matrixChoices();
-  if (!choices.length || choices.length > 8) throw new Error("Select 1–8 active devices.");
-  if (choices.some((i) => cards.get(i.value)?.engine !== i.dataset.engine))
+  const choices = farmState.enabled ? farmChoices(true) : matrixChoices();
+  if (!choices.length || choices.length > 64) throw new Error("Select 1–64 active devices.");
+  if (!farmState.enabled && choices.some((i) => cards.get(i.value)?.engine !== i.dataset.engine))
     throw new Error("A selected device changed. Reopen Run test to refresh the list.");
   const targets = choices.map((i) => i.value);
   const steps = matrixAdvanced ? JSON.parse($("matrixSteps").value) : guidedSteps(choices);
   if (!Array.isArray(steps) || !steps.length) throw new Error("Enter a JSON array of test steps.");
-  const args = { targets, steps };
+  const args = { targets, steps, ...matrixScheduling(choices) };
   const when = $("matrixEvidence").value;
   if (when !== "off") {
     const logs = $("matrixLogs").checked;
@@ -131,6 +136,8 @@ $("copyReportPath").onclick = async () => {
 };
 // Puts the cursor where a validation message points.
 function focusInvalid(message) {
+  if (farmState.enabled && /farm jobs|Android copies/.test(message))
+    return ($("farmAvd").value ? $("farmCopies") : $("farmAvd")).focus();
   const field = matrixAdvanced && !/process name|Select 1|device changed/.test(message) ? "matrixSteps"
     : /Select 1/.test(message) ? null
     : /package/i.test(message) ? "matrixAndroidId"

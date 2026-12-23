@@ -83,7 +83,7 @@ function addInspectStep(target, kind, text) {
   // was not already open (so no selection the user made is on screen),
   // only the inspected device is checked; otherwise it is added to the
   // user's choice and the status says how many devices the step runs on.
-  const fresh = !$("matrixDialog").open || testView !== "form";
+  const fresh = !$("matrixDialog").open || testView !== "form" || farmState.enabled;
   if (fresh) {
     prepareTestForm();
     showTestTab("test");
@@ -116,15 +116,16 @@ function inspectShortcut() {
   if (c.testing) return notify("A test is running on " + displayName(c) + ".");
   return c.toggleInspect();
 }
-function testDevice(target) {
+function testDevice(target, session) {
   if (!cards.has(target)) return;
   if (matrixBusy) return runCommand("run-test");
-  if (!$("matrixDialog").open || testView !== "form") {
+  if (!$("matrixDialog").open || testView !== "form" || farmState.enabled) {
     prepareTestForm();
     showTestTab("test");
     setTestView("form");
   }
-  for (const input of $("matrixTargets").querySelectorAll("input")) input.checked = input.value === target;
+  for (const input of $("matrixTargets").querySelectorAll("input"))
+    input.checked = input.value === target && (session == null || Number(input.dataset.session) === session);
   formShows = null;
   updateMatrixFields();
   openTestPanel();

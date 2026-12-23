@@ -41,6 +41,10 @@ function formMeta() {
   };
 }
 function scenarioLine(run) {
+  if (run.args?.farm) {
+    const peak = run.res?.farm?.peak_active;
+    return "Device farm · " + (Number.isInteger(peak) ? "peak " + peak + " active" : "up to " + (run.args.parallelism || 1) + " active");
+  }
   const m = run.meta;
   if (m.mode === "smoke") return "Smoke test · device ready, screenshot saved";
   if (m.mode !== "guided") {
@@ -75,6 +79,7 @@ function sessionOf(row) {
   return Number.isSafeInteger(row?.session) && row.session >= 0 ? row.session : null;
 }
 function sameDevice(run, target) {
+  if (run?.args?.farm) return false;
   const c = cards.get(target);
   const was = run?.idents?.get(target);
   return !!c && (!was || was === deviceIdent(c));

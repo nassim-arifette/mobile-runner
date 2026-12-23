@@ -30,13 +30,18 @@ fn joined_timeout(name: &str, args: &Value) -> Duration {
         "start_ios" | "create_android_avd" | "android_images" => Duration::from_secs(3600),
         "wait_ready" => default.max(wait(args) + Duration::from_secs(60)),
         "run_matrix" => {
-            // Preserve the hour for other actions. The longest target sets
-            // the readiness budget because targets run in parallel.
-            let mut longest = Duration::ZERO;
+            // Include queued jobs. Admission can serialize every farm boot
+            // even if the caller requested several concurrent workers.
+            let farm = args["farm"].is_object();
+            let width = args["parallelism"]
+                .as_u64()
+                .unwrap_or(crate::fleet::MAX_PARALLEL as u64)
+                .clamp(1, crate::fleet::MAX_PARALLEL as u64) as usize;
+            let mut waits = Vec::new();
             if let (Some(targets), Some(steps)) =
                 (args["targets"].as_array(), args["steps"].as_array())
             {
-                for target in targets.iter().take(8) {
+                for target in targets.iter().take(crate::fleet::MAX_MATRIX_TARGETS) {
                     let mut total = Duration::ZERO;
                     for step in steps.iter().take(100) {
                         if step["name"] == "wait_ready"
@@ -47,10 +52,21 @@ fn joined_timeout(name: &str, args: &Value) -> Duration {
                             total += wait(&step["arguments"]);
                         }
                     }
-                    longest = longest.max(total);
+                    waits.push(total);
                 }
             }
-            Duration::from_secs(3600) + longest
+            let count = waits.len();
+            let extra = if farm || count > width {
+                waits.into_iter().sum::<Duration>()
+            } else {
+                waits.into_iter().max().unwrap_or_default()
+            };
+            let boot = if farm {
+                Duration::from_secs(1860 * count as u64)
+            } else {
+                Duration::ZERO
+            };
+            Duration::from_secs(3600) + boot + extra
         }
         _ => default,
     }

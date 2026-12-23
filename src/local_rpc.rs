@@ -191,6 +191,12 @@ impl Rpc {
             sequence: 0,
         })
     }
+    /// A failed exchange invalidates this channel. Only separate cleanup
+    /// operations may open a replacement. Never replay the original request.
+    pub(crate) fn disconnected(&self) -> bool {
+        self.send.is_none()
+    }
+
     pub fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let send = self
             .send
@@ -210,8 +216,10 @@ impl Rpc {
             "local simulator request exceeds 128 KiB"
         );
         bytes.push(b'\n');
-        send.try_send(Request { bytes, id })
-            .map_err(|_| anyhow::anyhow!("local RPC worker disconnected"))?;
+        if send.try_send(Request { bytes, id }).is_err() {
+            self.send.take();
+            bail!("local RPC worker disconnected");
+        }
         let result = self
             .receive
             .recv_timeout(timeout)

@@ -385,11 +385,23 @@ fn describe(tool: &str, args: &Value) -> (String, Coords) {
         "run_matrix" => {
             let count = |key: &str| args[key].as_array().map_or(0, Vec::len);
             let (steps, devices) = (count("steps"), count("targets"));
-            format!(
-                "Run {} on {}",
-                plural(steps, "step"),
-                plural(devices, "device")
-            )
+            if args["farm"]["plan_only"] == true {
+                format!("Check memory for {}", plural(devices, "farm job"))
+            } else if args["farm"]["keep_running"] == true {
+                format!("Start {} in the farm", plural(devices, "live device"))
+            } else if args["farm"].is_object() {
+                format!(
+                    "Run {} across {}",
+                    plural(steps, "step"),
+                    plural(devices, "farm job")
+                )
+            } else {
+                format!(
+                    "Run {} on {}",
+                    plural(steps, "step"),
+                    plural(devices, "device")
+                )
+            }
         }
         "create_android_avd" => {
             text("name").map_or("Create an AVD".into(), |n| format!("Create AVD {n}"))

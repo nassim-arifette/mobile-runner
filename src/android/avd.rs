@@ -25,12 +25,27 @@ pub struct DeviceInfo {
     pub abi: Option<String>,
     pub avd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_reader: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tap_backend: Option<&'static str>,
 }
 
 impl DeviceInfo {
+    pub(crate) fn is_atd(&self) -> bool {
+        matches!(self.image_tag.as_deref(), Some("aosp_atd" | "google_atd"))
+    }
+
+    pub(crate) fn compact_mib(&self) -> u32 {
+        match (self.image_tag.as_deref(), self.api) {
+            (Some("aosp_atd"), Some(30)) => 512,
+            (Some("aosp_atd"), Some(35)) => 640,
+            _ if self.is_atd() => 768,
+            _ => 1024,
+        }
+    }
+
     // Runtime properties override image metadata, except for an explicit profile name.
     pub(super) fn apply_probe(&mut self, raw: &str) {
         let mut prop_model = String::new();
@@ -216,11 +231,16 @@ fn avd_home_dir() -> Option<std::path::PathBuf> {
 
 pub(super) fn avd_has_quickboot(avd: &str) -> bool {
     avd_home_dir().is_some_and(|d| {
-        d.join(format!("{avd}.avd"))
-            .join("snapshots")
-            .join("default_boot")
-            .join("ram.img")
-            .is_file()
+        let dir = d.join(format!("{avd}.avd")).join("snapshots/default_boot");
+        has_snapshot_files(&dir)
+    })
+}
+
+fn has_snapshot_files(dir: &std::path::Path) -> bool {
+    ["ram.img", "snapshot.pb"].iter().all(|name| {
+        dir.join(name)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
     })
 }
 
@@ -275,6 +295,9 @@ pub fn avd_info(avd: &str) -> DeviceInfo {
             family
         });
     }
+    if !tag.is_empty() {
+        info.image_tag = Some(tag);
+    }
     if let (Some(w), Some(h)) = (w, h) {
         info.screen = Some(format!("{w}×{h}"));
     }
@@ -320,6 +343,8 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
                 "api": info.api,
                 "image_version": info.image_version,
                 "image_label": info.image_label(),
+                "image_tag": info.image_tag,
+                "quick_boot": avd_has_quickboot(name),
                 "screen": info.screen,
                 "abi": info.abi,
                 "summary": info.summary(),
@@ -555,6 +580,35 @@ pub fn delete_avd(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_boot_requires_both_ram_and_snapshot_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        assert!(!has_snapshot_files(root));
+        std::fs::write(root.join("ram.img"), b"ram")?;
+        assert!(!has_snapshot_files(root));
+        std::fs::write(root.join("snapshot.pb"), b"")?;
+        assert!(!has_snapshot_files(root));
+        std::fs::write(root.join("snapshot.pb"), b"metadata")?;
+        assert!(has_snapshot_files(root));
+        Ok(())
+    }
+
+    #[test]
+    fn compact_sizes_are_specific_to_the_test_image() {
+        let mut info = DeviceInfo::default();
+        assert_eq!(info.compact_mib(), 1024);
+        info.image_tag = Some("aosp_atd".into());
+        info.api = Some(30);
+        assert_eq!(info.compact_mib(), 512);
+        info.api = Some(35);
+        assert_eq!(info.compact_mib(), 640);
+        info.image_tag = Some("google_atd".into());
+        assert_eq!(info.compact_mib(), 768);
+        info.image_tag = Some("google_apis".into());
+        assert_eq!(info.compact_mib(), 1024);
+    }
 
     #[test]
     fn new_android_17_target_repairs_only_the_sdk_placeholder() -> Result<()> {

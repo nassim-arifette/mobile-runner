@@ -18,17 +18,17 @@ const MIN_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) enum Source {
     Pending,
     Unavailable,
-    Process(Process),
+    Process(Box<Process>),
     Phone { name: String, since: Instant },
 }
 
 impl Source {
     pub(crate) fn process(pid: Option<u32>) -> Self {
         match pid {
-            Some(pid) => Self::Process(Process {
+            Some(pid) => Self::Process(Box::new(Process {
                 pid,
                 last: Mutex::default(),
-            }),
+            })),
             None => Self::Unavailable,
         }
     }
@@ -59,6 +59,27 @@ impl Profiler {
     }
 }
 
+/// Resident pages in the sampled process tree. "shared" is counted in full
+/// in each process, while "proportional" divides a page among its users.
+#[derive(Clone, Copy, Default, Serialize)]
+struct Resident {
+    private_mib: f64,
+    shared_mib: f64,
+    proportional_mib: f64,
+}
+
+impl std::ops::Add for Resident {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            private_mib: self.private_mib + rhs.private_mib,
+            shared_mib: self.shared_mib + rhs.shared_mib,
+            proportional_mib: self.proportional_mib + rhs.proportional_mib,
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct Reading {
     state: &'static str,
@@ -66,6 +87,8 @@ pub(crate) struct Reading {
     cpu_pct: Option<f64>,
     memory_mib: Option<f64>,
     memory_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resident: Option<Resident>,
     gpu_helper_mib: Option<f64>,
     gpu_shared_by: Option<usize>,
     processes: Option<usize>,
@@ -79,6 +102,7 @@ impl Reading {
             cpu_pct: None,
             memory_mib: None,
             memory_kind: None,
+            resident: None,
             gpu_helper_mib: None,
             gpu_shared_by: None,
             processes: None,
@@ -100,6 +124,7 @@ struct ProcessSample {
     cpu_seconds: f64,
     memory_mib: f64,
     memory_kind: &'static str,
+    resident: Option<Resident>,
     processes: usize,
 }
 
@@ -137,6 +162,7 @@ impl Process {
                 }),
                 memory_mib: Some(current.memory_mib),
                 memory_kind: Some(current.memory_kind),
+                resident: current.resident,
                 processes: Some(current.processes),
                 ..Reading::empty("ready")
             },
@@ -173,6 +199,7 @@ mod tests {
             cpu_seconds,
             memory_mib: 23.5,
             memory_kind: "pss",
+            resident: None,
             processes: 1,
         }
     }

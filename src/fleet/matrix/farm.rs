@@ -1,0 +1,231 @@
+//! Temporary farm workers use the same validated matrix steps, evidence,
+//! progress feed, device claims and Studio control gate as live sessions.
+mod admission;
+mod device;
+mod lease;
+#[cfg(test)]
+mod tests;
+
+use super::{workers, Capabilities, MatrixExecution, Tracker};
+use crate::{
+    actions::{Reply, Runner},
+    fleet::{batch_result, context, devices, Access, Slot},
+    host, tool_error,
+};
+use admission::{Admission, Permit};
+use anyhow::{ensure, Result};
+use device::{Device, Prepared};
+use lease::Lease;
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Farm {
+    /// One recipe per target. Android copies discard writes. x86Sim stops
+    /// after the job and keeps its app and data changes.
+    devices: BTreeMap<String, Device>,
+    /// Leave this much physical memory and Windows commit free. Defaults to 768 MiB.
+    #[schemars(range(min = 0, max = 1048576))]
+    reserve_mib: Option<u64>,
+    /// Validate recipes and report memory estimates without booting any device.
+    #[serde(default)]
+    pub(super) plan_only: bool,
+    /// With steps=[], start a live group in order, keep successful sessions
+    /// awake for interactive use, and leave all existing sessions untouched.
+    #[serde(default)]
+    pub(super) keep_running: bool,
+}
+
+impl Farm {
+    pub(super) fn run(&self, run: MatrixExecution<'_>) -> Result<Reply> {
+        if self.keep_running
+            && (!run.matrix.steps.is_empty()
+                || run.matrix.evidence.is_some()
+                || run.matrix.snapshot.is_some()
+                || run.matrix.width() != 1)
+        {
+            return Err(tool_error::invalid("keep_running starts a live group. Use steps=[], parallelism=1 and omit evidence and snapshot"));
+        }
+        let reserve = self.reserve_mib.unwrap_or(768);
+        if reserve > 1_048_576 {
+            return Err(tool_error::invalid("reserve_mib must be 0..1048576"));
+        }
+        let jobs = device::prepare(&self.devices, &run)
+            .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
+        let names = &run.matrix.targets;
+        let width = run.matrix.width().min(names.len());
+        let lease = Lease::acquire(run.fleet, names, self.plan_only)?;
+        let free = headroom();
+        let mut summary = json!({
+            "plan_only": self.plan_only, "keep_running": self.keep_running, "parallelism": width,
+            "reserve_mib": reserve, "available_mib": free,
+        });
+        let Some(mut lease) = lease else {
+            let mut budget = free.map(|mib| mib.saturating_sub(reserve));
+            let rows = names
+                .iter()
+                .zip(jobs)
+                .map(|(name, job)| {
+                    let mib = job.estimate();
+                    let fits_group = budget.as_mut().map(|left| {
+                        if *left < mib {
+                            return false;
+                        }
+                        *left -= job.retained_mib();
+                        true
+                    });
+                    json!({
+                        "target": name, "ok": true, "engine": job.engine(),
+                        "estimated_mib": mib, "fits_now": free.map(|n| n >= reserve + mib),
+                        "fits_live_group": fits_group, "retained_mib": job.retained_mib()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut result = batch_result(rows);
+            result["farm"] = summary;
+            return Ok(result.into());
+        };
+
+        let admission = Admission::new(reserve, free);
+        let trackers: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let tracker = run.tracker(name);
+                tracker.phase("queued");
+                tracker
+            })
+            .collect();
+        let start = Instant::now();
+        let rows = workers::ordered(names.len(), width, |i| {
+            let name = &names[i];
+            let tracker = &trackers[i];
+            let device = &jobs[i];
+            let estimate = device.estimate();
+            let mut row = match admission.enter(estimate, headroom) {
+                Ok(permit) => {
+                    let job = Job {
+                        run: &run,
+                        name,
+                        device,
+                        position: i + 1,
+                        keep_running: self.keep_running,
+                        tracker,
+                    };
+                    job.execute(&lease.slots[name], permit)
+                }
+                Err((code, message)) => failed(name, "admission", code, &message),
+            };
+            row["engine"] = json!(device.engine());
+            row["estimated_mib"] = json!(estimate);
+            row["retained_mib"] = json!(device.retained_mib());
+            tracker.finish(row["ok"] == true);
+            row
+        });
+        if self.keep_running {
+            for (name, row) in names.iter().zip(&rows) {
+                if row["ok"] == true {
+                    lease.publish(name);
+                }
+            }
+            summary["started"] = json!(admission.kept());
+        }
+        summary["peak_active"] = json!(admission.peak());
+        summary["duration_ms"] = json!(start.elapsed().as_millis());
+        let mut result = batch_result(rows);
+        result["farm"] = summary;
+        drop(trackers);
+        run.report.finish(&mut result);
+        Ok(result.into())
+    }
+}
+
+fn headroom() -> Option<u64> {
+    host::memory().headroom_mib()
+}
+
+fn failed(name: &str, phase: &str, code: &str, message: &str) -> Value {
+    json!({"target":name,"ok":false,"completed":0,"phase":phase,"code":code,"error":message})
+}
+
+struct Job<'a> {
+    run: &'a MatrixExecution<'a>,
+    name: &'a str,
+    position: usize,
+    keep_running: bool,
+    device: &'a Prepared<'a>,
+    tracker: &'a Tracker<'a>,
+}
+
+impl Job<'_> {
+    fn check(&self) -> Result<()> {
+        self.run.fleet.check_running()?;
+        if let Some(gate) = self.run.gate {
+            ensure!(
+                gate(self.name, false)? == Access::Act,
+                "farm worker is under manual control"
+            );
+        }
+        Ok(())
+    }
+
+    fn boot(&self, runner: &mut Runner) -> Result<()> {
+        let fleet = self.run.fleet;
+        self.check()?;
+        fleet.watch().begin_session(self.name);
+        let reply = context::reserving(fleet, self.name, || self.device.boot(runner))?;
+        fleet.register(self.name, devices::started_devices(runner, &[], &reply))?;
+        if let Some(session) = fleet.watch().sessions.get_mut(self.name) {
+            session.profile = Arc::new(runner.profile_source());
+        }
+        self.check()
+    }
+
+    fn execute(&self, slot: &Slot, mut permit: Permit<'_>) -> Value {
+        self.tracker.phase("boot");
+        let mut runner = slot.lock().unwrap();
+        let started = Instant::now();
+        let ready = self.boot(&mut runner);
+        let boot_ms = started.elapsed().as_millis();
+        let mut row = match ready {
+            Ok(()) if self.keep_running => {
+                permit.keep(self.device.retained_mib());
+                return json!({
+                    "target": self.name, "ok": true,
+                    "session": self.run.fleet.session_id(self.name), "boot_ms": boot_ms,
+                    "kept_awake": true
+                });
+            }
+            Ok(()) => {
+                permit.ready();
+                self.run
+                    .steps(self.position, self.name, &mut runner, self.tracker)
+            }
+            Err(error) => failed(
+                self.name,
+                "boot",
+                tool_error::code(&error).unwrap_or("FARM_BOOT_FAILED"),
+                &format!("{error:#}"),
+            ),
+        };
+        row["boot_ms"] = json!(boot_ms);
+        self.tracker.phase("stopping");
+        let closing = Instant::now();
+        if let Err(error) = runner.close() {
+            permit.stop_failed();
+            row["ok"] = json!(false);
+            row["stop_error"] = json!(format!("{error:#}"));
+            if row["error"].is_null() {
+                row["error"] = row["stop_error"].clone();
+                row["code"] = json!("FARM_STOP_FAILED");
+                row["phase"] = json!("stopping");
+            }
+        }
+        // Drop a failed Android shutdown's owned child before releasing RAM
+        // or the device claim. Never hand a partially closed guest to a peer.
+        *runner = Runner::default();
+        self.run.fleet.watch().end_session(self.name);
+        row["stop_ms"] = json!(closing.elapsed().as_millis());
+        row
+    }
+}

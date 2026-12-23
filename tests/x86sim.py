@@ -46,10 +46,15 @@ def serve():
     assert sys.argv[1:] == ["mcp"]
     created = []
     state, label, initialized = "off", "Confirm", False
+    interrupted = Path.home() / "interrupted-boot"
+    active = Path.home() / "qa-started"
+    if interrupted.exists() and active.exists():
+        state = "running"
     changing = False
     status_file = Path.home() / "input_status.json"
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
-    wave2 = (Path.home() / "wave2").is_file()
+    m2 = Path.home() / "single-phone-status"
+    wave2 = (Path.home() / "wave2").is_file() or m2.exists()
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
     for line in sys.stdin:
@@ -66,6 +71,8 @@ def serve():
                 result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
             if wave2:
                 result["capabilities"]["experimental"]["mobileRunnerWave2"] = True
+            if m2.exists():
+                result["capabilities"]["experimental"]["mobileRunnerM2"] = True
         elif method == "notifications/initialized":
             assert "id" not in req
             initialized = True
@@ -75,6 +82,8 @@ def serve():
                      "delta": {"type": "number"}}
             result = {"tools": [{"name": "sim_crown", "inputSchema": {"properties": props, "required": ["phone", "delta"]}},
                                 {"name": "future_tool", "inputSchema": {"properties": {}}}]}
+            if (Path.home() / "linked-boot").exists():
+                result["tools"].append({"name": "sim_pairs", "inputSchema": {"properties": {}}})
             if wave2:
                 props = {"settle": {"type": "boolean"}, "format": {"type": "string"}}
                 if resize:
@@ -111,10 +120,28 @@ def serve():
                 created.append(dict(name=args["name"], id="device-a64-watch", installed=True,
                                     label=args["model"] + " · " + args["name"], os="watchOS 27.1"))
                 data = {"device": "/private/path"}
+            elif name == "sim_pairs":
+                data = {"pairs": [dict(active=True, together=True, phone={"name": "qa"},
+                                       watch={"name": "Watch λ"})]}
+            elif name == "phone_status":
+                assert m2.exists() and args == {"phone": "qa", "sample_cpu": False}
+                if m2.read_text() == "unsupported":
+                    text, error = "tool unavailable", True
+                elif m2.read_text() == "wrong":
+                    data = {"phones": [phone("busy", "running")]}
+                else:
+                    data = {"phones": [phone("qa", state)]}
+                    if state == "starting":
+                        state = "running"
             elif name == "phones_list":
                 assert args == {} or (wave2 and args == {"sample_cpu": False})
+                if state == "starting" and interrupted.exists():
+                    active.touch()
+                    return  # Drop a status reply after acknowledging sim_start.
                 # The first running device is deliberately not the requested phone.
                 data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                if active.exists() and interrupted.read_text() == "replacement":
+                    data["phones"][1]["id"] = "replacement-id"
                 for device in data["phones"]:
                     updates = status.get(device["name"])
                     if device["state"] == "running" and updates:
@@ -127,6 +154,9 @@ def serve():
                 data = dict(phone=target, starting=True, pid=os.getpid())
             elif name == "sim_stop":
                 assert target == "qa"
+                if (Path.home() / "lost-stop").exists():
+                    return
+                active.unlink(missing_ok=True)
                 state = "off"
                 data = dict(phone=target, stopped=True)
             elif target != "busy" and not (target == "qa" and state == "running"):
@@ -149,9 +179,24 @@ def serve():
                     text, error = "no .app or .xcarchive in it", True
                 else:
                     data = dict(phone=target, installed={"bundle_id": "org.example.demo"})
+            elif name == "app_state":
+                busy = Path.home() / "after-install"
+                assert busy.exists() and args["bundle_id"] == "org.example.demo"
+                data = dict(phone=target, apps=[dict(bundle_id=args["bundle_id"], installed=True,
+                                                     running=busy.read_text() == "running")])
             elif name == "app_launch":
                 assert args.get("after") == "none"
-                if args["bundle_id"] == "org.example.crash":
+                busy = Path.home() / "after-install"
+                denied = Path.home() / "denied"
+                if busy.exists() and not denied.exists():
+                    denied.touch()
+                    text = ("launch org.example.demo: An error was encountered processing the command "
+                            "(domain=FBSOpenApplicationServiceErrorDomain, code=1): "
+                            "The request was denied by service delegate (SBMainWorkspace) for reason: "
+                            'Busy ("Application "org.example.demo" is installing or uninstalling, '
+                            'and cannot be launched").')
+                    error = True
+                elif args["bundle_id"] == "org.example.crash":
                     text, error = "App exited during launch", True
                 elif args["bundle_id"] == "org.example.slow":
                     time.sleep(21)  # Longer than the normal input RPC deadline.
@@ -318,6 +363,25 @@ class X86SimTest(unittest.TestCase):
                          ["initialize", "notifications/initialized", "host_check", "phones_list"])
         self.assertEqual(self.value("sessions"), [])
 
+    def test_explicit_install_denial_requires_a_fresh_stopped_app_before_launch(self):
+        path = self.root / "example.ipa"
+        path.write_bytes(b"fixture")
+        self.ok("start_ios", x86sim="busy")
+        for status in ("stopped", "running", "no-install"):
+            (self.root / "after-install").write_text(status)
+            (self.root / "denied").unlink(missing_ok=True)
+            index = len(self.calls())
+            if status != "no-install":
+                self.ok("install", path=str(path))
+            response = self.client.tool("launch", id="org.example.demo")
+            self.assertEqual(bool(response.get("isError")), status != "stopped", response)
+            expected = ["app_launch"] if status == "no-install" else [
+                "app_install", "app_launch", "app_state"]
+            if status == "stopped":
+                expected.append("app_launch")
+            self.assertEqual([name for _, name, _ in self.calls()[index:]], expected)
+        self.ok("stop")
+
     def test_logs_remember_failed_launch_and_never_relaunch(self):
         self.ok("start_ios", x86sim="busy")
         self.assertTrue(self.client.tool("device_logs", lines=2)["isError"])
@@ -341,6 +405,13 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", path="test")["isError"])
         self.assertTrue(self.client.tool("start_ios", x86sim="qa", device="test")["isError"])
         self.assertEqual(len(self.calls()), 3)
+
+    def test_farm_inventory_checks_power_only_on_request(self):
+        phones = self.value("list_x86sim", live=True)["phones"]
+        self.assertEqual(phones[0]["state"], "off")
+        self.assertNotIn("path", phones[0])
+        self.assertEqual([name for _, name, _ in self.calls()][-2:],
+                         ["sim_devices", "phones_list"])
 
     def test_create_and_catalog_keep_platforms_and_never_boot(self):
         catalog = self.value("list_x86sim")
@@ -379,6 +450,46 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([(n,a) for _,n,a in self.calls() if n.startswith("sim_")],
                          [("sim_crown",{"delta":-12,"phone":"busy"}), ("sim_pause",{"phone":"busy"}),
                           ("sim_resume",{"phone":"busy"})])
+
+    def test_one_ipa_file_serves_only_the_selected_sessions(self):
+        base, token = self.client.studio_url().split("/#")
+
+        def upload(ids):
+            request = urllib.request.Request(base + "/upload-group", b"fixture", headers={
+                "X-Mobile-Token": token, "Content-Type": "application/octet-stream",
+                "X-Mobile-Ext": "ipa", "X-Mobile-Sessions": json.dumps(ids)})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return json.load(response)["results"]
+
+        def installs():
+            return [args for _, method, args in self.calls() if method == "app_install"]
+
+        self.ok("start_ios", target="left", x86sim="busy")
+        self.ok("start_ios", target="right", x86sim="qa")
+        ids = {row["target"]: row["session"] for row in self.value("sessions")}
+        rows = upload([ids["right"]])
+        self.assertEqual([(r["target"], r["ok"]) for r in rows], [("right", True)])
+        self.assertEqual([i["phone"] for i in installs()], ["qa"])
+        self.assertFalse(Path(installs()[0]["path"]).exists())
+        rows = upload([ids["right"], ids["left"]])
+        self.assertEqual([(r["target"], r["ok"]) for r in rows], [("right", True), ("left", True)])
+        batch = installs()[1:]
+        self.assertCountEqual([row["phone"] for row in batch], ["busy", "qa"])
+        self.assertEqual(len({row["path"] for row in batch}), 1)
+        self.assertFalse(Path(batch[0]["path"]).exists())
+
+        self.ok("stop", target="right")
+        self.ok("start_ios", target="right", x86sim="qa")
+        with self.assertRaises(urllib.error.HTTPError):
+            upload([ids["left"], ids["right"]])
+        request = urllib.request.Request(base + "/upload", b"fixture", headers={
+            "X-Mobile-Token": token, "X-Mobile-Ext": "ipa", "X-Mobile-Target-Uri": "right",
+            "X-Mobile-Session": str(ids["right"])})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(len(installs()), 3)
+        self.ok("stop", target="right")
+        self.ok("stop", target="left")
 
     def test_native_studio_api_checks_origin_and_keeps_one_connection(self):
         base, token = self.client.studio_url().split("/#")
@@ -427,6 +538,59 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop")
         self.assertEqual([args for _, name, args in self.calls() if name == "app_install"],
                          [{"phone": "busy", "path": path} for path in paths])
+
+    def test_owned_boot_admits_by_inventory_then_reads_only_its_phone(self):
+        (self.root / "single-phone-status").touch()
+        self.ok("start_ios", x86sim="qa")
+        self.ok("stop")
+        self.assertEqual([name for _, name, _ in self.calls()][2:],
+                         ["phones_list", "sim_start", "phone_status", "phone_status", "sim_stop"])
+
+    def test_incompatible_single_phone_reads_fall_back_once_without_restarting(self):
+        for response in ("unsupported", "wrong"):
+            (self.root / "single-phone-status").write_text(response)
+            before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+            self.ok("start_ios", x86sim="qa")
+            self.ok("stop")
+            self.assertEqual([name for _, name, _ in self.calls()[before + 2:]],
+                             ["phones_list", "sim_start", "phone_status", "phones_list",
+                              "phones_list", "sim_stop"])
+
+    def test_bootwatch_can_reregister_once_with_no_extra_start(self):
+        (self.root / "input_status.json").write_text(json.dumps({"qa": [
+            {"state": "off"}, {"state": "off"}, {"state": "starting", "home": False},
+        ]}))
+        self.ok("start_ios", x86sim="qa")
+        self.ok("stop")
+        self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_")],
+                         ["sim_start", "sim_stop"])
+
+    def test_disconnected_boot_recovers_only_the_owned_stop(self):
+        (self.root / "interrupted-boot").touch()
+        self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
+        calls = [(pid, action) for pid, action, _ in self.calls() if action in ("sim_start", "sim_stop")]
+        self.assertEqual([action for _, action in calls], ["sim_start", "sim_stop"])
+        self.assertNotEqual(calls[0][0], calls[1][0])
+        self.assertFalse((self.root / "qa-started").exists())
+        self.assertEqual(self.value("sessions"), [])
+
+    def test_replaced_profile_on_a_healthy_channel_is_not_adopted_or_stopped(self):
+        replaced = {"id": "different-profile"}
+        (self.root / "input_status.json").write_text(json.dumps({"qa": [replaced, replaced]}))
+        self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
+        self.assertEqual(self.value("sessions"), [])
+        self.assertFalse(any(action == "sim_stop" for _, action, _ in self.calls()))
+
+    def test_disconnected_boot_never_stops_a_replacement(self):
+        (self.root / "interrupted-boot").write_text("replacement")
+        self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
+        self.assertFalse(any(action == "sim_stop" for _, action, _ in self.calls()))
+
+    def test_missing_shutdown_acknowledgement_is_never_replayed(self):
+        (self.root / "lost-stop").touch()
+        self.ok("start_ios", x86sim="qa")
+        self.assertTrue(self.client.tool("stop")["isError"])
+        self.assertEqual([action for _, action, _ in self.calls()].count("sim_stop"), 1)
 
     def test_start_waits_for_input_and_display_before_reporting_ready(self):
         (self.root / "input_status.json").write_text(json.dumps({"busy": [
@@ -681,6 +845,85 @@ class X86SimTest(unittest.TestCase):
         self.assertIn("tap rejected", rejected["content"][0]["text"])
         self.assertTrue(self.client.tool("tap", x=42, y=8)["isError"])
         self.assertEqual([args["x"] for _, name, args in self.calls() if name == "tap"], [13, 42])
+
+    def farm(self, devices, steps, **flags):
+        return self.value("run_matrix", targets=list(devices), steps=steps,
+                          farm={"devices": devices, "reserve_mib": 0, **flags})
+
+    def test_farm_starts_fresh_profiles_but_never_takes_over_a_busy_phone(self):
+        devices = {"tablet": {"x86sim": "busy"}, "test": {"x86sim": "qa"}}
+        plan = self.farm(devices, [], plan_only=True)
+        self.assertEqual(self.value("sessions"), [])
+        self.assertFalse((self.root / "calls.jsonl").exists())
+        if plan["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        report = self.farm(devices, [{"name": "tap_element", "arguments": {"label": "submit"}}])
+        busy, fresh = report["results"]
+        self.assertFalse(busy["ok"])
+        self.assertEqual(busy["phase"], "boot")
+        self.assertIn("powered-off", busy["error"])
+        self.assertTrue(fresh["ok"], report)
+        self.assertEqual(fresh["completed"], 1)
+        self.assertIn("stop_ms", fresh)
+        self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_")],
+                         ["sim_start", "sim_stop"])
+        self.assertEqual(self.value("sessions"), [])
+
+    def test_farm_never_auto_starts_or_stops_a_companion(self):
+        (self.root / "linked-boot").touch()
+        phones = self.value("list_x86sim", live=True)["phones"]
+        self.assertTrue(phones[0]["paired_boot"])
+        devices = {"one": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        report = self.farm(devices, [], keep_running=True)
+        self.assertFalse(report["ok"])
+        self.assertIn("independent profile", report["results"][0]["error"])
+        self.assertFalse(any(name in ("sim_start", "sim_stop") for _, name, _ in self.calls()))
+
+    def test_failed_boot_and_lost_stop_block_the_next_farm_start(self):
+        devices = {"one": {"x86sim": "qa"}, "two": {"x86sim": "busy"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        (self.root / "interrupted-boot").touch()
+        (self.root / "lost-stop").touch()
+        report = self.farm(devices, [], keep_running=True)
+        self.assertFalse(report["ok"])
+        self.assertIn("stop_error", report["results"][0])
+        self.assertEqual(report["results"][1]["code"], "FARM_STOP_FAILED")
+        self.assertEqual([action for _, action, _ in self.calls()].count("sim_stop"), 1)
+        self.assertEqual(self.value("sessions"), [])
+
+    def test_farm_stops_a_guest_even_after_a_failed_step(self):
+        devices = {"worker": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        report = self.farm(devices, [{"name": "tap", "arguments": {"x": 13, "y": 8}}])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["results"][0]["failed_step"], 1)
+        self.assertIn("stop_ms", report["results"][0])
+        self.assertEqual([name for _, name, _ in self.calls() if name in ("tap", "sim_stop")],
+                         ["tap", "sim_stop"])
+        self.assertEqual(self.value("sessions"), [])
+
+    def test_live_group_hands_successful_guests_to_studio_only_once(self):
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        started = self.farm(devices, [], keep_running=True)
+        self.assertTrue(started["ok"], started)
+        self.assertEqual(started["farm"]["started"], 1)
+        self.assertEqual(started["farm"]["peak_active"], 1)
+        row = started["results"][0]
+        self.assertTrue(row["kept_awake"])
+        self.assertEqual(row["session"], self.value("sessions")[0]["session"])
+        self.assertTrue(self.client.tool("run_matrix", targets=["phone"], steps=[],
+                                        farm={"devices": devices, "keep_running": True})["isError"])
+        self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_")],
+                         ["sim_start"])
+        self.ok("stop", target="phone", session=row["session"])
+        self.assertEqual(self.value("sessions"), [])
+        self.assertTrue(self.farm(devices, [], plan_only=True)["ok"])
 
     def test_pair_and_matrix(self):
         pair = self.value("start_pair", avd="Template", ios={"x86sim": "qa"})

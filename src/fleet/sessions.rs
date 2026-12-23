@@ -6,7 +6,7 @@ use crate::actions::Runner;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,6 +18,10 @@ pub(super) struct Sessions {
     /// This reads only local session metadata and never wakes a device.
     #[serde(default)]
     pub(super) capabilities: bool,
+    /// Target names mapped to their current session numbers. Include performance
+    /// only on these rows. An unavailable reading is not a zero. Omit for
+    /// fast discovery without host or x86Sim counter sampling.
+    measure: Option<BTreeMap<String, u64>>,
 }
 
 /// Whether a slot is a session as `sessions` lists it: it has a device, or a
@@ -75,6 +79,9 @@ impl SessionView {
         if let Some(ready) = self.screen_ready {
             row["screen_ready"] = json!(ready);
         }
+        if watch.farm.contains(name) {
+            row["farm_reserved"] = json!(true);
+        }
         if self.disposable {
             row["disposable"] = json!(true);
         }
@@ -127,7 +134,11 @@ pub(super) fn sweep(
         };
         // Checked once the runner is held, so a flag set before this point
         // always prevents the pause.
-        if lock_watch(watch).awake.contains(&name) || !pause(&name, &mut runner) {
+        let reserved = {
+            let w = lock_watch(watch);
+            w.awake.contains(&name) || w.farm.contains(&name)
+        };
+        if reserved || !pause(&name, &mut runner) {
             continue;
         }
         // Marked under the runner lock, so a call that resumes the device
@@ -183,6 +194,9 @@ impl Fleet {
         // session cannot fall between them.
         let slots = self.slots.lock().unwrap();
         let mut watch = self.watch();
+        if on && watch.farm.contains(target) {
+            return Err("farm workers stop after their test".into());
+        }
         if on && !slots.get(target).is_some_and(|slot| live(slot)) {
             return Err(format!("{target} has no session"));
         }
@@ -209,7 +223,7 @@ impl Fleet {
         let Ok(mut runner) = slot.try_lock() else {
             return Ok(None);
         };
-        if runner.is_paused() || runner.engine().is_none() {
+        if runner.is_paused() || runner.engine().is_none() || self.watch().farm.contains(target) {
             return Ok(None);
         }
         Ok(Some(runner.preview_since(live, max_width, previous)?))
@@ -220,7 +234,55 @@ impl Fleet {
         self.session_rows(false)
     }
 
-    pub(super) fn session_rows(&self, capabilities: bool) -> Value {
+    pub(super) fn list_sessions(&self, options: Sessions) -> Result<Value> {
+        let mut rows = self.session_rows(options.capabilities);
+        let Some(selected) = options.measure else {
+            return Ok(rows);
+        };
+        use crate::tool_error;
+        if !(1..=MAX_TARGETS).contains(&selected.len()) {
+            return Err(tool_error::invalid(format!(
+                "measure requires 1–{MAX_TARGETS} sessions"
+            )));
+        }
+        let changed = || {
+            tool_error::preflight(
+                "SESSION_CHANGED",
+                "Selection changed. Refresh sessions before measuring",
+            )
+        };
+        // Resolve every selection before sampling. The Arc refers to the source
+        // captured at session start. Do not retain a fleet or device lock over I/O.
+        let mut sources = Vec::with_capacity(selected.len());
+        let devices = rows.as_array_mut().unwrap();
+        for row in devices {
+            let name = row["target"].as_str().unwrap();
+            let Some(&expected) = selected.get(name) else {
+                continue;
+            };
+            let (session, source) = self.profile_source(name).ok_or_else(changed)?;
+            if session != expected || row["session"] != expected {
+                return Err(changed());
+            }
+            sources.push((row, source));
+        }
+        if sources.len() != selected.len() {
+            return Err(changed());
+        }
+        for (row, source) in sources {
+            row["performance"] = json!(self.profiler.read(&source));
+        }
+        let watch = self.watch();
+        if selected
+            .iter()
+            .any(|(name, expected)| watch.sessions.get(name).map(|s| s.id) != Some(*expected))
+        {
+            return Err(changed());
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn session_rows(&self, capabilities: bool) -> Value {
         let slots = self.slots.lock().unwrap();
         // Progress comes from the watch, so a runner locked by a matrix still
         // shows it. try_lock never waits while the watch is held.

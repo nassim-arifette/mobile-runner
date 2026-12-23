@@ -16,10 +16,14 @@ struct Job {
 
 impl Job {
     fn boots_vm(&self) -> bool {
-        matches!(
-            self.request["params"]["name"].as_str(),
-            Some("start_android" | "start_pair" | "start_ios" | "boot_vphone")
-        )
+        let params = &self.request["params"];
+        (params["name"] == "run_matrix"
+            && params["arguments"]["farm"].is_object()
+            && params["arguments"]["farm"]["plan_only"] != true)
+            || matches!(
+                params["name"].as_str(),
+                Some("start_android" | "start_pair" | "start_ios" | "boot_vphone")
+            )
     }
 
     fn new(request: Value) -> Self {

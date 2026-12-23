@@ -1,7 +1,8 @@
 //! Host counters for one managed emulator or VM and its live descendants.
 //! Working sets include shared pages, so the sum is not a private-memory total.
 
-use super::ProcessSample;
+mod sharing;
+use super::{ProcessSample, Resident};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -18,8 +19,8 @@ use windows_sys::Win32::{
         ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         SystemInformation::GetSystemTimeAsFileTime,
         Threading::{
-            GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_SYNCHRONIZE,
+            GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_VM_READ,
         },
     },
 };
@@ -62,12 +63,28 @@ struct Counters {
     created: u64,
     cpu_ticks: u64,
     working_set: usize,
+    resident: Option<Resident>,
 }
 
 fn counters(pid: u32) -> Option<Counters> {
     let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-    // SAFETY: request read-only process metadata and a zero-time liveness check.
-    let raw = unsafe { OpenProcess(rights, 0, pid) };
+    // QueryWorkingSet requires VM_READ, even for page flags alone. Retain
+    // the original counters on systems that only grant limited access.
+    // SAFETY: read-only access to the runner's process and its descendants.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    let extended = !raw.is_null();
+    let raw = if extended {
+        raw
+    } else {
+        // SAFETY: fallback requests limited counters and a liveness check.
+        unsafe { OpenProcess(rights, 0, pid) }
+    };
     if raw.is_null() {
         return None;
     }
@@ -93,6 +110,11 @@ fn counters(pid: u32) -> Option<Counters> {
         created: ticks(created),
         cpu_ticks: ticks(kernel).checked_add(ticks(user))?,
         working_set: mem.WorkingSetSize,
+        resident: if extended {
+            sharing::measure(h, mem.WorkingSetSize)
+        } else {
+            None
+        },
     })
 }
 
@@ -116,6 +138,7 @@ fn collect(
     let mut members = BTreeMap::new();
     let mut cpu_ticks = 0u64;
     let mut bytes = 0u64;
+    let mut resident = Some(Resident::default());
     while let Some((pid, parent_created)) = pending.pop() {
         if members.contains_key(&pid) {
             continue;
@@ -129,6 +152,7 @@ fn collect(
         members.insert(pid, p.created);
         cpu_ticks = cpu_ticks.checked_add(p.cpu_ticks)?;
         bytes = bytes.checked_add(p.working_set as u64)?;
+        resident = resident.zip(p.resident).map(|(sum, part)| sum + part);
         if let Some(ids) = children.get(&pid) {
             pending.extend(ids.iter().map(|&id| (id, p.created)));
         }
@@ -144,6 +168,7 @@ fn collect(
         cpu_seconds: cpu_ticks as f64 / 10_000_000.0,
         memory_mib: bytes as f64 / 1_048_576.0,
         memory_kind: "working_set",
+        resident,
         processes: members.len(),
     })
 }
@@ -157,6 +182,11 @@ mod tests {
             created,
             cpu_ticks: 5_000_000,
             working_set: 1 << 20,
+            resident: Some(Resident {
+                private_mib: 0.75,
+                shared_mib: 0.25,
+                proportional_mib: 0.875,
+            }),
         }
     }
 
@@ -186,6 +216,10 @@ mod tests {
         .unwrap();
         assert_eq!(result.processes, 3);
         assert_eq!(result.memory_mib, 3.0);
+        let resident = result.resident.unwrap();
+        assert_eq!(resident.private_mib, 2.25);
+        assert_eq!(resident.shared_mib, 0.75);
+        assert_eq!(resident.proportional_mib, 2.625);
         assert_eq!(result.cpu_seconds, 1.5);
         assert!(collect(1, &tree, 50, |_| None).is_none());
     }

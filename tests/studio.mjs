@@ -8,6 +8,7 @@ import {
   unchanged, thumbnail, pixelDetail, twoDevices, oneAndroid, action, cardNote,
 } from "./studio/harness.mjs";
 import "./studio/device-card.mjs";
+import "./studio/farm.mjs";
 
 test("Studio includes every script, view and stylesheet exactly once", checkStudioTemplate);
 if (process.env.MOBILE_STUDIO_PAGE) {
@@ -2532,6 +2533,7 @@ test("A sidebar row selects its device without switching to Focus, and F focuses
 test("Dragged files light up only the devices that install them, and a wrong file is refused before upload", async () => {
   const ui = await studio(0, () => Response.json({}), {}, [
     ...oneAndroid(), { target: "vm-1", engine: "vphone", profile: "C:/vms/main" }, twoDevices()[1],
+    { target: "xcode", engine: "iOS", profile: "simulated" },
   ]);
   const $ = ui.document.getElementById;
   const apk = "application/vnd.android.package-archive";
@@ -2546,8 +2548,10 @@ test("Dragged files light up only the devices that install them, and a wrong fil
     ui.cards.get(target).el.ondragover(e);
     return !!e.prevented;
   };
-  assert.deepEqual(["pixel-1", "vm-1", "iphone-1"].map((t) => over(t, apk)), [true, false, false]);
-  assert.deepEqual(["pixel-1", "vm-1", "iphone-1"].map((t) => over(t, "")), [true, true, false]);
+  const targets = ["pixel-1", "vm-1", "iphone-1", "xcode"];
+  assert.deepEqual(targets.map((t) => over(t, apk)), [true, false, false, false]);
+  assert.deepEqual(targets.map((t) => over(t, "application/x-itunes-ipa")), [false, true, true, false]);
+  assert.deepEqual(targets.map((t) => over(t, "")), [true, true, true, false]);
   // The page marks the drag for the CSS and forgets it once dragover stops.
   ui.setDragKind("apk");
   assert.equal($("app").dataset.drag, "apk");
@@ -2558,11 +2562,11 @@ test("Dragged files light up only the devices that install them, and a wrong fil
   const pixel = ui.cards.get("pixel-1");
   await pixel.el.ondrop({ preventDefault() {}, dataTransfer: { files: [{ name: "Demo.IPA" }] } });
   assert.equal($("app").dataset.drag, undefined);
-  assert.equal(cardNote(pixel), "An .ipa installs on an iPhone VM only. Drop an .apk file to install it on this Android device.");
+  assert.equal(cardNote(pixel), "Use an .ipa on x86Sim or an iPhone VM. Drop an .apk file to install it on this Android device.");
   assert.equal(pixel.el[".card-note"].className, "card-note show err");
-  const iphone = ui.cards.get("iphone-1");
+  const iphone = ui.cards.get("xcode");
   await iphone.el.ondrop({ preventDefault() {}, dataTransfer: { files: [{ name: "Demo.ipa" }] } });
-  assert.equal(cardNote(iphone), "Dropping a file installs it on Android and iPhone VM screens only.");
+  assert.equal(cardNote(iphone), "Drop a file on an Android, x86Sim or iPhone VM screen to install it.");
   assert.equal(ui.requests.length, 0);
 });
 
@@ -5151,12 +5155,15 @@ test("Performance shows pending, busy, unavailable and failed reads as they are,
   const $ = ui.document.getElementById;
   // The first CPU reading needs two samples: Measuring, with what is known already.
   next = (body) => perfReply(body, { state: "pending", sampled_at_ms: 500, cpu_pct: null, memory_mib: 300,
-    memory_kind: "working_set", gpu_helper_mib: null, gpu_shared_by: null, processes: null });
+    memory_kind: "working_set", gpu_helper_mib: null, gpu_shared_by: null, processes: null,
+    resident: { private_mib: 240, shared_mib: 60, proportional_mib: 255 } });
   ui.openPerf("pixel-1");
   await settle(ui);
   assert.equal($("perfCpuValue").textContent, "Measuring…");
   assert.equal($("perfMemValue").textContent, "300 MiB");
   assert.equal($("perfMemSub").textContent, "Host memory · Working set");
+  assert.equal($("perfSharing").hidden, false);
+  assert.equal($("perfSharing").textContent, "240 MiB private · 60 MiB shared · 255 MiB proportional (estimate)");
   assert.equal($("perfGpu").hidden, true);
   assert.equal($("perfProcesses").hidden, true);
   assert.equal(ui.perf.history.length, 0);
@@ -5164,6 +5171,8 @@ test("Performance shows pending, busy, unavailable and failed reads as they are,
   await ui.tick(2000);
   await settle(ui);
   assert.equal($("perfGpuSub").textContent, "Host memory · this device only");
+  assert.equal($("perfSharing").hidden, true);
+  assert.equal($("perfSharing").textContent, "");
   assert.equal($("perfProcesses").textContent, "1 host process");
   // The same sample again adds nothing to the history.
   await ui.tick(2000);
@@ -5200,7 +5209,7 @@ test("Performance shows pending, busy, unavailable and failed reads as they are,
   const r = ui.perfReading({ target: "Équipe 東京", session: -1, state: "melting", sampled_at_ms: 1.5, cpu_pct: "50",
     memory_mib: -1, memory_kind: "vram", gpu_helper_mib: Infinity, gpu_shared_by: 2.5, processes: "3" });
   assert.deepEqual(plain(r), { target: "Équipe 東京", session: null, state: "unavailable", at: null, cpu: null, mem: null,
-    kind: null, gpu: null, sharedBy: null, processes: null });
+    kind: null, private: null, shared: null, proportional: null, gpu: null, sharedBy: null, processes: null });
   assert.equal(ui.perfReading({ cpu_pct: 1 }), null);
   assert.equal(ui.perfReading([]), null);
 });

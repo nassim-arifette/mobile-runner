@@ -120,6 +120,30 @@ fn match_simulator(
 }
 
 impl Runner {
+    pub(crate) fn farm_android(
+        &mut self,
+        avd: &str,
+        options: crate::android::BootOptions,
+    ) -> Result<Reply> {
+        self.start_android(Avd {
+            avd: avd.to_owned(),
+            window: Some(false),
+            read_only: Some(true),
+            options: Some(options),
+        })
+    }
+
+    pub(crate) fn farm_x86sim(&mut self, phone: &str, low_ram: bool) -> Result<Reply> {
+        self.free()?;
+        let (mut session, timeout) = X86Sim::claim(phone, Some(low_ram))?;
+        let ready = session.boot(timeout, true);
+        // Keep ownership even when readiness fails. The farm always closes
+        // this slot and must see a failed shutdown before admitting more work.
+        self.device = Some(Device::X86Sim(Box::new(session)));
+        ready?;
+        Ok(json!({"engine":"x86Sim","phone":phone}).into())
+    }
+
     pub(super) fn start_ios(&mut self, a: LocalIos) -> Result<Reply> {
         self.free()?;
         match a.select_engine(cfg!(target_os = "macos"), x86sim_phone)? {

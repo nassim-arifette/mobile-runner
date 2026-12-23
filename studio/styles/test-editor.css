@@ -115,6 +115,18 @@
 }
 
 /* 1 Devices */
+.farm-switch { display: grid; grid-template-columns: 1fr 1fr; }
+.farm-switch button[aria-pressed="true"] { color: var(--fg); background: var(--seg-on); box-shadow: var(--shadow-sm); }
+#farmControls, #farmApple, #farmEstimate { display: grid; gap: 9px; min-width: 0; }
+.farm-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
+.farm-row > *, #farmControls .field { min-width: 0; }
+.farm-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.farm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.farm-actions > button { flex: 1 1 auto; }
+#farmPhones { max-height: 192px; overflow-y: auto; }
+#farmPhones .target-row { grid-template-columns: 16px minmax(0, 1fr); }
+#farmSummary:empty { display: none; }
+#farmSummary[data-warning="true"] { color: var(--danger); }
 .target-list {
   display: grid;
   overflow: hidden;
@@ -452,3 +464,24 @@ details.t-more > summary:hover {
   background: var(--active);
   border-color: var(--line-strong);
 }
+
+.target-selection { display: flex; gap: 14px; align-items: center; }
+#clearLive { margin-left: auto; }
+#matrixTargets { max-height: 260px; overflow-y: auto; }
+.group-install { min-width: 0; }
+.group-install summary { color: var(--accent-text); cursor: pointer; font-weight: 500; }
+.group-install .field { margin: 10px 0 7px; }
+.group-install input { max-width: 100%; min-width: 0; }
+.group-install input::file-selector-button {
+  background: var(--elev);
+  color: var(--fg);
+  font: inherit;
+  border: 1px solid var(--line);
+  padding: 3px 7px;
+  margin-right: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#groupSend { margin-top: 8px; }
+#groupReadings, #groupResults { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
+#groupReadings:empty, #groupResults:empty { display: none; }

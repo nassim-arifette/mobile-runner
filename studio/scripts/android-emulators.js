@@ -237,13 +237,14 @@ function androidLaunch(box,epoch) {
     const gpu=droidSelect([["","Runner default"],["auto","Automatic"],["host","Host GPU"],["software","Software"],
       ["swiftshader","SwiftShader"],["lavapipe","Lavapipe"],["swangle","SwANGLE"]]);
     const cpu=droidSelect([["","Default"],"1","2","4","6","8","12","16"]);
-    const sizes=[1,1.25,1.5,2,3,4,6,8,12].map(gib=>[String(gib*1024),gib+" GiB"]);
+    const sizes=[...compactRamSizes(),...[1,1.25,1.5,2,3,4,6,8,12].map(gib=>[String(gib*1024),gib+" GiB"])];
     const memory=droidSelect([["","Default"],...sizes]);
-    const scale=droidSelect([["","Default"],["1","100%"],["0.75","75%"],["0.5","50%"],["0.33","33%"]]);
+    const scale=droidSelect([["","Default"],["1","100%"],["0.75","75%"],["0.5","50%"],["0.33","33%"],["0.30","30%"]]);
     const vulkan=droidSelect([["","Default"],["auto","Automatic"],["0","Off"]]);
     const camera=droidSelect([["none","Off"],["emulated","Emulated"],["virtualscene","Virtual scene"]]);
     const boot=droidSelect([["",prefs.data.lowRam === true ? "Default · Low RAM" : "Runner default"],
-      ["cold","Cold boot"],["low","Low RAM · Cold boot"],["quick","Quick Boot"]]);
+      ["cold","Cold boot"],["low","Low RAM · Cold boot"],["quick","Quick Boot"],
+      ["compact","Compact · Cold boot"],["compact-quick","Compact · Quick Boot"]]);
     const [copy,copyLabel]=droidCheck("Disposable copy",true);
     const [windowed,windowLabel]=droidCheck("Open native emulator window");
     const [audio,audioLabel]=droidCheck("Enable emulator audio");
@@ -257,8 +258,9 @@ function androidLaunch(box,epoch) {
         if (v.value) options[k]=["gpu","vulkan"].includes(k)?v.value:Number(v.value);
       }
       if (boot.value) {
-        options.quick_boot=boot.value==="quick";
-        options.low_ram=boot.value==="low";
+        if (boot.value.startsWith("compact")) options.compact=true;
+        options.quick_boot=boot.value==="quick" || boot.value==="compact-quick";
+        options.low_ram=boot.value==="low" || boot.value==="compact";
       }
       droid.avd=id;
       try {
@@ -267,7 +269,7 @@ function androidLaunch(box,epoch) {
       } finally {start.disabled=false;}
     },true);
     box.append(droidHeading("Launch settings"),xField("Virtual device",avd),xBox("x86-row",xField("CPU cores",cpu),xField("Memory",memory)),
-      droidNote("API 37 and newer use at least 4 GiB."),xBox("x86-row",xField("Graphics",gpu),xField("Vulkan",vulkan)),
+      droidNote("Use compact mode with an ATD for higher density. API 37 and newer use at least 4 GiB."),xBox("x86-row",xField("Graphics",gpu),xField("Vulkan",vulkan)),
       xBox("x86-row",xField("Display scale",scale),xField("Camera",camera)),xField("Startup",boot),copyLabel,windowLabel,audioLabel,note,start);
   } else box.append(droidNote("Create a virtual device or connect an Android device."),xButton("New emulator",()=>showAndroidView("Devices")));
   const connected=(discovered.adb||[]).filter((d)=>d.state==="device");

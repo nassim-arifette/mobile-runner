@@ -1,0 +1,338 @@
+// Device farm flows share the real Studio page and its JSON transport.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { studio, submit, settle, deepText } from "./harness.mjs";
+
+const devices = {
+  host: { os: "windows" },
+  avds: { ok: true, output: "Pixel\nXR" },
+  avd_details: [{ name: "XR", api: 37 }],
+  x86sim_configured: true,
+};
+const inventory = { phones: [
+  { name: "Téléphone λ", model: "iPhone", installed: true, state: "off" },
+  { name: "Busy", installed: true, state: "running" },
+  { name: "Paired Watch", installed: true, state: "off", paired_boot: true },
+  { name: "Unavailable", installed: true, state: "off", unavailable: true },
+] };
+
+test("The empty Studio can plan 64 jobs without a device, test, or guest boot", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    assert.equal(name, "run_matrix");
+    assert.equal(args.farm.plan_only, true);
+    assert.deepEqual(args.steps, []);
+    return Response.json({
+      ok: true, farm: { available_mib: 4608, reserve_mib: 768, parallelism: 3 },
+      results: args.targets.map((target) => ({ target, ok: true, estimated_mib: 1792 })),
+    });
+  }, devices);
+  const $ = ui.document.getElementById;
+  assert.equal($("emptyFarm").hidden, false);
+  assert.equal($("matrixBtn").disabled, false);
+  $("emptyFarm").onclick();
+  assert.equal($("matrixTargets").hidden, true);
+  assert.equal($("farmControls").hidden, false);
+  assert.equal($("farmCopies").value, "2");
+  assert.equal($("matrixTargetCount").textContent, "2 jobs");
+  $("farmCopies").value = "65";
+  await $("farmCheck").onclick();
+  assert.match($("farmSummary").textContent, /1–64/);
+  assert.equal(ui.requests.length, 0);
+  $("farmCopies").value = "64";
+  $("matrixParallelism").value = "3";
+  await $("farmCheck").onclick();
+  assert.match($("farmSummary").textContent, /Up to 2 at once/);
+  const args = ui.requests[0].arguments;
+  assert.equal(args.parallelism, 3);
+  assert.equal(args.targets.length, 64);
+  assert.equal(args.farm.reserve_mib, 768);
+  assert.deepEqual(args.farm.devices["farm-android-64"], {
+    avd: "Pixel", options: { compact: true, low_ram: true, memory_mb: 1024, quick_boot: false },
+  });
+  $("farmAvd").value = "XR";
+  $("farmAvd").onchange();
+  assert.equal($("farmSummary").textContent, "");
+  assert.equal($("farmMemory").value, "4096");
+  assert.equal($("farmMemory").disabled, true);
+});
+
+test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only failed profiles", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "list_x86sim") return Response.json(inventory);
+    const results = args.targets.map((target) => target === "farm-ios-1"
+      ? { target, ok: false, phase: "admission", code: "FARM_LOW_MEMORY", error: "Need more memory" }
+      : { target, ok: true, completed: 2, boot_ms: 500, stop_ms: 40 });
+    return Response.json({ ok: false, farm: { peak_active: 1 }, results });
+  }, devices);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  assert.equal(ui.requests.length, 0);
+  await $("farmLoadPhones").onclick();
+  const inputs = $("farmPhones").querySelectorAll("input");
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].checked, false);
+  inputs[0].checked = true;
+  inputs[0].onchange();
+  $("matrixAndroidId").value = "com.test.android";
+  $("matrixIosId").value = "com.test.apple";
+  await $("copyScenario").onclick();
+  const args = JSON.parse(ui.clipboard.text)[0].arguments;
+  assert.deepEqual(args.targets, ["farm-android-1", "farm-android-2", "farm-ios-1"]);
+  assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Téléphone λ");
+  assert.equal(args.farm.plan_only, undefined);
+  assert.equal(args.parallelism, undefined);
+  assert.equal(args.sessions, undefined);
+  assert.equal(args.steps[0].name, "wait_ready");
+  assert.deepEqual(args.steps[0].only, args.targets.slice(0, 2));
+  await $("matrixForm").onsubmit(submit);
+  assert.deepEqual(ui.requests[1].arguments, args);
+  assert.match($("matrixRunMeta").textContent, /peak 1 active/);
+  assert.match(deepText($("matrixRows")), /Need more memory/);
+  $("rerunFailed").onclick();
+  await settle(ui);
+  const retry = ui.requests.at(-1).arguments;
+  assert.deepEqual(retry.targets, ["farm-ios-1"]);
+  assert.deepEqual(Object.keys(retry.farm.devices), retry.targets);
+  assert.deepEqual(retry.steps.map((s) => s.name), ["launch"]);
+  assert.equal(retry.sessions, undefined);
+  $("editTest").onclick();
+  assert.equal($("farmAvd").value, "");
+  assert.equal($("farmPhones").querySelectorAll("input")[0].checked, true);
+  assert.equal($("matrixTargetCount").textContent, "1 job");
+});
+
+test("Switching to live sessions drops the farm recipe and keeps an explicit concurrency bound", async () => {
+  const sessions = Array.from({ length: 10 }, (_, n) => ({ target: "test-" + n, engine: "Android" }));
+  const ui = await studio(0, () => Response.json({}), devices, sessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  assert.equal($("farmControls").hidden, true);
+  $("matrixFarm").onclick();
+  assert.equal($("farmControls").hidden, false);
+  $("matrixLive").onclick();
+  const checks = $("matrixTargets").querySelectorAll("input");
+  assert.equal(checks.filter((c) => c.checked).length, 8);
+  checks.forEach((c) => { c.checked = true; });
+  $("matrixParallelism").value = "2";
+  $("matrixAndroidId").value = "com.test.android";
+  await $("copyScenario").onclick();
+  const args = JSON.parse(ui.clipboard.text)[0].arguments;
+  assert.equal(args.targets.length, 10);
+  assert.equal(args.parallelism, 2);
+  assert.equal(args.farm, undefined);
+});
+
+test("A live group uses ATD defaults, keeps existing sessions and sends no application inputs", async () => {
+  const ui = await studio(0, () => Response.json({
+    ok: false, farm: { started: 1, keep_running: true }, results: [
+      { target: "farm-android-2", ok: true, session: 11, kept_awake: true },
+      { target: "farm-android-3", ok: false, code: "FARM_LOW_MEMORY", error: "Need more memory" },
+    ],
+  }), { ...devices, avd_details: [{ name: "XR", api: 35, image_tag: "aosp_atd" }] },
+    [{ target: "farm-android-1", engine: "Android", session: 3 }]);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("matrixFarm").onclick();
+  assert.equal($("farmAvd").value, "XR");
+  assert.equal($("farmMemory").value, "640");
+  assert.match($("farmAndroidNote").textContent, /ATD/);
+  $("matrixAndroidId").value = "com.ignored";
+  $("farmMemory").value = "640";
+  $("farmBoot").value = "quick";
+  $("matrixParallelism").value = "8";
+  await $("farmStart").onclick();
+  const args = ui.requests[0].arguments;
+  assert.equal(args.parallelism, 1);
+  assert.deepEqual(args.targets, ["farm-android-2", "farm-android-3"]);
+  assert.deepEqual(args.steps, []);
+  assert.equal(args.evidence, undefined);
+  assert.equal(args.farm.keep_running, true);
+  assert.deepEqual(args.farm.devices["farm-android-3"].options, {
+    memory_mb: 640, compact: true, low_ram: false, quick_boot: true,
+  });
+  assert.match($("farmSummary").textContent, /1 of 2 started.*Need more memory/);
+  assert.equal($("farmStart").disabled, false);
+  assert.equal($("matrixInputs").disabled, false);
+});
+
+
+test("The farm ignores a stale capacity response after a selection change", async () => {
+  let answer;
+  const ui = await studio(0, () => new Promise((resolve) => { answer = resolve; }), devices);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  const response = $("farmCheck").onclick();
+  await settle(ui);
+  $("farmAvd").value = "";
+  $("farmAvd").onchange();
+  answer(Response.json({ ok: true, farm: { available_mib: 800, reserve_mib: 768, parallelism: 1 },
+    results: [{ estimated_mib: 1792 }] }));
+  await response;
+  assert.equal($("farmSummary").textContent, "");
+  assert.equal($("farmCheck").disabled, false);
+  assert.equal($("matrixTargetCount").textContent, "0 jobs");
+  await $("farmStart").onclick();
+  assert.match($("farmSummary").textContent, /Select 1–64/);
+  assert.equal(ui.requests.length, 1);
+});
+
+test("One upload goes only to the selected live sessions and partial results stay visible", async () => {
+  const sessions = ["Téléphone λ", "Pixel", "Not selected"].map((target, i) =>
+    ({ target, engine: "Android", session: i + 21 }));
+  const file = { name: "test.APK", size: 1024 };
+  const sent = [];
+  const ui = await studio(0, () => Response.json({}), devices, sessions, {}, {
+    install(init) {
+      sent.push(init);
+      return Response.json({ ok: false, results: [
+        { target: "Téléphone λ", ok: true },
+        { target: "Pixel", ok: false, error: "No space left" },
+      ] });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[2].checked = false;
+  inputs[2].onchange();
+  $("groupBuild").files = [file];
+  $("groupBuild").onchange();
+  assert.equal($("groupSend").disabled, false);
+  assert.match($("groupSend").textContent, /2 devices/);
+  await $("groupSend").onclick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body, file);
+  assert.equal(sent[0].headers["X-Mobile-Ext"], "apk");
+  assert.deepEqual(JSON.parse(sent[0].headers["X-Mobile-Sessions"]), [21, 22]);
+  assert.match($("groupResults").textContent, /1 of 2.*\nTéléphone λ · Installed\nPixel · No space left/);
+  assert.equal($("matrixInputs").disabled, false);
+});
+
+test("An incompatible, stale or mixed selection cannot receive an upload", async () => {
+  const ui = await studio(0, () => Response.json({}), devices,
+    [{ target: "A", engine: "Android", session: 31 }, { target: "B", engine: "x86Sim", session: 32 }]);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("groupBuild").files = [{ name: "trial.ipa", size: 100 }];
+  $("groupBuild").onchange();
+  assert.equal($("groupSend").disabled, true);
+  const fields = $("matrixTargets").querySelectorAll("input");
+  fields[0].checked = false;
+  fields[0].onchange();
+  assert.equal($("groupSend").disabled, false);
+  fields[1].dataset.session = "20";
+  fields[1].onchange();
+  await $("groupSend").onclick();
+  assert.equal($("groupSend").disabled, true);
+  assert.ok(!ui.fetches.some((r) => r.url === "/upload-group"));
+  $("matrixFarm").onclick();
+  assert.equal($("groupInstall").hidden, true);
+});
+test("Bulk selection changes only live checkboxes and never adds devices during an upload", async () => {
+  const sessions = ["Android", "x86Sim", "Android", "vphone"].map((engine, i) =>
+    ({ target: "cell-" + i, engine, session: i + 41 }));
+  const requests = [];
+  let finish;
+  const ui = await studio(0, () => Response.json({}), devices, sessions, {}, {
+    install(init) {
+      requests.push(JSON.parse(init.headers["X-Mobile-Sessions"]));
+      return new Promise((resolve) => { finish = resolve; });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const checked = () => $("matrixTargets").querySelectorAll("input")
+    .filter((i) => i.checked).map((i) => i.value);
+  $("clearLive").onclick();
+  assert.deepEqual(checked(), []);
+  $("selectAppleLive").onclick();
+  assert.deepEqual(checked(), ["cell-1", "cell-3"]);
+  $("selectAllLive").onclick();
+  assert.equal(checked().length, 4);
+  $("selectAndroidLive").onclick();
+  assert.deepEqual(checked(), ["cell-0", "cell-2"]);
+  $("groupBuild").files = [{ name: "démo.apk", size: 8192 }];
+  $("groupBuild").onchange();
+  const upload = $("groupSend").onclick();
+  await settle(ui);
+  $("selectAllLive").onclick();
+  await $("groupSend").onclick();
+  assert.deepEqual(checked(), ["cell-0", "cell-2"]);
+  assert.deepEqual(requests, [[41, 43]]);
+  finish(Response.json({ results: [{ target: "cell-2", ok: true }, { target: "cell-0", ok: true }] }));
+  await upload;
+  assert.match($("groupResults").textContent, /Check each device before retrying/);
+  assert.equal($("matrixInputs").disabled, false);
+});
+
+test("The group reads only pinned guests and apportions shared pages once", async () => {
+  const members = ["Farm λ", "other", "Farm 3"].map((target, i) =>
+    ({ target, engine: "Android", session: i + 1 }));
+  const seen = [];
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    seen.push([name, args]);
+    return Response.json(members.map((row) => ({ ...row, performance: {
+      state: "ready", memory_kind: "working_set", memory_mib: 500,
+      resident: { private_mib: 400, shared_mib: 100, proportional_mib: 450 },
+    } })));
+  }, devices, members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[1].checked = false;
+  inputs[1].onchange();
+  assert.equal(seen.length, 0);
+  await $("groupMeasure").onclick();
+  assert.deepEqual(seen, [["sessions", { measure: { "Farm λ": 1, "Farm 3": 3 } }]]);
+  const text = $("groupReadings").textContent;
+  assert.match(text, /900 MiB estimated for 2 of 2/);
+  assert.match(text, /800 MiB private · 100 MiB share of common pages/);
+  assert.doesNotMatch(text, /other ·/);
+  $("clearLive").onclick();
+  assert.equal($("groupReadings").textContent, "");
+  assert.equal($("groupMeasure").disabled, true);
+});
+
+test("GPU helpers are apportioned across all users, including unselected phones", async () => {
+  const members = ["iPhone A", "iPhone B", "iPhone C"].map((target, i) =>
+    ({ target, engine: "x86Sim", session: i + 1 }));
+  const ui = await studio(0, () => Response.json(members.map((row, i) => ({
+    ...row, performance: {
+      state: "ready", memory_kind: "pss", memory_mib: 250,
+      gpu_helper_mib: 120, gpu_shared_by: i < 2 ? 3 : null,
+    },
+  }))), devices, members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  await $("groupMeasure").onclick();
+  const text = $("groupReadings").textContent;
+  assert.match(text, /750 MiB estimated for 3 of 3/);
+  assert.match(text, /80 MiB attributed to 2 devices/);
+  assert.match(text, /GPU helper sharing unknown for one device\./);
+});
+
+test("An incomplete group reading cannot inflate the total or replace a new selection", async () => {
+  const members = ["A", "B"].map((target, i) => ({ target, engine: "Android", session: i + 4 }));
+  let finish;
+  const ui = await studio(0, () => new Promise((resolve) => { finish = resolve; }), devices, members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const response = () => Response.json([
+    { ...members[0], performance: { state: "ready", memory_mib: 1024, memory_kind: "pss" } },
+    { ...members[1], performance: { state: "ready", memory_mib: 4000, memory_kind: "rss" } },
+  ]);
+  let reading = $("groupMeasure").onclick();
+  await settle(ui);
+  finish(response());
+  await reading;
+  assert.match($("groupReadings").textContent, /1.00 GiB estimated for 1 of 2/);
+  assert.match($("groupReadings").textContent, /B · No proportional reading/);
+  reading = $("groupMeasure").onclick();
+  await settle(ui);
+  $("clearLive").onclick();
+  $("selectAllLive").onclick();
+  finish(response());
+  await reading;
+  assert.equal($("groupReadings").textContent, "");
+  assert.equal($("groupMeasure").disabled, false);
+});

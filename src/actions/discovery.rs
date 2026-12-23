@@ -3,7 +3,7 @@ use super::{
     done,
     tools::{
         AndroidAction, AndroidImages, App, AvdName, CheckVm, CloneVm, Empty, NewAvd, NewX86Sim,
-        X86Action,
+        X86Action, X86List,
     },
     Device, Reply, Runner,
 };
@@ -105,8 +105,8 @@ impl Runner {
         Ok(doctor().into())
     }
 
-    pub(super) fn list_x86sim(&mut self, _: Empty) -> Result<Reply> {
-        Ok(x86sim::list_phones()?.into())
+    pub(super) fn list_x86sim(&mut self, options: X86List) -> Result<Reply> {
+        Ok(x86sim::list_phones(options.live.unwrap_or(false))?.into())
     }
 
     pub(super) fn create_x86sim(&mut self, a: NewX86Sim) -> Result<Reply> {

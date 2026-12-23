@@ -77,6 +77,31 @@ sends a command. Changing a display label must never change input rules.
 - Local sessions close their owned devices on shutdown. A joined client
   sends calls to the owner and leaves the owner's devices running.
 
+## Farm lifecycle and group operations
+
+- [Farm recipes](../src/fleet/matrix/farm/device.rs) use a single validated
+  launch configuration for estimation and execution. Every step is checked
+  against its intended engine before the first boot. The plan reads local
+  metadata and host counters. The launcher checks actual availability.
+- [The lease](../src/fleet/matrix/farm/lease.rs) reserves new names in one
+  operation. Regular calls, keep-awake edits, previews and the idle monitor
+  skip reserved workers. The [admission gate](../src/fleet/matrix/farm/admission.rs)
+  rechecks physical RAM and Windows commit before each boot. A worker
+  retains its reservation through shutdown. Tests may overlap. Boots never
+  overlap within a farm. An unconfirmed shutdown blocks further admissions.
+- A live group publishes successful devices together and transfers them to
+  the usual named sessions. Each has a fresh session number. Android writes
+  go to disposable overlays. x86Sim profiles remain independent and persistent.
+- [Group upload](../src/studio/http/upload.rs) pins the selected sessions,
+  checks platform compatibility, stages one bounded temporary file, and runs a
+  preflighted install matrix with at most two installers. Its file lifetime
+  covers the entire matrix. An error on one device never replays another install.
+- The [session list](../src/fleet/sessions.rs) normally reads metadata only.
+  An explicit `measure` map and Studio's `/profile` share the same per-fleet
+  sampler. Read counters with the fleet and device locks released and check
+  session numbers again before publishing the response. Attribute shared
+  pages proportionally. Leave missing counters unavailable.
+
 ## Edit Studio
 
 [The page template](../studio/index.html) lists the fragments in load order.

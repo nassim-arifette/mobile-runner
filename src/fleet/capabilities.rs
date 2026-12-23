@@ -13,7 +13,14 @@ pub(super) struct Capabilities {
 
 impl Capabilities {
     pub(super) fn new(engine: &'static str, serial: Option<&str>, guest: bool) -> Self {
-        let emulator = serial.is_some_and(crate::android::is_emulator_serial);
+        Self::for_device(
+            engine,
+            serial.is_some_and(crate::android::is_emulator_serial),
+            guest,
+        )
+    }
+
+    pub(super) fn for_device(engine: &'static str, emulator: bool, guest: bool) -> Self {
         let mut tools = vec!["screenshot", "tap", "swipe", "press_key", "stop"];
         let mut limits = Vec::new();
         let mut keys: &'static [&str] = &[];

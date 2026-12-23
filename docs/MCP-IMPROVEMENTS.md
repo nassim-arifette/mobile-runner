@@ -62,6 +62,64 @@ Use `check_x86sim` before troubleshooting boot. Review `diagnosis.failed_checks`
 
 **Preflight validates and then runs the steps.** It checks arguments and known platform restrictions for all targets before starting, then pins the observed sessions. It cannot predict an app's state or guarantee the driver will remain connected. Inspect `results` for each target's outcome. A failed `tap_and_observe` expectation stops that target's sequence. Use `only` to scope a step to selected targets.
 
+### Farm jobs and selective installs
+
+Use `run_matrix` for 1–64 unique target names. With live sessions, set `parallelism` to 1–8 to bound execution. Results keep the input order. A queued call pins the sessions it observes before dispatch. Include the session numbers from `sessions` to also guard against replacement since the last listing.
+
+For new devices, omit `sessions` and give one recipe per target in `farm.devices`. This example validates a live group and reads the current memory budget. Replace the AVD and phone names with installed test profiles.
+
+```json
+{
+  "name": "run_matrix",
+  "arguments": {
+    "targets": ["pixel-a", "pixel-b", "test-ios"],
+    "steps": [],
+    "parallelism": 1,
+    "farm": {
+      "plan_only": true,
+      "keep_running": true,
+      "reserve_mib": 768,
+      "devices": {
+        "pixel-a": {"avd": "MobileRunnerFarm35"},
+        "pixel-b": {"avd": "MobileRunnerFarm35", "options": {"memory_mb": 768}},
+        "test-ios": {"x86sim": "iPhone 17 Pro"}
+      }
+    }
+  }
+}
+```
+
+- A valid plan returns `ok` even if an individual `fits_now` is false or unknown. Each estimate is per job. It does not reserve RAM or check runtime availability. Discover Android templates with `devices` and power state with `list_x86sim` using `{"live":true}`. Live discovery can start WSL. The runner rechecks iOS power under the device lock.
+- `fits_now` checks each boot independently. `fits_live_group` estimates which jobs fit together in target order, allowing `retained_mib` for each already running guest. The runner rechecks the host before each actual start. A live group can be smaller if other applications need RAM.
+- Set `plan_only` to false to start. `keep_running` requires empty steps, width one, and no evidence or snapshot. Use `farm.started` and the successful rows with `session` and `kept_awake` as the live inventory. Stop each when finished. During startup, wait for the group reply before acting on rows with `farm_reserved`.
+- For temporary workers, omit both flags and provide steps. The runner validates all recipes and steps, starts workers one at a time, overlaps tests up to the requested width, then stops each guest. Read `boot_ms`, `stop_ms`, `farm.duration_ms` and `farm.peak_active`. Android always uses a disposable copy. x86Sim needs a unique powered-off profile and its writes persist.
+- Check every result. `FARM_LOW_MEMORY` means the target did not start. Free memory or reduce the guest size and submit only the jobs that did not start. `FARM_STOP_FAILED` blocks further admission until that call ends. Verify the device state before any new run. Do not retry an installation or action based only on a lost response.
+
+To check the cost of selected live sessions, pass their current session numbers to `sessions`. The usual list comes back with an extra `performance` object on just those rows. This works while a device is busy. A stale selection returns `SESSION_CHANGED`. Omit `measure` for cheap metadata polling.
+
+```json
+{"name":"sessions","arguments":{"measure":{"pixel-a":1,"pixel-b":2}}}
+```
+
+Sum `performance.resident.proportional_mib` where available. If absent, use `performance.memory_mib` only when `memory_kind` is `pss`. Count other rows as missing. A separate GPU helper can serve multiple phones. The [measurements](../PERFORMANCE.md#device-farm-measurements) explain why shared totals and guest RAM differ from physical memory usage.
+
+For one local APK on two selected live devices, supply the path once. Leave the other targets out. Use an IPA compatible with the target engine for iOS.
+
+```json
+{
+  "name": "run_matrix",
+  "arguments": {
+    "targets": ["pixel-a", "pixel-b"],
+    "sessions": {"pixel-a": 1, "pixel-b": 2},
+    "preflight": true,
+    "parallelism": 2,
+    "steps": [{"name": "install", "arguments": {"path": "/builds/counter.apk"}}]
+  }
+}
+```
+
+Studio's authenticated `POST /upload-group` accepts a raw file of up to 256 MiB with `X-Mobile-Ext: apk` or `ipa` and a JSON array of live session numbers in `X-Mobile-Sessions`. It validates the whole selection, stages one temporary file, and runs an installation matrix with at most two installers. Mixed incompatible targets, stale sessions and duplicates are rejected. The existing `/upload` remains single-device only.
+
 ### Recover from a failed call
 
 When `isError` is true, read `structuredContent.error` on modern clients. It carries `code`, `target`, `phase`, `effect` and `retryable`. The text contains the human-readable detail. The effect refers to the requested operation.

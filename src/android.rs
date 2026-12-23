@@ -16,6 +16,7 @@ pub use avd::{
     running_avds, BootOptions, DeviceInfo,
 };
 pub use boot::boot_parallelism;
+pub(crate) use boot::guest_mib;
 use console::Console;
 pub(crate) use input::{validate_text, KEY_NAMES};
 pub use readiness::Readiness;
@@ -44,7 +45,7 @@ pub fn emulator() -> Command {
     Command::new(sdk_tool("emulator", "emulator"))
 }
 
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && !s.starts_with('-')

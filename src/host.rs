@@ -16,6 +16,17 @@ pub(super) struct Memory {
     commit_available_mib: Option<u64>,
 }
 
+impl Memory {
+    /// Either exhausted physical memory or exhausted Windows commit can
+    /// prevent a guest from starting. Never substitute total machine RAM.
+    pub(crate) fn headroom_mib(&self) -> Option<u64> {
+        self.available_mib
+            .into_iter()
+            .chain(self.commit_available_mib)
+            .min()
+    }
+}
+
 /// Every branch compiles on every host, so each parser is type-checked and
 /// tested everywhere.
 pub(super) fn memory() -> Memory {
@@ -154,6 +165,20 @@ fn parse_vm_stat(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headroom_uses_the_tightest_known_budget() {
+        let mut memory = Memory::default();
+        assert_eq!(memory.headroom_mib(), None);
+        memory.available_mib = Some(4096);
+        assert_eq!(memory.headroom_mib(), Some(4096));
+        memory.commit_available_mib = Some(2048);
+        assert_eq!(memory.headroom_mib(), Some(2048));
+        memory.available_mib = Some(0);
+        assert_eq!(memory.headroom_mib(), Some(0));
+        memory.available_mib = None;
+        assert_eq!(memory.headroom_mib(), Some(2048));
+    }
 
     #[test]
     fn host_memory_parsers_read_linux_and_macos_formats() {

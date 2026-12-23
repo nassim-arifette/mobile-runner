@@ -38,7 +38,7 @@ function summarizeGroupMemory(samples) {
         helpers++;
       } else unknown++;
     }
-    lines.push(sample.target + " · " + perfMibText(part) + " proportional");
+    lines.push(sample.target + " · " + perfMibText(part) + " proportional" + perfPageText(sample));
   }
   const header = [];
   if (measured) {
@@ -50,8 +50,14 @@ function summarizeGroupMemory(samples) {
     if (unknown) header.push("GPU helper sharing unknown for " + devicesText(unknown) + ".");
     header.push("Device totals exclude separate GPU helpers. Other processes can also share these pages.");
   }
+  const complete = (key) => samples.length && samples.every((s) => s.state === "ready" && s[key] !== null)
+    ? samples.reduce((sum, s) => sum + s[key], 0) : null;
+  if (samples.some((s) => s.ksm !== null))
+    header.push("Linux can merge identical pages within one device. KSM totals include repeated mappings.");
   return {
     text: [...header, ...lines].join("\n"),
+    ksm: complete("ksm"),
+    swap: complete("swap"),
     cost: measured === samples.length ? cost : null,
     private: split === samples.length ? exclusive : null,
   };
@@ -82,6 +88,10 @@ function compareGroupMemory(before, after) {
     lines.push("Private " + change(before.private, after.private),
       "Share of common pages " + change(before.cost - before.private, after.cost - after.private));
   }
+  if (before.ksm !== null && after.ksm !== null)
+    lines.push("KSM mappings counted in full " + change(before.ksm, after.ksm));
+  if (before.swap !== null && after.swap !== null)
+    lines.push("Proportional swap " + change(before.swap, after.swap));
   lines.push("Other activity can affect these readings. Separate GPU helpers are excluded.");
   return lines.join("\n");
 }

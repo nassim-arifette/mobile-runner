@@ -109,6 +109,8 @@ struct Rollup {
     private: u64,
     shared: u64,
     pss: u64,
+    ksm: Option<u64>,
+    swap_pss: Option<u64>,
 }
 
 #[cfg(any(windows, test))]
@@ -127,6 +129,7 @@ impl Rollup {
             shared_mib: self.shared as f64 / 1024.,
             proportional_mib,
         });
+        reading.pages = crate::profile::PageMetrics::from_kib(self.ksm, self.swap_pss);
         reading.memory_kind = Some("pss");
         reading.memory_mib = Some(proportional_mib);
         reading.processes = Some(self.processes);
@@ -148,6 +151,8 @@ mod tests {
                 pss,
                 private: 1024,
                 shared: 2048,
+                ksm: None,
+                swap_pss: None,
             }
             .apply(&mut reading);
             assert!(reading.resident.is_none());
@@ -158,6 +163,8 @@ mod tests {
             pss: 2048,
             private: 1024,
             shared: 2048,
+            ksm: Some(512),
+            swap_pss: Some(3072),
         }
         .apply(&mut reading);
         let details = reading.resident.unwrap();
@@ -166,5 +173,8 @@ mod tests {
         assert_eq!(details.proportional_mib, 2.);
         assert_eq!(reading.memory_mib, Some(2.));
         assert_eq!(reading.gpu_helper_mib, Some(7.));
+        let json = serde_json::to_value(&reading).unwrap();
+        assert_eq!(json["ksm_mapped_mib"], 0.5);
+        assert_eq!(json["swap_pss_mib"], 3.0);
     }
 }

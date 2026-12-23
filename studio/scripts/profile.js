@@ -42,6 +42,8 @@ function perfReading(data) {
     private: num(data.resident?.private_mib),
     shared: num(data.resident?.shared_mib),
     proportional: num(data.resident?.proportional_mib),
+    ksm: num(data.ksm_mapped_mib),
+    swap: num(data.swap_pss_mib),
     gpu: num(data.gpu_helper_mib),
     sharedBy: count(data.gpu_shared_by),
     processes: count(data.processes),
@@ -54,6 +56,14 @@ function perfCpuText(pct) {
 function perfMibText(mib) {
   if (mib === null) return "–";
   return mib < 1024 ? Math.round(mib) + " MiB" : (mib / 1024).toFixed(mib < 10240 ? 2 : 1) + " GiB";
+}
+// Linux reports merged mappings in full for every process, even when
+// several processes in a single guest use the same physical page.
+function perfPageText(s) {
+  let text = "";
+  if (s.ksm !== null) text += " · " + perfMibText(s.ksm) + " KSM mappings (counted in full)";
+  if (s.swap !== null) text += " · " + perfMibText(s.swap) + " proportional swap";
+  return text;
 }
 function perfReset(target) {
   perf.seq++;
@@ -261,7 +271,7 @@ function paintPerf() {
     sharing.hidden = s.private === null || s.shared === null || s.proportional === null;
     sharing.textContent = sharing.hidden ? "" :
       perfMibText(s.private) + " private · " + perfMibText(s.shared) + " shared · " +
-      perfMibText(s.proportional) + " proportional" + (s.kind === "working_set" ? " (estimate)" : "");
+      perfMibText(s.proportional) + " proportional" + (s.kind === "working_set" ? " (estimate)" : "") + perfPageText(s);
     sharing.title = "Shared pages can include system libraries. The proportional cost divides each page among its users.";
     const gpu = s.gpu !== null;
     $("perfGpu").hidden = !gpu;

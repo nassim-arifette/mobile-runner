@@ -111,6 +111,8 @@ To check the cost of selected live sessions, pass their current session numbers 
 
 Sum `performance.resident.proportional_mib` where available. If absent, use `performance.memory_mib` only when `memory_kind` is `pss`. Count other rows as missing. A separate GPU helper can serve multiple phones. The [measurements](../PERFORMANCE.md#device-farm-measurements) explain why shared totals and guest RAM differ from physical memory usage.
 
+Linux and WSL may also report `performance.ksm_mapped_mib` and `performance.swap_pss_mib`. Each field requires coverage of the entire measured process tree. KSM counts merged mappings at their full size, including duplicates within a device. Swap PSS apportions swapped pages separately. Keep both out of the resident total. A missing field means unavailable.
+
 For one local APK on two selected live devices, supply the path once. Leave the other targets out. Use an IPA compatible with the target engine for iOS.
 
 ```json

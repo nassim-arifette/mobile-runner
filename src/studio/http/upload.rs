@@ -10,7 +10,10 @@ use std::{collections::BTreeMap, io::Read};
 const LIMIT: usize = 256 * 1024 * 1024;
 
 pub(super) enum Upload {
-    Single(String),
+    Single {
+        target: String,
+        session: Option<u64>,
+    },
     Selected(Value),
 }
 
@@ -25,9 +28,11 @@ impl Upload {
         );
         ensure!(!body::exceeds(req, LIMIT), "upload exceeds 256 MiB");
         let ids = header(req, "X-Mobile-Sessions");
+        let pin = header(req, "X-Mobile-Session");
         let upload = if group {
             ensure!(
-                header(req, "X-Mobile-Target-Uri").is_none()
+                pin.is_none()
+                    && header(req, "X-Mobile-Target-Uri").is_none()
                     && header(req, "X-Mobile-Target").is_none(),
                 "Use session numbers only for group uploads"
             );
@@ -43,7 +48,22 @@ impl Upload {
             if !crate::fleet::valid_target(&target) {
                 return Err(crate::tool_error::invalid("invalid target name"));
             }
-            Self::Single(target)
+            let session = pin
+                .map(|value| {
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| *n != 0)
+                        .context("Invalid upload session")
+                })
+                .transpose()?;
+            if let Some(id) = session {
+                ensure!(
+                    fleet.session_id(&target) == Some(id),
+                    "Session changed. Refresh the selection before installing"
+                );
+            }
+            Self::Single { target, session }
         };
         Ok((upload, ext))
     }
@@ -89,7 +109,7 @@ impl Upload {
 
     pub(super) fn info(&self, ext: &str) -> Info {
         match self {
-            Self::Single(target) => Info::upload(target, ext),
+            Self::Single { target, .. } => Info::upload(target, ext),
             Self::Selected(args) => {
                 let mut info = Info::new("run_matrix", args);
                 info.summary = format!(
@@ -118,7 +138,13 @@ impl Upload {
         let tmp = tmp.into_temp_path();
         let path = tmp.to_str().context("Upload path is not valid UTF-8")?;
         match self {
-            Self::Single(target) => fleet.call("install", json!({"target":target, "path":path})),
+            Self::Single { target, session } => {
+                let mut args = json!({"target":target, "path":path});
+                if let Some(id) = session {
+                    args["session"] = json!(id);
+                }
+                fleet.call("install", args)
+            }
             Self::Selected(mut args) => {
                 args["steps"][0]["arguments"]["path"] = json!(path);
                 fleet.call("run_matrix", args)

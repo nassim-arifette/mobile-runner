@@ -53,7 +53,8 @@ def serve():
     changing = False
     status_file = Path.home() / "input_status.json"
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
-    wave2 = (Path.home() / "wave2").is_file()
+    m2 = Path.home() / "single-phone-status"
+    wave2 = (Path.home() / "wave2").is_file() or m2.exists()
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
     for line in sys.stdin:
@@ -70,6 +71,8 @@ def serve():
                 result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
             if wave2:
                 result["capabilities"]["experimental"]["mobileRunnerWave2"] = True
+            if m2.exists():
+                result["capabilities"]["experimental"]["mobileRunnerM2"] = True
         elif method == "notifications/initialized":
             assert "id" not in req
             initialized = True
@@ -120,6 +123,16 @@ def serve():
             elif name == "sim_pairs":
                 data = {"pairs": [dict(active=True, together=True, phone={"name": "qa"},
                                        watch={"name": "Watch λ"})]}
+            elif name == "phone_status":
+                assert m2.exists() and args == {"phone": "qa", "sample_cpu": False}
+                if m2.read_text() == "unsupported":
+                    text, error = "tool unavailable", True
+                elif m2.read_text() == "wrong":
+                    data = {"phones": [phone("busy", "running")]}
+                else:
+                    data = {"phones": [phone("qa", state)]}
+                    if state == "starting":
+                        state = "running"
             elif name == "phones_list":
                 assert args == {} or (wave2 and args == {"sample_cpu": False})
                 if state == "starting" and interrupted.exists():
@@ -166,9 +179,24 @@ def serve():
                     text, error = "no .app or .xcarchive in it", True
                 else:
                     data = dict(phone=target, installed={"bundle_id": "org.example.demo"})
+            elif name == "app_state":
+                busy = Path.home() / "after-install"
+                assert busy.exists() and args["bundle_id"] == "org.example.demo"
+                data = dict(phone=target, apps=[dict(bundle_id=args["bundle_id"], installed=True,
+                                                     running=busy.read_text() == "running")])
             elif name == "app_launch":
                 assert args.get("after") == "none"
-                if args["bundle_id"] == "org.example.crash":
+                busy = Path.home() / "after-install"
+                denied = Path.home() / "denied"
+                if busy.exists() and not denied.exists():
+                    denied.touch()
+                    text = ("launch org.example.demo: An error was encountered processing the command "
+                            "(domain=FBSOpenApplicationServiceErrorDomain, code=1): "
+                            "The request was denied by service delegate (SBMainWorkspace) for reason: "
+                            'Busy ("Application "org.example.demo" is installing or uninstalling, '
+                            'and cannot be launched").')
+                    error = True
+                elif args["bundle_id"] == "org.example.crash":
                     text, error = "App exited during launch", True
                 elif args["bundle_id"] == "org.example.slow":
                     time.sleep(21)  # Longer than the normal input RPC deadline.
@@ -335,6 +363,25 @@ class X86SimTest(unittest.TestCase):
                          ["initialize", "notifications/initialized", "host_check", "phones_list"])
         self.assertEqual(self.value("sessions"), [])
 
+    def test_explicit_install_denial_requires_a_fresh_stopped_app_before_launch(self):
+        path = self.root / "example.ipa"
+        path.write_bytes(b"fixture")
+        self.ok("start_ios", x86sim="busy")
+        for status in ("stopped", "running", "no-install"):
+            (self.root / "after-install").write_text(status)
+            (self.root / "denied").unlink(missing_ok=True)
+            index = len(self.calls())
+            if status != "no-install":
+                self.ok("install", path=str(path))
+            response = self.client.tool("launch", id="org.example.demo")
+            self.assertEqual(bool(response.get("isError")), status != "stopped", response)
+            expected = ["app_launch"] if status == "no-install" else [
+                "app_install", "app_launch", "app_state"]
+            if status == "stopped":
+                expected.append("app_launch")
+            self.assertEqual([name for _, name, _ in self.calls()[index:]], expected)
+        self.ok("stop")
+
     def test_logs_remember_failed_launch_and_never_relaunch(self):
         self.ok("start_ios", x86sim="busy")
         self.assertTrue(self.client.tool("device_logs", lines=2)["isError"])
@@ -435,6 +482,11 @@ class X86SimTest(unittest.TestCase):
         self.ok("start_ios", target="right", x86sim="qa")
         with self.assertRaises(urllib.error.HTTPError):
             upload([ids["left"], ids["right"]])
+        request = urllib.request.Request(base + "/upload", b"fixture", headers={
+            "X-Mobile-Token": token, "X-Mobile-Ext": "ipa", "X-Mobile-Target-Uri": "right",
+            "X-Mobile-Session": str(ids["right"])})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(request, timeout=10)
         self.assertEqual(len(installs()), 3)
         self.ok("stop", target="right")
         self.ok("stop", target="left")
@@ -487,6 +539,23 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([args for _, name, args in self.calls() if name == "app_install"],
                          [{"phone": "busy", "path": path} for path in paths])
 
+    def test_owned_boot_admits_by_inventory_then_reads_only_its_phone(self):
+        (self.root / "single-phone-status").touch()
+        self.ok("start_ios", x86sim="qa")
+        self.ok("stop")
+        self.assertEqual([name for _, name, _ in self.calls()][2:],
+                         ["phones_list", "sim_start", "phone_status", "phone_status", "sim_stop"])
+
+    def test_incompatible_single_phone_reads_fall_back_once_without_restarting(self):
+        for response in ("unsupported", "wrong"):
+            (self.root / "single-phone-status").write_text(response)
+            before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+            self.ok("start_ios", x86sim="qa")
+            self.ok("stop")
+            self.assertEqual([name for _, name, _ in self.calls()[before + 2:]],
+                             ["phones_list", "sim_start", "phone_status", "phones_list",
+                              "phones_list", "sim_stop"])
+
     def test_bootwatch_can_reregister_once_with_no_extra_start(self):
         (self.root / "input_status.json").write_text(json.dumps({"qa": [
             {"state": "off"}, {"state": "off"}, {"state": "starting", "home": False},
@@ -504,6 +573,13 @@ class X86SimTest(unittest.TestCase):
         self.assertNotEqual(calls[0][0], calls[1][0])
         self.assertFalse((self.root / "qa-started").exists())
         self.assertEqual(self.value("sessions"), [])
+
+    def test_replaced_profile_on_a_healthy_channel_is_not_adopted_or_stopped(self):
+        replaced = {"id": "different-profile"}
+        (self.root / "input_status.json").write_text(json.dumps({"qa": [replaced, replaced]}))
+        self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
+        self.assertEqual(self.value("sessions"), [])
+        self.assertFalse(any(action == "sim_stop" for _, action, _ in self.calls()))
 
     def test_disconnected_boot_never_stops_a_replacement(self):
         (self.root / "interrupted-boot").write_text("replacement")

@@ -6,7 +6,10 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct PreviewSupport {
@@ -14,12 +17,29 @@ pub(super) struct PreviewSupport {
     pub(super) if_none_match: bool,
 }
 
+/// A tool explicitly returned isError. Transport failures and missing
+/// responses must always stay distinguishable from a remote refusal.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    pub(super) name: String,
+    pub(super) reason: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "x86Sim {}: {}", self.name, self.reason)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 pub(super) struct Mcp {
     pub(super) rpc: Rpc,
     install: Installation,
     pub(super) version: Value,
     pub(super) exact_tap: bool,
     pub(super) wave2: bool,
+    single_status: bool,
     preview: Option<PreviewSupport>,
 }
 impl Mcp {
@@ -61,20 +81,23 @@ impl Mcp {
     }
 
     pub(super) fn open() -> Result<Self> {
-        Self::open_session(false)
+        Self::connect(LinuxEngine::X86Sim.resolve()?, None)
     }
 
     pub(super) fn open_session(low_ram: bool) -> Result<Self> {
-        Self::connect(LinuxEngine::X86Sim.resolve()?, low_ram)
+        Self::connect(LinuxEngine::X86Sim.resolve()?, Some(low_ram))
     }
 
     pub(super) fn cleanup_connection(&self) -> Result<Self> {
         // Never follow a launcher registration change on a cleanup path.
-        Self::connect(self.install.clone(), false)
+        Self::connect(self.install.clone(), None)
     }
 
-    fn connect(install: Installation, low_ram: bool) -> Result<Self> {
-        let mut cmd = install.x86sim_session_command(low_ram)?;
+    fn connect(install: Installation, low_ram: Option<bool>) -> Result<Self> {
+        let mut cmd = match low_ram {
+            Some(low) => install.x86sim_session_command(low)?,
+            None => install.x86sim_command()?,
+        };
         cmd.arg("mcp");
         let mut client =
             Rpc::spawn(cmd).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
@@ -97,6 +120,7 @@ impl Mcp {
             version: hello["serverInfo"]["version"].clone(),
             exact_tap: hello["capabilities"]["experimental"]["mobileRunnerExactTap"] == true,
             wave2: hello["capabilities"]["experimental"]["mobileRunnerWave2"] == true,
+            single_status: hello["capabilities"]["experimental"]["mobileRunnerM2"] == true,
             preview: None,
         })
     }
@@ -107,10 +131,11 @@ impl Mcp {
             .request("tools/call", json!({"name":name,"arguments":args}), timeout)
             .with_context(|| format!("x86Sim {name}"))?;
         if result["isError"] == true {
-            bail!(
-                "x86Sim {name}: {}",
-                diagnostic(&result["content"][0]["text"])
-            );
+            return Err(Refusal {
+                name: name.into(),
+                reason: diagnostic(&result["content"][0]["text"]),
+            }
+            .into());
         }
         ensure!(
             result["content"].is_array() || result["structuredContent"].is_object(),
@@ -144,6 +169,41 @@ impl Mcp {
 
     pub(super) fn app_path(&self, path: &Path) -> Result<String> {
         build::app_path(path, self.install.distro.as_deref())
+    }
+
+    /// Check all aliases on admission. While an owned device is booting,
+    /// avoid surveying the whole farm on launchers with per-phone status.
+    /// A rejected optional read can fall back once on a healthy channel.
+    pub(super) fn boot_phones(
+        &mut self,
+        phone: &str,
+        profile: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let Some(id) = profile.filter(|id| self.single_status && !id.is_empty()) else {
+            return self.phones(timeout, false);
+        };
+        let started = Instant::now();
+        match self.call(
+            "phone_status",
+            json!({"phone":phone,"sample_cpu":false}),
+            timeout,
+        ) {
+            Ok(mut result) => {
+                let data = result["structuredContent"].take();
+                if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
+                    if row["name"] == phone && row["id"] == id {
+                        return Ok(data);
+                    }
+                }
+            }
+            Err(error) if self.rpc.disconnected() => return Err(error),
+            Err(_) => {}
+        }
+        self.single_status = false;
+        let left = timeout.saturating_sub(started.elapsed());
+        ensure!(!left.is_zero(), "x86Sim status deadline exceeded");
+        self.phones(left, false)
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {

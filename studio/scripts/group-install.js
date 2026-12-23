@@ -5,8 +5,8 @@ function liveSelection() {
   const members = [...$("matrixTargets").querySelectorAll("input")].filter((i) => i.checked);
   const sessions = members.map((i) => Number(i.dataset.session));
   const targets = members.map((i) => i.value);
-  const ext = members.every((i) => i.dataset.engine === "Android") ? "apk"
-    : members.every((i) => ["x86Sim", "vphone"].includes(i.dataset.engine)) ? "ipa" : "";
+  const kind = uploadExtension(members[0]?.dataset.engine);
+  const ext = members.every((i) => uploadExtension(i.dataset.engine) === kind) ? kind : "";
   const pinned = !!members.length && members.length <= 64 && members.every((i, j) => {
     const card = cards.get(i.value);
     return Number.isSafeInteger(sessions[j]) && sessions[j] > 0 &&
@@ -34,15 +34,20 @@ function renderGroupInstall(selection = liveSelection()) {
   $("groupHint").textContent = reason || "Upload once. Each device installs its own copy and keeps its own app data.";
 }
 
-function openGroupInstaller() {
+function openGroupInstaller(source) {
   if (matrixBusy || farmState.launching) return;
-  if (!groupUploading) {
-    if (!$("matrixDialog").open) prepareTestForm();
-    else if (farmState.enabled) setFarmMode(false);
-    showTestTab("test");
-    setTestView("form");
+  if (source && !groupUploading) {
+    if (cards.get(source.target) !== source) return;
+    testDevice(source.target, source.session);
+  } else {
+    if (!groupUploading) {
+      if (!$("matrixDialog").open) prepareTestForm();
+      if (farmState.enabled) setFarmMode(false);
+      showTestTab("test");
+      setTestView("form");
+    }
+    openTestPanel();
   }
-  openTestPanel();
   $("groupInstall").open = true;
   $("groupBuild").focus();
 }

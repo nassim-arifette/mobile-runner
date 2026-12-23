@@ -70,11 +70,11 @@ function reloadShortcut() {
   if (c.testing) return notify("A test is running on " + displayName(c) + ".");
   return c.reload();
 }
-// Files dropped anywhere but an Android or iPhone VM screen would make the
+// Files dropped outside a compatible device screen would make the
 // browser open them in place of Studio. Cards that accept files cancel
 // dragover themselves; everything else refuses the drop.
 // While files are dragged over the page, devices that can install them
-// light up (an .apk: Android, an .ipa: iPhone VMs) and the others dim.
+// light up (APK for Android, IPA for x86Sim and iPhone VMs) and the others dim.
 // Before the drop browsers tell only the MIME type, so an unknown type
 // lights up both. dragover repeats during a drag; a short timer clears
 // the state when the drag leaves the window or ends.
@@ -110,7 +110,7 @@ document.addEventListener("drop", (e) => {
   setDragKind("");
   if (e.defaultPrevented) return;
   e.preventDefault();
-  if (e.dataTransfer?.files?.length) notify("Drop the file on an Android or iPhone VM screen to install it.");
+  if (e.dataTransfer?.files?.length) notify("Drop the file on an Android, x86Sim or iPhone VM screen to install it.");
 });
 function closeActions() {
   const menu = document.querySelector(".action-list:not([hidden])");

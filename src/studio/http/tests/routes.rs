@@ -416,6 +416,17 @@ fn group_upload_never_falls_back_to_main() {
         400
     );
     assert_eq!(send("/upload", &[auth, selection]).0, 400);
+    for id in ["0", "-1", "unknown"] {
+        assert_eq!(send("/upload", &[auth, ("X-Mobile-Session", id)]).0, 400);
+    }
+    assert_eq!(
+        send(
+            "/upload-group",
+            &[auth, selection, ("X-Mobile-Session", "3")]
+        )
+        .0,
+        400
+    );
 }
 
 #[test]

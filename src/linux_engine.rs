@@ -22,12 +22,16 @@ impl Installation {
     /// Keep the optimization profile specific to the selected x86Sim launcher.
     /// WSL does not inherit arbitrary Windows environment variables.
     pub fn x86sim_command(&self) -> Result<Command> {
-        self.x86sim_session_command(false)
+        self.x86sim_profile(None)
     }
 
     /// Only a new device session gets memory hints. Discovery, setup, profiling
     /// and the native CLI must not inherit another session's boot settings.
     pub fn x86sim_session_command(&self, low_ram: bool) -> Result<Command> {
+        self.x86sim_profile(Some(low_ram))
+    }
+
+    fn x86sim_profile(&self, session: Option<bool>) -> Result<Command> {
         let profile = match env::var("X86SIM_MOBILE_RUNNER").as_deref() {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
@@ -38,7 +42,18 @@ impl Installation {
         if let Some(enabled) = profile {
             vars.push(("X86SIM_MOBILE_RUNNER", if enabled { "1" } else { "0" }));
         }
-        if low_ram {
+        if session.is_some() {
+            // In the experimental launcher, daemon substitution can stall
+            // SpringBoard before first use or leave FrontBoard unresponsive.
+            // Keep the installed iOS services unless the caller opts in.
+            let stub = match env::var("X86SIM_SIMSTUBD").as_deref() {
+                Ok("1") => "1",
+                Err(env::VarError::NotPresent) | Ok("0") => "0",
+                _ => anyhow::bail!("X86SIM_SIMSTUBD must be 0 or 1"),
+            };
+            vars.push(("X86SIM_SIMSTUBD", stub));
+        }
+        if session == Some(true) {
             // Charge early readahead to the same scope as the phone so the
             // launcher's post-boot reclaim also covers the prefetched files.
             // MemoryHigh is a soft target. Keep the existing hard limit.
@@ -280,6 +295,25 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(settings(&low), expected);
         assert!(settings(&regular).is_empty());
+        let stub = |cmd: &Command| {
+            #[cfg(windows)]
+            let value = cmd
+                .get_args()
+                .find_map(|s| s.to_str()?.strip_prefix("X86SIM_SIMSTUBD="));
+            #[cfg(not(windows))]
+            let value = cmd.get_envs().find_map(|(k, v)| {
+                if k == "X86SIM_SIMSTUBD" {
+                    v?.to_str()
+                } else {
+                    None
+                }
+            });
+            value.map(str::to_owned)
+        };
+        let expected = Some(env::var("X86SIM_SIMSTUBD").unwrap_or_else(|_| "0".into()));
+        assert_eq!(stub(&low), expected);
+        assert_eq!(stub(&install.x86sim_session_command(false)?), expected);
+        assert_eq!(stub(&regular), None);
         #[cfg(windows)]
         {
             let args: Vec<_> = low.get_args().collect();

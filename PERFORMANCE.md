@@ -62,6 +62,19 @@ x86Sim discovery and statistics connections close after 30 seconds without
 a query. The next read opens a fresh connection. This cleanup does not close
 active device sessions or native controls.
 
+For x86Sim, the first boot check verifies the entire device list and name
+aliases. On launchers advertising `mobileRunnerM2`, subsequent checks for a
+device we started can read just that profile with `phone_status`. If this
+optional query is rejected, the session uses the full inventory again.
+Long starts back off from a 100 ms delay between checks to one second.
+
+On this PC the experimental service substitute could stall startup or leave
+FrontBoard unresponsive even after the home screen appeared. Mobile Runner
+starts x86Sim with the normal iOS services by default. Set
+`X86SIM_SIMSTUBD=1` in the runner environment to opt into the experimental
+substitute on builds that support it. This does not edit the installed
+launcher, the device feature preset or the WSL configuration.
+
 ## Device farm measurements
 
 On 22 December 2026 we tested a 16 GiB Windows PC with WHPX. These are
@@ -112,19 +125,21 @@ from this workload cannot predict how much memory a large application needs.
 
 ### Selective installation and shared RAM
 
-On three clean Android 15 ATDs, one 8,527-byte APK upload installed the app
-on guests 1 and 3 in 3.075 s. ADB package checks returned absent on all three
-before the upload, then present, absent, present. A tap on guest 1 left the
-counter on guest 3 unchanged. Both recipients completed 51 taps and the
-runner released all three sessions. An uploaded file is temporary. Each
-Android guest has its own writable layer and application data.
+In each run we sent one 8,527-byte APK to Studio and selected guests 1
+and 3. ADB package checks returned absent on all three clean ATDs before
+the upload, then present, absent, present. A tap on guest 1 left the
+counter on guest 3 unchanged. Both recipients completed 51 taps. The
+runner released all three sessions.
 
-The three active emulator process trees reported 2,979 MiB private and
-213 MiB of shared mappings counted at full size, or 3,009 MiB in total
-after assigning each process its share of common pages. The two recipients
-accounted for about 2,011 MiB of that estimate. These pages can also be
-mapped by unrelated processes. The measurements cannot establish which
-pages belong to the APK or how much RAM a second installation saved.
+| Three live guests | Upload and install | Private | Shared mappings counted in full | Proportional total | Recipients only |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Android 15 ATD, 640 MiB each | 3.075 s | 2,979 MiB | 214 MiB | 3,009 MiB | 2,011 MiB |
+| Android 11 ATD, 512 MiB each | 2.767 s | 2,069 MiB | 216 MiB | 2,100 MiB | 1,406 MiB |
+
+The proportional total assigns each process a fraction of the pages it shares.
+Other processes outside the group can also map these pages. These readings
+cannot establish which pages belong to the APK or how much RAM a second
+installation saved. The two runs use different OS images and guest sizes.
 
 - **Windows** reads working-set page flags for each owned process on demand.
   A shareable page counts as shared only when at least two processes map it.

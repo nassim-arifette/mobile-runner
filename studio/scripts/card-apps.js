@@ -6,11 +6,16 @@ const CARD_INSTALL_LABELS = {
   Appium: "Path on Appium server",
 };
 
+function uploadExtension(engine) {
+  if (engine === "Android") return "apk";
+  return ["vphone", "x86Sim"].includes(engine) ? "ipa" : "";
+}
+
 function attachCardUpload(c, { testBlocked, setNote, redraw, lockDuringTest, addAction }, onUpload) {
   const { el, engine, target } = c;
   const isAndroid = engine === "Android";
   // A file drag over the page lights up compatible devices.
-  const accepts = isAndroid ? "apk" : engine === "vphone" ? "ipa" : "";
+  const accepts = uploadExtension(engine);
   if (accepts) el.classList.add("accepts-" + accepts);
   el.querySelector(".drop-veil").textContent = accepts ? "Drop an ." + accepts + " to install" : "";
   el.ondragover = (e) => {
@@ -26,8 +31,9 @@ function attachCardUpload(c, { testBlocked, setNote, redraw, lockDuringTest, add
     if (testBlocked()) return;
     const ext = (file.name.split(".").pop() || "").toLowerCase();
     if (ext !== accepts) {
-      const other = ext === "apk" ? "An .apk installs on Android only. " : ext === "ipa" ? "An .ipa installs on an iPhone VM only. " : "";
-      setNote(other + verb + " an ." + accepts + " file to install it on this " + (isAndroid ? "Android device." : "iPhone VM."), true);
+      const other = ext === "apk" ? "An .apk installs on Android only. " : ext === "ipa" ? "Use an .ipa on x86Sim or an iPhone VM. " : "";
+      const device = isAndroid ? "Android device" : engine === "vphone" ? "iPhone VM" : "x86Sim device";
+      setNote(other + verb + " an ." + accepts + " file to install it on this " + device + ".", true);
       return;
     }
     setNote("Installing " + file.name + "…");
@@ -41,6 +47,7 @@ function attachCardUpload(c, { testBlocked, setNote, redraw, lockDuringTest, add
         // could reach "pixel-1").
         headers: {
           "X-Mobile-Target-Uri": encodeURIComponent(target),
+          ...(Number.isSafeInteger(c.session) && c.session > 0 ? { "X-Mobile-Session": String(c.session) } : {}),
           ...(/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(target) ? { "X-Mobile-Target": target } : {}),
           "X-Mobile-Ext": ext,
         },
@@ -59,7 +66,7 @@ function attachCardUpload(c, { testBlocked, setNote, redraw, lockDuringTest, add
     el.classList.remove("drop-hover");
     setDragKind("");
     if (!accepts) {
-      setNote("Dropping a file installs it on Android and iPhone VM screens only.", true);
+      setNote("Drop a file on an Android, x86Sim or iPhone VM screen to install it.", true);
       return;
     }
     const file = e.dataTransfer?.files?.[0];
@@ -78,6 +85,9 @@ function attachCardUpload(c, { testBlocked, setNote, redraw, lockDuringTest, add
     };
     el.append(picker);
     lockDuringTest(addAction("upload", "Install from file…", () => testBlocked() || picker.click()));
+    lockDuringTest(addAction("upload", "Install on selected devices…", () => {
+      if (!testBlocked()) openGroupInstaller(c);
+    }));
   }
   return accepts;
 }

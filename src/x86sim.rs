@@ -1,6 +1,7 @@
 //! x86Sim, over a single local MCP stdio connection per session.
 //! See tools/launcher/core/src/bin/mcp_parts/mod.rs and docs/JSON.md upstream.
 
+mod apps;
 mod boot;
 mod build;
 mod catalog;
@@ -23,7 +24,6 @@ use mcp::Mcp;
 use serde_json::{json, Value};
 use std::{
     fs::File,
-    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -65,7 +65,7 @@ pub struct X86Sim {
     started: Option<boot::Started>,
     // Preserve the standby state of an attached device on detach.
     restore_paused: Option<bool>,
-    last_launch: Option<String>,
+    apps: apps::AppSession,
     // A hint for choosing the next read. Never save a tap target or UI data.
     tap_release: Option<Instant>,
     _lock: File,
@@ -214,48 +214,6 @@ impl X86Sim {
         args["after"] = json!("none");
         self.call(name, args, RPC_TIMEOUT)?;
         Ok(())
-    }
-
-    pub fn install(&mut self, path: &Path) -> Result<()> {
-        self.call(
-            "app_install",
-            json!({"path":self.client.app_path(path)?}),
-            Duration::from_secs(180),
-        )?;
-        Ok(())
-    }
-
-    pub fn launch(&mut self, id: &str) -> Result<()> {
-        ensure!(!id.trim().is_empty(), "bundle id required");
-        // A crash during startup is reported as an app_launch failure. Keep
-        // that bundle available for diagnostics without launching it again.
-        self.last_launch = Some(id.to_owned());
-        // x86Sim's simctl bridge can wait 50s for a launch, 120s for a
-        // restarted SpringBoard and another 50s for its reply, then check
-        // the PID and watch for crashes. A short RPC timeout kills the MCP
-        // session, losing access to the result and logs. Send only once.
-        self.call(
-            "app_launch",
-            json!({"bundle_id":id, "after":"none"}),
-            Duration::from_secs(300),
-        )?;
-        Ok(())
-    }
-
-    pub fn logs(&mut self, lines: u16) -> Result<String> {
-        let id = self
-            .last_launch
-            .as_deref()
-            .context("no x86Sim launch request in this session to identify the app for logs")?;
-        let lines = lines.clamp(1, 1000);
-        let args =
-            json!({"bundle_id":id,"lines":lines,"translator":lines.min(20),"relaunch":false});
-        let reply = self.call("app_logs", args, RPC_TIMEOUT)?;
-        let log = reply["structuredContent"]["log"]
-            .as_str()
-            .context("missing x86Sim app log")?;
-        // recent_logs bounds the combined translator, crash and app output.
-        Ok(log.to_owned())
     }
 
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {

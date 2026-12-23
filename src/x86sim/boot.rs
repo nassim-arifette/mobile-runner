@@ -13,7 +13,16 @@ use std::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const REGISTRATION_GRACE: Duration = Duration::from_secs(10);
-const BOOT_POLL: Duration = Duration::from_millis(100);
+// Preserve quick readiness for warm phones. Long cold starts should not
+// spend hundreds of host surveys waiting for SpringBoard.
+fn poll_delay(elapsed: Duration) -> Duration {
+    Duration::from_millis(match elapsed.as_secs() {
+        0..=1 => 100,
+        2..=9 => 250,
+        10..=59 => 500,
+        _ => 1000,
+    })
+}
 
 fn boot_timeout(value: Option<&str>) -> Result<Duration> {
     let Some(value) = value else {
@@ -152,13 +161,38 @@ impl BootPhase {
 
 /// Saved only after a confirmed start. The local profile lock remains
 /// held through cleanup, including recovery from a disconnected RPC worker.
+#[derive(Default)]
 pub(super) struct Started {
     id: Option<String>,
     last_uptime: Option<u64>,
     restarted: bool,
+    verify_stop: bool,
 }
 
 impl Started {
+    fn observe<'a>(
+        &mut self,
+        list: &'a Value,
+        phone: &str,
+        phase: &mut BootPhase,
+    ) -> Result<&'a Value> {
+        // A missing, ambiguous or replaced profile cannot authorize
+        // shutdown by name. Require a fresh identity check on failure.
+        self.verify_stop = true;
+        let device = select_phone(list, phone)?;
+        ensure!(
+            self.id.as_deref().is_none_or(|id| device["id"] == id),
+            "x86Sim profile changed during startup"
+        );
+        self.verify_stop = false;
+        if device["state"] == "off" {
+            phase.allow_native_restart(Instant::now(), self);
+        } else if let Some(uptime) = device["uptime_ms"].as_u64() {
+            self.last_uptime = Some(uptime);
+        }
+        Ok(device)
+    }
+
     fn same_boot(&self, device: &Value) -> bool {
         self.id
             .as_deref()
@@ -202,7 +236,7 @@ impl X86Sim {
             restore_paused: None,
             client: Mcp::open_session(low_ram)?,
             started: None,
-            last_launch: None,
+            apps: Default::default(),
             tap_release: None,
             _lock: lock,
         };
@@ -219,7 +253,8 @@ impl X86Sim {
             );
         }
         let mut phase = BootPhase::Initial;
-        let deadline = Instant::now() + timeout;
+        let began = Instant::now();
+        let deadline = began + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(
@@ -227,15 +262,14 @@ impl X86Sim {
                 "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in {}s",
                 timeout.as_secs()
             );
-            let list = self.client.phones(remaining.min(RPC_TIMEOUT), false)?;
-            let device = select_phone(&list, phone)?;
-            if let Some(started) = &mut self.started {
-                if device["state"] == "off" {
-                    phase.allow_native_restart(Instant::now(), started);
-                } else if let Some(uptime) = device["uptime_ms"].as_u64() {
-                    started.last_uptime = Some(uptime);
-                }
-            }
+            let id = self.started.as_ref().and_then(|owned| owned.id.as_deref());
+            let list = self
+                .client
+                .boot_phones(phone, id, remaining.min(RPC_TIMEOUT))?;
+            let device = match &mut self.started {
+                Some(owned) => owned.observe(&list, phone, &mut phase)?,
+                None => select_phone(&list, phone)?,
+            };
             // Check the state under the phone lock. Farm jobs must never
             // attach, resume or install an app into someone else's session.
             if exclusive && matches!(phase, BootPhase::Initial) {
@@ -253,8 +287,7 @@ impl X86Sim {
                     );
                     self.started = Some(Started {
                         id: device["id"].as_str().map(str::to_owned),
-                        last_uptime: None,
-                        restarted: false,
+                        ..Started::default()
                     });
                     phase = BootPhase::Registering(Instant::now() + REGISTRATION_GRACE);
                 }
@@ -275,7 +308,9 @@ impl X86Sim {
                 }
                 Next::Wait => {}
             }
-            thread::sleep(BOOT_POLL.min(deadline.saturating_duration_since(Instant::now())));
+            thread::sleep(
+                poll_delay(began.elapsed()).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     }
 
@@ -283,9 +318,11 @@ impl X86Sim {
         if let Some(started) = self.started.take() {
             // A timed-out status read invalidates its channel. Reconnect for
             // this first stop only. Never replay a command or a lost stop.
-            if self.client.rpc.disconnected() {
-                let mut control = self.client.cleanup_connection()?;
-                let list = control.phones(RPC_TIMEOUT, false)?;
+            if self.client.rpc.disconnected() || started.verify_stop {
+                if self.client.rpc.disconnected() {
+                    self.client = self.client.cleanup_connection()?;
+                }
+                let list = self.client.phones(RPC_TIMEOUT, false)?;
                 let device = exact_phone(&list, &self.phone)?;
                 if device["state"] == "off" {
                     return Ok(());
@@ -294,7 +331,6 @@ impl X86Sim {
                     started.same_boot(device),
                     "x86Sim identity changed before cleanup. Check the device before stopping it"
                 );
-                self.client = control;
             }
             self.paused = false;
             let r = self.call("sim_stop", json!({}), RPC_TIMEOUT)?;
@@ -377,8 +413,7 @@ mod tests {
         let now = Instant::now();
         let mut started = Started {
             id: Some("qa".into()),
-            last_uptime: None,
-            restarted: false,
+            ..Started::default()
         };
         let mut phase = BootPhase::Active;
         let off = json!({"state":"off"});
@@ -417,12 +452,29 @@ mod tests {
         let owned = Started {
             id: Some("dev-A".into()),
             last_uptime: Some(5500),
-            restarted: false,
+            ..Started::default()
         };
         assert!(owned.same_boot(&json!({"id":"dev-A", "uptime_ms":5510})));
         assert!(!owned.same_boot(&json!({"id":"dev-B", "uptime_ms":5510})));
         assert!(!owned.same_boot(&json!({"id":"dev-A", "uptime_ms":32})));
         assert!(!owned.same_boot(&json!({"id":"dev-A"})));
+    }
+
+    #[test]
+    fn cold_start_polling_backs_off_but_stays_responsive() {
+        assert_eq!(poll_delay(Duration::ZERO), Duration::from_millis(100));
+        assert_eq!(
+            poll_delay(Duration::from_secs(3)),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            poll_delay(Duration::from_secs(20)),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            poll_delay(Duration::from_secs(1800)),
+            Duration::from_secs(1)
+        );
     }
 
     #[test]

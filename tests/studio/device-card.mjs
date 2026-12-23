@@ -113,3 +113,26 @@ test("A file upload cancels the pending association between an install path and 
   assert.equal($("promptInput").value, "C:/builds/first.apk");
   assert.equal($("promptInput2").value, "");
 });
+
+test("An x86Sim IPA drop pins its live session and the group picker starts on that card only", async () => {
+  const ui = await studio(0, () => Response.json({}), {}, [
+    { target: "Phone λ", session: 21, engine: "x86Sim", profile: "Phone λ" },
+    { target: "Phone B", session: 22, engine: "x86Sim", profile: "Phone B" },
+    { target: "Android", session: 23, engine: "Android", profile: "AVD" },
+  ]);
+  const $ = ui.document.getElementById;
+  const card = ui.cards.get("Phone λ");
+  assert.ok(action(card, "Install from file…"));
+  await card.el.ondrop({ preventDefault() {}, dataTransfer: { files: [{ name: "Counter.IPA" }] } });
+  const uploads = ui.fetches.filter((f) => f.url === "/upload");
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].headers["X-Mobile-Session"], "21");
+  assert.equal(uploads[0].headers["X-Mobile-Ext"], "ipa");
+  assert.equal(uploads[0].headers["X-Mobile-Target-Uri"], encodeURIComponent("Phone λ"));
+  action(card, "Install on selected devices…").onclick();
+  assert.equal($("groupInstall").open, true);
+  assert.equal($("groupBuild").accept, ".ipa");
+  const checked = [...$("matrixTargets").querySelectorAll("input")].filter((i) => i.checked);
+  assert.deepEqual(checked.map((i) => i.value), ["Phone λ"]);
+  assert.equal(ui.fetches.filter((f) => f.url === "/upload-group").length, 0);
+});

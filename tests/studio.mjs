@@ -2533,6 +2533,7 @@ test("A sidebar row selects its device without switching to Focus, and F focuses
 test("Dragged files light up only the devices that install them, and a wrong file is refused before upload", async () => {
   const ui = await studio(0, () => Response.json({}), {}, [
     ...oneAndroid(), { target: "vm-1", engine: "vphone", profile: "C:/vms/main" }, twoDevices()[1],
+    { target: "xcode", engine: "iOS", profile: "simulated" },
   ]);
   const $ = ui.document.getElementById;
   const apk = "application/vnd.android.package-archive";
@@ -2547,8 +2548,10 @@ test("Dragged files light up only the devices that install them, and a wrong fil
     ui.cards.get(target).el.ondragover(e);
     return !!e.prevented;
   };
-  assert.deepEqual(["pixel-1", "vm-1", "iphone-1"].map((t) => over(t, apk)), [true, false, false]);
-  assert.deepEqual(["pixel-1", "vm-1", "iphone-1"].map((t) => over(t, "")), [true, true, false]);
+  const targets = ["pixel-1", "vm-1", "iphone-1", "xcode"];
+  assert.deepEqual(targets.map((t) => over(t, apk)), [true, false, false, false]);
+  assert.deepEqual(targets.map((t) => over(t, "application/x-itunes-ipa")), [false, true, true, false]);
+  assert.deepEqual(targets.map((t) => over(t, "")), [true, true, true, false]);
   // The page marks the drag for the CSS and forgets it once dragover stops.
   ui.setDragKind("apk");
   assert.equal($("app").dataset.drag, "apk");
@@ -2559,11 +2562,11 @@ test("Dragged files light up only the devices that install them, and a wrong fil
   const pixel = ui.cards.get("pixel-1");
   await pixel.el.ondrop({ preventDefault() {}, dataTransfer: { files: [{ name: "Demo.IPA" }] } });
   assert.equal($("app").dataset.drag, undefined);
-  assert.equal(cardNote(pixel), "An .ipa installs on an iPhone VM only. Drop an .apk file to install it on this Android device.");
+  assert.equal(cardNote(pixel), "Use an .ipa on x86Sim or an iPhone VM. Drop an .apk file to install it on this Android device.");
   assert.equal(pixel.el[".card-note"].className, "card-note show err");
-  const iphone = ui.cards.get("iphone-1");
+  const iphone = ui.cards.get("xcode");
   await iphone.el.ondrop({ preventDefault() {}, dataTransfer: { files: [{ name: "Demo.ipa" }] } });
-  assert.equal(cardNote(iphone), "Dropping a file installs it on Android and iPhone VM screens only.");
+  assert.equal(cardNote(iphone), "Drop a file on an Android, x86Sim or iPhone VM screen to install it.");
   assert.equal(ui.requests.length, 0);
 });
 

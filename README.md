@@ -40,7 +40,7 @@
 
 Testing a mobile app usually means two machines, two toolchains and a lot of switching back and forth. Mobile Runner puts the phones on one screen and one engine behind them.
 
-- **Both platforms, one window.** Android emulators and iPhones (the Xcode Simulator on a Mac, [experimental engines](#what-runs-where) on Windows and Linux) run next to each other in **Studio**, a local web app. Tap, type and swipe, or drop an APK on an Android device (or an IPA on an iPhone VM) to install it.
+- **Both platforms, one window.** Android emulators and iPhones (the Xcode Simulator on a Mac, [experimental engines](#what-runs-where) on Windows and Linux) run next to each other in **Studio**, a local web app. Tap, type and swipe, or drop an APK on Android or a compatible IPA on x86Sim or an iPhone VM. Use **Install on selected devices…** in a card menu to send one file to a group.
 - **Android emulators.** Choose SDK profiles for phones, tablets, foldables, Wear OS, TV, Automotive, XR, glasses and desktop. [Browse system images and controls](docs/GUIDE.md#android-emulators-and-controls), adjust graphics and memory, simulate conditions and record the preview.
 - **Built for AI agents.** A single [MCP](https://modelcontextprotocol.io) server gives Claude Code, Codex, Cursor or any MCP client 50 tools to start devices, find controls, verify actions and run checks. Connect it through Studio to watch each call live.
 - **You stay in control.** See which agent is working on which device, follow its activity feed and **Take over** a phone with one click. While you hold a device, the agent can still look at it, but its actions there are refused until you **Hand back**. A hold lasts 30 minutes and renews while you keep using the device.

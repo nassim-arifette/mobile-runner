@@ -341,8 +341,10 @@ jobs:
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
             export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_GPU=swiftshader
-            export MOBILE_ANDROID_RAM_MB=1536 MOBILE_ANDROID_CORES=1 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
-            export MOBILE_ANDROID_LCD_SCALE=0.4 MOBILE_ANDROID_VULKAN=0
+            # Leave RAM for CoreSimulator and give adbd and the UI reader
+            # separate virtual CPUs when the Android 10 snapshot resumes.
+            export MOBILE_ANDROID_RAM_MB=1024 MOBILE_ANDROID_CORES=2 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
+            export MOBILE_ANDROID_LCD_SCALE=0.3 MOBILE_ANDROID_VULKAN=0 LP_NUM_THREADS=1
             export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
             trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
             # Only the disposable AVD created in this CI job is writable.

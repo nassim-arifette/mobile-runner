@@ -118,7 +118,9 @@ Google services, full graphics or native-resolution checks. Lower results
 from this workload cannot predict how much memory a large application needs.
 
 - Android 15 ATD failed to reach readiness within 240 s at 512 MiB and
-  within 222 s at 528 MiB. A 536 MiB guest reached readiness in 53 s and
+  within 245 s at 520 MiB. At 528 MiB, a first boot timed out at 222 s
+  and a second reached readiness in 46 s, then passed 100 taps.
+  A 536 MiB guest reached readiness in 53 s and
   passed 100 taps. At 544 MiB, two runs passed 70 and 100 taps in the
   same app. At 576 MiB one boot timed out and a second passed
   70 taps. Separate 592 and 608 MiB runs passed 50 taps each.
@@ -127,7 +129,8 @@ from this workload cannot predict how much memory a large application needs.
   to restore on this WHPX machine. Keep cold boot for this setup.
 - Android 11 ATD timed out at 384 MiB. At 448 MiB Android reported boot
   completion but the package service failed while installing the UI reader.
-  At 480 MiB the connection failed while waiting for the launched app.
+  At 480 MiB both trials lost the ADB connection during the workload.
+  At 484 MiB the connection failed while waiting for the launched app.
   Using the environment override, one 488 MiB guest passed 100 taps
   and two 496 MiB runs passed 70 and 100 taps. Private resident memory
   was about 660 and 670 MiB respectively. Keep the 512 MiB group default.
@@ -174,6 +177,17 @@ were 1,398.4 and 1,406.0 MiB. Studio's optional installation comparison
 samples immediately before the upload and just after the install, without
 launching the app. **Measure selected devices** samples the group on demand.
 
+A separate browser check selected two Android 11 devices by count, then
+replaced the second with the third before sending the file. The browser
+sent one 8,527-byte APK to sessions 1 and 3. The second remained without
+the app. Across the three QEMU processes, about 46.2 MiB of resident
+shared mappings matched by executable or library file identity and offset
+after installation. Those same mappings also occurred on the control.
+This measures overlap in host modules. It cannot verify identical physical
+page numbers. In a separate pair, Android reported app PSS of 24.05 and
+19.62 MiB after 51 verified taps each. The app memory is already part of
+the emulator totals.
+
 The proportional total assigns each process a fraction of the pages it shares.
 Other processes outside the group can also map these pages. These readings
 cannot establish which pages belong to the APK or how much RAM a second
@@ -185,7 +199,9 @@ installation saved. The two runs use different OS images and guest sizes.
   users. Windows [caps this count at seven](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-psapi_working_set_block),
   which can overestimate the charge for widely shared pages.
 - **Linux** uses private, shared and PSS counters from `smaps_rollup` where
-  available. In both systems the proportional total excludes separately
+  available. The optional KSM count totals merged mappings in full.
+  Swap PSS reports the proportional size of swapped pages. Neither is
+  added to resident RAM. In both systems the proportional total excludes separately
   reported graphics helpers. For x86Sim, Studio also shows a separate
   estimate of the selected devices' share of helper host RAM. It divides
   each helper's PSS by its total number of users, including unselected

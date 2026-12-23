@@ -169,6 +169,7 @@ fn collect(
         memory_mib: bytes as f64 / 1_048_576.0,
         memory_kind: "working_set",
         resident,
+        pages: super::PageMetrics::default(),
         processes: members.len(),
     })
 }

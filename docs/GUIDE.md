@@ -118,6 +118,8 @@ For an installation comparison, enable **Compare RAM before and after install** 
 
 Click **Measure selected devices** for a one-time estimate of their combined memory use. The count shows how many selected sessions returned a proportional reading. Separate GPU helpers are excluded. On x86Sim, this action requests private and shared page counts from Linux. WSL uses its own Python 3 interpreter when available. If Linux cannot verify the phone or read every process, the launcher estimate remains visible without a breakdown. Open a device's **Performance** panel to inspect memory. Where the operating system reports it, the panel shows private resident pages, shared resident pages and the proportional total. Shared pages can include libraries used by other processes on the host. Adding the shared value from every device would double-count pages. See [memory accounting and measurements](../PERFORMANCE.md#device-farm-measurements).
 
+On supported Linux and WSL devices, **KSM mappings** count pages merged by the Linux kernel across processes. Several processes on one phone can use the same page. This figure counts each mapping and cannot tell how much RAM two installations save. **Proportional swap** tracks pages in swap separately. If RAM falls while swap rises, check the response time before adding more devices.
+
 For agents, see [farm jobs and selective installs](MCP-IMPROVEMENTS.md#farm-jobs-and-selective-installs).
 
 ## Test your own builds in Studio

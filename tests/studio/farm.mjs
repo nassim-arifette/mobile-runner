@@ -300,6 +300,7 @@ test("GPU helpers are apportioned across all users, including unselected phones"
     ...row, performance: {
       state: "ready", memory_kind: "pss", memory_mib: 250,
       gpu_helper_mib: 120, gpu_shared_by: i < 2 ? 3 : null,
+      ksm_mapped_mib: i === 0 ? 48 : null, swap_pss_mib: i === 0 ? 0 : null,
     },
   }))), devices, members);
   const $ = ui.document.getElementById;
@@ -308,6 +309,8 @@ test("GPU helpers are apportioned across all users, including unselected phones"
   const text = $("groupReadings").textContent;
   assert.match(text, /750 MiB estimated for 3 of 3/);
   assert.match(text, /80 MiB attributed to 2 devices/);
+  assert.match(text, /iPhone A · 250 MiB proportional · 48 MiB KSM mappings .* · 0 MiB proportional swap/);
+  assert.doesNotMatch(text, /iPhone B .*KSM/);
   assert.match(text, /GPU helper sharing unknown for one device\./);
 });
 
@@ -448,6 +451,7 @@ function comparisonSample(members, index) {
   return Response.json(members.map((row) => ({
     ...row, performance: {
       state: "ready", memory_kind: "working_set", memory_mib: 500,
+      ksm_mapped_mib: index === 1 ? 12 : 14, swap_pss_mib: index === 1 ? 30 : 0,
       resident: index === 1 ? { private_mib: 400, shared_mib: 100, proportional_mib: 450 }
         : { private_mib: 401.5, shared_mib: 98.5, proportional_mib: 450.25 },
     },
@@ -468,6 +472,8 @@ test("An opt-in RAM comparison measures the same recipients on both sides of one
   assert.match(text, /Proportional 900.0 → 900.5 MiB \(\+0.5\)/);
   assert.match(text, /Private 800.0 → 803.0 MiB \(\+3.0\)/);
   assert.match(text, /Share of common pages 100.0 → 97.5 MiB \(-2.5\)/);
+  assert.match(text, /KSM mappings counted in full 24.0 → 28.0 MiB/);
+  assert.match(text, /Proportional swap 60.0 → 0.0 MiB/);
   assert.equal($("matrixInputs").disabled, false);
   $("clearLive").onclick();
   assert.equal($("groupReadings").textContent, "");

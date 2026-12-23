@@ -44,6 +44,22 @@ class PhoneMemory(unittest.TestCase):
             None,
         ])
 
+    def test_optional_metrics_are_complete_per_process_tree(self):
+        for pid in (40, 41, 42, 43):
+            with (self.root / str(pid) / "smaps_rollup").open("a") as out:
+                out.write("KSM: 4 kB\n")
+                if pid != 43:
+                    out.write("SwapPss: 8 kB\n")
+        first, other = probe.measure([self.path, "/other"], self.root)
+        self.assertEqual(first["ksm"], 16)
+        self.assertNotIn("swap_pss", first)
+        self.assertNotIn("ksm", other)
+        with (self.root / "43/smaps_rollup").open("a") as out:
+            out.write("SwapPss: 0 kB\n")
+        first, = probe.measure([self.path], self.root)
+        self.assertEqual(first["swap_pss"], 24)
+        self.assertEqual(first["pss"], 160)
+
     def test_no_partial_sample_or_unselected_rollup(self):
         (self.root / "43/smaps_rollup").unlink()
         with patch.object(probe, "rollup", wraps=probe.rollup) as rollup:

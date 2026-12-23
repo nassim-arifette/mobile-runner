@@ -91,6 +91,26 @@ impl std::ops::Add for Resident {
     }
 }
 
+/// Optional Linux page counters in the same smaps_rollup read. KSM counts
+/// mappings in full. Swap is apportioned separately from resident memory.
+#[derive(Clone, Copy, Default, Serialize)]
+struct PageMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ksm_mapped_mib: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    swap_pss_mib: Option<f64>,
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+impl PageMetrics {
+    fn from_kib(ksm: Option<u64>, swap_pss: Option<u64>) -> Self {
+        Self {
+            ksm_mapped_mib: ksm.map(|n| n as f64 / 1024.),
+            swap_pss_mib: swap_pss.map(|n| n as f64 / 1024.),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct Reading {
     state: &'static str,
@@ -100,6 +120,8 @@ pub(crate) struct Reading {
     memory_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resident: Option<Resident>,
+    #[serde(flatten)]
+    pages: PageMetrics,
     gpu_helper_mib: Option<f64>,
     gpu_shared_by: Option<usize>,
     processes: Option<usize>,
@@ -114,6 +136,7 @@ impl Reading {
             memory_mib: None,
             memory_kind: None,
             resident: None,
+            pages: PageMetrics::default(),
             gpu_helper_mib: None,
             gpu_shared_by: None,
             processes: None,
@@ -136,6 +159,7 @@ struct ProcessSample {
     memory_mib: f64,
     memory_kind: &'static str,
     resident: Option<Resident>,
+    pages: PageMetrics,
     processes: usize,
 }
 
@@ -174,6 +198,7 @@ impl Process {
                 memory_mib: Some(current.memory_mib),
                 memory_kind: Some(current.memory_kind),
                 resident: current.resident,
+                pages: current.pages,
                 processes: Some(current.processes),
                 ..Reading::empty("ready")
             },
@@ -211,6 +236,7 @@ mod tests {
             memory_mib: 23.5,
             memory_kind: "pss",
             resident: None,
+            pages: PageMetrics::default(),
             processes: 1,
         }
     }

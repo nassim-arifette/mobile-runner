@@ -65,6 +65,7 @@ def guests(root):
 
 def rollup(root, pid, identities, children):
     total = dict(processes=0, pss=0, private=0, shared=0)
+    optional = {"ksm": 0, "swap_pss": 0}
     seen, pending = set(), [pid]
     while pending:
         current = pending.pop()
@@ -81,12 +82,18 @@ def rollup(root, pid, identities, children):
             total["pss"] += fields[b"Pss:"]
             total["private"] += fields[b"Private_Clean:"] + fields[b"Private_Dirty:"]
             total["shared"] += fields[b"Shared_Clean:"] + fields[b"Shared_Dirty:"]
+            for key, tag in (("ksm", b"KSM:"), ("swap_pss", b"SwapPss:")):
+                if tag not in fields:
+                    optional.pop(key, None)
+                elif key in optional:
+                    optional[key] += fields[tag]
         except (OSError, KeyError, ValueError):
             return None
         if identity(proc) != identities[current]:
             return None
         total["processes"] += 1
         pending.extend(children[current])
+    total.update(optional)
     return total
 
 

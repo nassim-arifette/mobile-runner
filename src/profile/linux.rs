@@ -50,7 +50,15 @@ fn stat(dir: &Path) -> Option<Stat> {
     })
 }
 
-fn rollup(dir: &Path) -> Option<(u64, Option<Resident>)> {
+#[derive(Clone, Copy)]
+struct Rollup {
+    pss: u64,
+    resident: Option<Resident>,
+    ksm: Option<u64>,
+    swap_pss: Option<u64>,
+}
+
+fn rollup(dir: &Path) -> Option<Rollup> {
     let text = fs::read_to_string(dir.join("smaps_rollup")).ok()?;
     let kib = |field: &str| {
         let mut words = text
@@ -68,7 +76,12 @@ fn rollup(dir: &Path) -> Option<(u64, Option<Resident>)> {
             proportional_mib: pss as f64 / 1024.,
         })
     };
-    Some((pss, details()))
+    Some(Rollup {
+        pss,
+        resident: details(),
+        ksm: kib("KSM:"),
+        swap_pss: kib("SwapPss:"),
+    })
 }
 
 // Each thread has its own children list. Avoid enumerating unrelated host
@@ -102,6 +115,8 @@ fn sample_tree(
     let mut ticks = 0u64;
     let mut pages = 0u64;
     let mut pss = Some(0u64);
+    let mut ksm = Some(0u64);
+    let mut swap_pss = Some(0u64);
     let mut resident = Some(Resident::default());
     while let Some((id, parent)) = pending.pop() {
         let dir = root.join(id.to_string());
@@ -123,8 +138,10 @@ fn sample_tree(
         seen.insert(id);
         ticks = ticks.checked_add(before.ticks)?;
         pages = pages.checked_add(before.rss_pages)?;
-        pss = pss.and_then(|total| total.checked_add(memory?.0));
-        resident = resident.and_then(|total| Some(total + memory?.1?));
+        pss = pss.and_then(|total| total.checked_add(memory?.pss));
+        ksm = ksm.and_then(|total| total.checked_add(memory?.ksm?));
+        swap_pss = swap_pss.and_then(|total| total.checked_add(memory?.swap_pss?));
+        resident = resident.and_then(|total| Some(total + memory?.resident?));
         pending.extend(children?.into_iter().map(|child| (child, Some(id))));
     }
     if !seen.contains(&pid) || stat(&root_dir)?.started != identity {
@@ -142,6 +159,7 @@ fn sample_tree(
         memory_mib,
         memory_kind,
         resident,
+        pages: super::PageMetrics::from_kib(ksm, swap_pss),
         processes: seen.len(),
     })
 }
@@ -163,6 +181,7 @@ pub(super) fn phone_memory(path: &str, reading: &mut super::Reading) {
     reading.memory_mib = Some(sample.memory_mib);
     reading.memory_kind = Some(sample.memory_kind);
     reading.resident = sample.resident;
+    reading.pages = sample.pages;
     reading.processes = Some(sample.processes);
     if reading.gpu_helper_mib.is_none() {
         reading.gpu_helper_mib = helper_memory(root, server);
@@ -217,7 +236,7 @@ fn helper_memory(root: &Path, server: u32) -> Option<f64> {
         return None;
     }
     let pid = unique_process(root, "mtlvk", socket)?;
-    let (kib, _) = rollup(&root.join(pid.to_string()))?;
+    let kib = rollup(&root.join(pid.to_string()))?.pss;
     (unique_process(root, "mtlvk", socket) == Some(pid)).then_some(kib as f64 / 1024.)
 }
 
@@ -287,6 +306,29 @@ mod tests {
         assert_eq!(resident.private_mib, 2.);
         assert_eq!(resident.shared_mib, 6.);
         assert_eq!(resident.proportional_mib, 4.);
+        assert!(sample.pages.ksm_mapped_mib.is_none());
+        assert!(sample.pages.swap_pss_mib.is_none());
+    }
+
+    #[test]
+    fn report_merged_pages_and_swap_only_with_full_coverage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        process(root, 10, 1, "20");
+        process(root, 20, 10, "");
+        for pid in [10, 20] {
+            let path = root.join(format!("{pid}/smaps_rollup"));
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(
+                path,
+                text + "KSM: 256 kB\n" + if pid == 10 { "SwapPss: 12 kB\n" } else { "" },
+            )
+            .unwrap();
+        }
+        let sample = sample_tree(root, 10, 100, 4096).unwrap();
+        assert_eq!(sample.pages.ksm_mapped_mib, Some(0.5));
+        assert!(sample.pages.swap_pss_mib.is_none());
+        assert_eq!(sample.memory_mib, 2.);
     }
 
     #[test]

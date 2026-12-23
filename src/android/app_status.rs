@@ -8,12 +8,17 @@ use std::time::Duration;
 const SEPARATOR: &str = "==MR_END_LIST==";
 
 impl Android {
-    pub fn app_status(&self, id: &str) -> Result<Value> {
+    pub fn app_status(&self, id: &str, expected: Option<&str>) -> Result<Value> {
         // Both commands accept filters. Require one literal package name,
         // with no shell syntax, option prefixes, numeric PID or empty filters.
         if !valid_package(id) {
             return Err(crate::tool_error::invalid(
                 "expected an Android package name",
+            ));
+        }
+        if expected.is_some_and(|s| !valid_digest(s)) {
+            return Err(crate::tool_error::invalid(
+                "verify_apk_sha256 must contain exactly 64 hexadecimal digits",
             ));
         }
         if self.paused {
@@ -25,8 +30,52 @@ impl Android {
             &["shell", &cmd],
             self.adb_timeout().min(Duration::from_secs(12)),
         )?;
-        status(std::str::from_utf8(&bytes)?, id)
+        let mut out = status(std::str::from_utf8(&bytes)?, id)?;
+        if let Some(expected) = expected.filter(|_| out["installed"] == true) {
+            if let Some(matches) = self.compare_apk(id, expected) {
+                out["apk_matches"] = json!(matches);
+            }
+        }
+        Ok(out)
     }
+
+    fn compare_apk(&self, id: &str, expected: &str) -> Option<bool> {
+        // The only substitution in the script is the validated package id.
+        // Consume one absolute APK path as data. Reject splits, inaccessible
+        // files and replacements. Never send paths or the digest to the client.
+        let script = format!(
+            r#"p=$(cmd package path --user current {id}) || exit 1
+case "$p" in
+    *'
+'*) exit 1 ;;
+    package:/*.apk) ;;
+    *) exit 1 ;;
+esac
+d=$(sha256sum < "${{p#package:}}") || exit 1
+q=$(cmd package path --user current {id}) || exit 1
+[ "$p" = "$q" ] && printf '%s\n' "$d""#
+        );
+        let bytes = self
+            .execute(
+                &["shell", &script],
+                self.adb_timeout().min(Duration::from_secs(30)),
+            )
+            .ok()?;
+        compare_output(std::str::from_utf8(&bytes).ok()?, expected)
+    }
+}
+
+fn valid_digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn compare_output(text: &str, expected: &str) -> Option<bool> {
+    let mut fields = text.split_ascii_whitespace();
+    let digest = fields.next().filter(|s| valid_digest(s))?;
+    if fields.next().is_some_and(|s| s != "-") || fields.next().is_some() {
+        return None;
+    }
+    Some(digest.eq_ignore_ascii_case(expected))
 }
 
 fn valid_package(id: &str) -> bool {
@@ -104,6 +153,31 @@ mod tests {
     const LIST: &str =
         "package:org.example.demo\r\npackage:org.example.demo2\r\n==MR_END_LIST==\r\n";
     const MEMORY: &str = "** MEMINFO in pid 2105 [org.example.demo] **\r\n   TOTAL PSS: 17280  TOTAL RSS: 28832  TOTAL SWAP PSS: 0\r\n";
+
+    #[test]
+    fn compare_only_a_single_valid_digest_without_paths_or_diagnostics() {
+        let expected = "aa01".repeat(16);
+        let output = format!("{}  -\r\n", expected.to_ascii_uppercase());
+        assert_eq!(compare_output(&output, &expected), Some(true));
+        assert_eq!(compare_output(&output, &"b".repeat(64)), Some(false));
+        for text in [
+            "",
+            "Permission denied",
+            &format!("{output}{output}"),
+            &format!("{expected} /base.apk"),
+        ] {
+            assert_eq!(compare_output(text, &expected), None);
+        }
+        for invalid in [
+            "",
+            &"f".repeat(63),
+            &"f".repeat(65),
+            &"é".repeat(32),
+            &"g".repeat(64),
+        ] {
+            assert!(!valid_digest(invalid));
+        }
+    }
 
     #[test]
     fn exact_package_and_main_process_only() {

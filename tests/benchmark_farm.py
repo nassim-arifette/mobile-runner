@@ -1,22 +1,26 @@
 """Exercise a real Android farm and verify one selective upload end to end.
 
 Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
-       [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5]
+       [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
 
 The AVD must not already contain the counter. Only disposable copies are
 started. The first and last live members receive the APK. All other Android
 instances must remain unmodified. Measurements include read-only checks via
-ADB. JSON goes to stdout. No screenshots, host paths or Studio links are saved.
+ADB. An optional second APK with the same manifest and signer goes to the last
+selected device after all timing samples. JSON goes to stdout. No screenshots, host paths or Studio links are saved.
 """
 import argparse
 import contextlib
+import hashlib
 import json
+import math
 import statistics
 import subprocess
 import time
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlsplit
+from zipfile import ZipFile
 
 from protocol import Agent, redact
 
@@ -57,8 +61,26 @@ def profile(url, session):
 
 def measure_group(agent, selected):
     requested = {row["target"]: row["session"] for row in selected}
-    report = tool(agent, "sessions", measure=requested)["sessions"]
-    measured = {row["target"]: row for row in report if "performance" in row}
+    report = tool(agent, "sessions", measure=requested)
+    measured = {row["target"]: row for row in report["sessions"] if "performance" in row}
+    summary = report["accounting"]
+    require(summary["selected"] == len(requested), "Wrong group size")
+    require(summary["measured"] + len(summary["missing"]) == len(requested), "Incomplete coverage")
+    if summary["missing"]:
+        require("proportional_mib" not in summary, "Partial reading presented as a total")
+    else:
+        def cost(row):
+            sample = row["performance"]
+            if "resident" in sample:
+                return sample["resident"]["proportional_mib"]
+            require(sample["memory_kind"] == "pss", "Unexpected measurement type")
+            return sample["memory_mib"]
+
+        require(math.isclose(sum(map(cost, measured.values())), summary["proportional_mib"]),
+                "Group cost differs from proportional costs")
+        if "private_mib" in summary:
+            require(math.isclose(summary["private_mib"] + summary["common_share_mib"],
+                                 summary["proportional_mib"]), "Invalid memory breakdown")
     require({t: r["session"] for t, r in measured.items()} == requested,
             "Measured the wrong sessions")
     fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
@@ -76,12 +98,15 @@ def installed(adb, session):
     return "package:" + PACKAGE in packages.splitlines()
 
 
-def check_apps(agent, live, installed_on, launched):
+def check_apps(agent, live, installed_on, launched, digest=None):
     """Compare MCP with the package distribution checked independently via adb."""
     apps = {}
     for row, expected in zip(live, installed_on, strict=True):
         target = row["target"]
-        app = tool(agent, "app_status", id=PACKAGE, target=target, session=row["session"])
+        options = {"verify_apk_sha256": digest} if digest else {}
+        app = tool(agent, "app_status", id=PACKAGE, target=target, session=row["session"], **options)
+        if digest:
+            require(app.get("apk_matches") is (True if expected else None), "Unexpected installed APK")
         require(app["id"] == PACKAGE and not app["paused"], "Invalid app status")
         require(app.get("installed") is expected, "App status disagrees with adb")
         if launched and expected:
@@ -90,6 +115,60 @@ def check_apps(agent, live, installed_on, launched):
             require(app.get("running") is not True, "Unexpected running counter process")
         apps[target] = app
     return apps
+
+
+def file_digest(build):
+    with build.open("rb") as source:
+        expected = hashlib.sha256()
+        for block in iter(lambda: source.read(65536), b""):
+            expected.update(block)
+    return expected.hexdigest()
+
+
+def verify_upload(agent, live, installed_on, build, response):
+    digest = file_digest(build)
+    require(response.get("apk_sha256") == digest, "Upload receipt differs from source APK")
+    apps = check_apps(agent, live, installed_on, False, digest)
+    first = next(row for row, installed_here in zip(live, installed_on, strict=True) if installed_here)
+    different = ("0" if digest[0] != "0" else "1") + digest[1:]
+    check = tool(agent, "app_status", id=PACKAGE, target=first["target"],
+                 session=first["session"], verify_apk_sha256=different)
+    require(check.get("apk_matches") is False and check.get("running") is False,
+            "Incorrect APK accepted or app process started")
+    return apps
+
+
+def verify_variant(agent, url, live, args):
+    """Update just the last recipient. Re-check both builds on every session."""
+    original, variant = args.apk, args.variant
+    with ZipFile(original) as a, ZipFile(variant) as b:
+        name = "AndroidManifest.xml"
+        require(a.getinfo(name).file_size == b.getinfo(name).file_size <= 1024 * 1024,
+                "Expected matching counter manifests")
+        require(a.read(name) == b.read(name), "Different package manifests")
+    first, second = file_digest(original), file_digest(variant)
+    require(first != second, "The two fixture builds must differ")
+    target = live[-1]
+    with variant.open("rb") as stream:
+        reply = post(url, "/upload-group", stream, **{
+            "X-Mobile-Ext": "apk", "Content-Length": str(variant.stat().st_size),
+            "X-Mobile-Sessions": json.dumps([target["session"]])})
+    check_rows(reply, [target["target"]])
+    require(reply.get("apk_sha256") == second, "Incorrect second receipt")
+    versions = {}
+    for i, row in enumerate(live):
+        present = i in (0, len(live) - 1)
+        require(installed(args.adb, row) == present, "Package distribution changed")
+        matches = []
+        for digest in (first, second):
+            app = tool(agent, "app_status", id=PACKAGE, target=row["target"],
+                       session=row["session"], verify_apk_sha256=digest)
+            require(app.get("installed") is present, "Incorrect variant installation state")
+            matches.append(app.get("apk_matches"))
+        wanted = [i == 0, i != 0] if present else [None, None]
+        require(matches == wanted, "Variant reached the wrong device or could not be verified")
+        versions[row["target"]] = "A" if i == 0 else ("B" if present else "absent")
+    return versions
 
 
 def check_rows(result, targets):
@@ -191,11 +270,13 @@ def benchmark(args):
             after = [installed(args.adb, s) for s in live]
             require(after == [s in selected for s in live], "Unexpected package distribution")
             result["after"] = after
-            result["installed_apps"] = check_apps(agent, live, after, False)
+            result["installed_apps"] = verify_upload(agent, live, after, args.apk, upload)
             result["checks"] = exercise(agent, live, args.rounds)
             result["active"] = [profile(url, s) for s in live]
             result["measured"] = measure_group(agent, selected)
             result["active_apps"] = check_apps(agent, live, after, True)
+            if args.variant:
+                result["variant_check"] = verify_variant(agent, url, live, args)
         finally:
             for name, session in reversed(owned.items()):
                 tool(agent, "stop", target=name, session=session)
@@ -208,6 +289,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--avd", required=True)
     parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--variant", type=Path)
     parser.add_argument("--reader", type=Path)
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--copies", type=int, default=3)
@@ -217,4 +299,7 @@ if __name__ == "__main__":
     require(3 <= options.copies <= 64 and 1 <= options.rounds <= 100, "Invalid farm size or rounds")
     require(options.apk.is_file() and options.apk.suffix.lower() == ".apk"
             and 0 < options.apk.stat().st_size <= 256 * 1024 * 1024, "Invalid APK")
+    if options.variant:
+        require(options.variant.is_file() and options.variant.suffix.lower() == ".apk"
+                and 0 < options.variant.stat().st_size <= 256 * 1024 * 1024, "Invalid variant APK")
     benchmark(options)

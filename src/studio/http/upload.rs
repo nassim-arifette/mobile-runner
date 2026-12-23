@@ -8,10 +8,35 @@ use crate::{
     studio::Info,
 };
 use anyhow::{ensure, Context, Result};
+use ring::digest;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io::Read};
 
 const LIMIT: usize = 256 * 1024 * 1024;
+
+/// Hash a selected Android build during the single bounded upload. All
+/// recipients can compare their installed APK against the same receipt.
+struct UploadBody<R> {
+    input: R,
+    digest: Option<digest::Context>,
+}
+
+impl<R: Read> Read for UploadBody<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.input.read(buf)?;
+        if let Some(ctx) = &mut self.digest {
+            ctx.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+impl<R> UploadBody<R> {
+    fn receipt(self) -> Option<String> {
+        let digest = self.digest?.finish();
+        Some(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    }
+}
 
 pub(super) enum Upload {
     Single {
@@ -130,10 +155,12 @@ impl Upload {
             .suffix(&format!(".{ext}"))
             .tempfile()?;
         let expected = req.body_length().map(|n| n as u64);
-        let bytes = std::io::copy(
-            &mut req.as_reader().take(LIMIT as u64 + 1),
-            tmp.as_file_mut(),
-        )?;
+        let mut body = UploadBody {
+            input: req.as_reader().take(LIMIT as u64 + 1),
+            digest: (matches!(self, Self::Selected(_)) && ext == "apk")
+                .then(|| digest::Context::new(&digest::SHA256)),
+        };
+        let bytes = std::io::copy(&mut body, tmp.as_file_mut())?;
         ensure!(bytes <= LIMIT as u64, "upload exceeds 256 MiB");
         ensure!(expected.is_none_or(|len| len == bytes), "incomplete upload");
         ensure!(bytes != 0, "empty upload");
@@ -149,7 +176,16 @@ impl Upload {
             }
             Self::Selected(mut args) => {
                 args["steps"][0]["arguments"]["path"] = json!(path);
-                fleet.call("run_matrix", args)
+                let mut reply = fleet.call("run_matrix", args)?;
+                if let (Some(hash), Reply::Text(text)) = (body.receipt(), &mut reply) {
+                    // A missing receipt must never turn a completed install into
+                    // a failed request that the client might repeat.
+                    if let Ok(Value::Object(mut result)) = serde_json::from_str(text) {
+                        result.insert("apk_sha256".into(), Value::String(hash));
+                        *text = Value::Object(result).to_string();
+                    }
+                }
+                Ok(reply)
             }
         }
     }
@@ -158,6 +194,26 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_streaming_receipt_covers_exactly_the_accepted_bytes() -> Result<()> {
+        for enabled in [true, false] {
+            let mut reader = UploadBody {
+                input: (&b"abc-extra"[..]).take(3),
+                digest: enabled.then(|| digest::Context::new(&digest::SHA256)),
+            };
+            let mut body = [0; 3];
+            reader.read_exact(&mut body[..1])?;
+            reader.read_exact(&mut body[1..])?;
+            assert_eq!(body, *b"abc");
+            assert_eq!(
+                reader.receipt().as_deref(),
+                enabled
+                    .then_some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            );
+        }
+        Ok(())
+    }
 
     fn rows() -> BTreeMap<u64, UploadSession> {
         [

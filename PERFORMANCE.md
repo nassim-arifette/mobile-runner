@@ -229,6 +229,15 @@ python tests/benchmark_farm.py target/release/mobile-runner \
   --reader /builds/mobile-runner-ui.apk --copies 3 --rounds 5
 ```
 
+The benchmark verifies that the uploaded APK matches the original file and
+the single APK installed on each selected Android. An intentionally different
+digest must fail without launching the app. Add `--variant /builds/counter-b.apk`
+to install a second build only on the last recipient after timing. Use the same
+test signer and compiled manifest, with different contents such as an extra
+asset. The benchmark checks both file digests on all guests and confirms that
+control devices still lack the package. Reading an APK can affect the guest
+file cache. Run the optional comparison after the measurements of interest.
+
 ## Checking performance before merge
 
 The Linux job in [test.yml](.github/workflows/test.yml) compares the release

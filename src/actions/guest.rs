@@ -1,7 +1,7 @@
 //! App lifecycle and guest-specific operations on a running target.
 use super::{
     done,
-    tools::{App, DeviceLogs, Empty, Launch, Logs, ReloadApp, VphoneLogs, VphoneTop},
+    tools::{App, AppStatus, DeviceLogs, Empty, Launch, Logs, ReloadApp, VphoneLogs, VphoneTop},
     Device, Reply, Runner,
 };
 use crate::vphone::Vphone;
@@ -31,9 +31,14 @@ impl Runner {
         self.screenshot(Empty {})
     }
 
-    pub(super) fn app_status(&mut self, a: Launch) -> Result<Reply> {
+    pub(super) fn app_status(&mut self, a: AppStatus) -> Result<Reply> {
         let reply = match self.current()? {
-            Device::Android(d) => d.app_status(&a.id)?,
+            Device::Android(d) => d.app_status(&a.id, a.verify_apk_sha256.as_deref())?,
+            Device::X86Sim(_) if a.verify_apk_sha256.is_some() => {
+                return Err(crate::tool_error::invalid(
+                    "verify_apk_sha256 requires Android",
+                ));
+            }
             Device::X86Sim(d) => d.app_status(&a.id)?,
             _ => {
                 return Err(crate::tool_error::invalid(

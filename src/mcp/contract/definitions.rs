@@ -178,7 +178,7 @@ fn for_tool(name: &str) -> Definition {
             &[&["tools"], &["content"], &["structuredContent"]],
         ),
         "app_status" => ReadOnly.object(
-            json!({"id":string, "paused":boolean, "installed":boolean, "running":boolean,
+            json!({"id":string, "paused":boolean, "installed":boolean, "running":boolean,"apk_matches":boolean,
                 "memory_mib":{"type":"number","minimum":0}, "swap_pss_mib":{"type":"number","minimum":0},
                 "memory_kind":{"enum":["guest_pss","process_rss"]}}),
             &["id","paused"],

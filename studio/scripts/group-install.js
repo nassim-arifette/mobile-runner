@@ -105,7 +105,7 @@ async function installGroupBuild() {
   const output = $("groupResults");
   groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
   $("groupReadings").textContent = "";
-  resetAppCheck();
+  rememberGroupApk(file, null);
   let before;
   try {
     if ($("groupCompare").checked) {
@@ -127,6 +127,7 @@ async function installGroupBuild() {
     const result = await response.json();
     if (result.results?.length !== targets.length || result.results.some((r, i) => r.target !== targets[i]))
       throw new Error("Missing device results. Check each device before retrying.");
+    if (ext === "apk") rememberGroupApk(file, result.apk_sha256);
     for (const [i, row] of result.results.entries()) {
       const card = cards.get(row.target);
       if (row.ok && card?.session === sessions[i]) {
@@ -147,6 +148,7 @@ async function installGroupBuild() {
   } finally {
     groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = false;
     $("groupBuild").value = "";
+    renderGroupMemory(liveSelection());
     renderGroupInstall();
   }
 }

@@ -654,3 +654,53 @@ test("Changing the live selection cancels queued app checks and clears late resu
   assert.equal($("groupAppResults").textContent,"");
   assert.equal($("groupCheckApp").disabled,true);
 });
+
+test("Only an explicit Android check compares each selected APK with the latest group upload", async () => {
+  const digest = "a4".repeat(32);
+  const sessions = ["Match", "Other", "Split", "Control"].map((target, i) =>
+    ({ target, engine: "Android", session: i + 21 }));
+  const requests = [];
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    assert.equal(name, "app_status");
+    requests.push(args);
+    const matches = { Match: true, Other: false }[args.target];
+    return Response.json({ id: args.id, paused: false, installed: true, running: false, apk_matches: matches });
+  }, devices, sessions, {}, {
+    install() {
+      return Response.json({ ok: true, apk_sha256: digest,
+        results: sessions.slice(0, 3).map(({ target }) => ({ target, ok: true })) });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[3].checked = false;
+  inputs[3].onchange();
+  assert.equal($("groupApkVerification").hidden, true);
+  $("groupBuild").files = [{ name: "test λ.apk", size: 15 }];
+  $("groupBuild").onchange();
+  await $("groupSend").onclick();
+  assert.equal($("groupApkVerification").hidden, false);
+  assert.match($("groupVerifyLabel").textContent, /test λ\.apk · SHA-256 a4a4a4a4a4a4/);
+  assert.equal($("groupVerifyApk").checked, false);
+  $("groupAppId").value = "org.example.test";
+  $("groupAppId").oninput();
+  assert.equal(requests.length, 0);
+  await $("groupCheckApp").onclick();
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every((r) => !("verify_apk_sha256" in r)));
+  assert.doesNotMatch($("groupAppResults").textContent, /APK/);
+  requests.length = 0;
+  $("groupVerifyApk").checked = true;
+  $("groupVerifyApk").onchange();
+  await $("groupCheckApp").onclick();
+  assert.deepEqual(requests.map((r) => [r.session, r.verify_apk_sha256]).sort(), [[21, digest], [22, digest], [23, digest]]);
+  const result = $("groupAppResults").textContent;
+  assert.match(result, /Match · Installed · Not running · APK matches/);
+  assert.match(result, /Other · Installed · Not running · Different APK/);
+  assert.match(result, /Split · Installed · Not running · APK comparison unavailable/);
+  assert.doesNotMatch(result, /Control/);
+  $("groupVerifyApk").checked = false;
+  $("groupVerifyApk").onchange();
+  assert.equal($("groupAppResults").textContent, "");
+});

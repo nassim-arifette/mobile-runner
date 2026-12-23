@@ -460,6 +460,10 @@
                     <label class="field">Android package or x86Sim bundle ID
                       <input id="groupAppId" type="text" maxlength="255" placeholder="org.example.app" spellcheck="false" autocomplete="off" autocapitalize="off">
                     </label>
+                    <label class="check-inline" id="groupApkVerification" hidden>
+                      <input type="checkbox" id="groupVerifyApk" />
+                      <span id="groupVerifyLabel">Compare with the last uploaded APK</span>
+                    </label>
                     <p class="t-hint" id="groupAppHint"></p>
                     <button id="groupCheckApp" type="button" class="btn" disabled>Check app</button>
                     <p class="t-hint" id="groupAppResults" role="status"></p>

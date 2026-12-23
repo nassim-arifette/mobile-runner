@@ -375,6 +375,9 @@ class X86SimTest(unittest.TestCase):
                          dict(id="org.example.demo", installed=True, running=True, paused=False))
         self.assertEqual([name for _, name, _ in self.calls()[before:]], ["app_state"])
         self.assertTrue(self.client.tool("app_status", id="").get("isError"))
+        self.assertTrue(self.client.tool("app_status", id="org.example.demo",
+                                         verify_apk_sha256="ab" * 32).get("isError"))
+        self.assertEqual(len(self.calls()), before + 1)
         self.ok("pause_device")
         before = len(self.calls())
         self.assertEqual(self.value("app_status", id="org.example.demo"),

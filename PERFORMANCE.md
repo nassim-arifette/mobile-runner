@@ -77,7 +77,7 @@ launcher, the device feature preset or the WSL configuration.
 
 ## Device farm measurements
 
-On 22 December 2026 we tested a 16 GiB Windows PC with WHPX. These are
+On 22 and 23 December 2026 we tested a 16 GiB Windows PC with WHPX. These are
 observations for a small counter app on this host. Browser tabs, other
 applications, swap, and cold boot costs affect how many devices fit.
 Use [Device farm](docs/GUIDE.md#start-a-device-farm) to check the current
@@ -96,12 +96,19 @@ checks the remaining sessions and emulator processes.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Android 15 AOSP ATD, 640 MiB | 6 | 6 | 30 | 258 s | 1,859 MiB |
 | Android 15 AOSP ATD, 640 MiB | 8 | 6 | 100 | 287 s | 1,393 MiB |
+| Android 11 AOSP ATD, 512 MiB | 8 | 3 | 100 | 203 s | 708 MiB |
 
 The six-device runs began with 6,185 and 6,762 MiB available respectively.
 The second used an experimental 512 MiB reserve. The next boot needed
 1,280 MiB in addition to that reserve. With 1,537 MiB available, the
 runner declined the two remaining starts. The six guests completed 600
 taps. The median round after installation took about a second across all six.
+
+The Android 11 run started with 3,655 MiB available and a 768 MiB reserve.
+After three devices the fourth would have required 3,840 MiB including
+startup overhead and the reserve. Available memory briefly dipped below
+the reserve during boot. During the actions it stayed above 1,460 MiB.
+The last proportional readings were 700 to 704 MiB per device.
 
 Compact mode used two virtual CPUs, software graphics, one Mesa worker,
 Vulkan off, a 324 × 576 display, read-only copies and cold boot. Android's
@@ -111,8 +118,9 @@ Google services, full graphics or native-resolution checks. Lower results
 from this workload cannot predict how much memory a large application needs.
 
 - Android 15 ATD failed to reach readiness within 240 s at 512 MiB and
-  within 222 s at 528 MiB. One 544 MiB guest took 65 s to become ready
-  and passed 70 taps. At 576 MiB one boot timed out and a second passed
+  within 222 s at 528 MiB. A 536 MiB guest reached readiness in 53 s and
+  passed 100 taps. At 544 MiB, two runs passed 70 and 100 taps in the
+  same app. At 576 MiB one boot timed out and a second passed
   70 taps. Separate 592 and 608 MiB runs passed 50 taps each.
   The multi-device runs used 640 MiB.
   A prepared 640 MiB Quick Boot snapshot failed
@@ -120,14 +128,32 @@ from this workload cannot predict how much memory a large application needs.
 - Android 11 ATD timed out at 384 MiB. At 448 MiB Android reported boot
   completion but the package service failed while installing the UI reader.
   At 480 MiB the connection failed while waiting for the launched app.
-  A separate 496 MiB start via the environment override took 83 s and
-  passed 70 taps. Private resident memory was about 670 MiB. This small
-  saving over 512 MiB needs repeat testing. At 512 MiB one guest passed
-  30 taps. Eight guests started in 519 seconds
+  Using the environment override, one 488 MiB guest passed 100 taps
+  and two 496 MiB runs passed 70 and 100 taps. Private resident memory
+  was about 660 and 670 MiB respectively. Keep the 512 MiB group default.
+  In an earlier 512 MiB pilot, eight guests started in 519 seconds
   and passed the first ten taps each. The harness saw less than 512 MiB of
   free host RAM before the next round and stopped the run. Eight is not a
   confirmed steady capacity. The live group now retains a memory allowance
   for earlier guests even when Windows trims their idle working sets.
+
+### Single Android 15 device
+
+For each configuration we ran the same counter twice in opposite test
+orders. The first cycle installed and launched the APK and checked ten taps.
+The last five cycles each checked ten more taps. These are medians of the
+per-run measurements. Small differences are sensitive to host activity.
+
+| Configuration | Ready | Private resident | Private commit | Next ten taps |
+| --- | ---: | ---: | ---: | ---: |
+| 4233f02, Google APIs, 1,024 MiB | 46.4 s | 1,555 MiB | 1,951 MiB | 1.51 s |
+| Farm runner, Google APIs, 1,024 MiB | 42.9 s | 1,567 MiB | 1,916 MiB | 1.73 s |
+| Farm runner, AOSP ATD, 640 MiB | 31.4 s | 989 MiB | 1,267 MiB | 0.59 s |
+
+The compact ATD profile reduced private resident memory by about 36%
+against the original Google APIs run. With the Google APIs image unchanged,
+the difference was +0.8%. The ATD comparison changes the guest image,
+RAM, screen size and number of renderer workers together.
 
 ### Selective installation and shared RAM
 
@@ -141,6 +167,12 @@ runner released all three sessions.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Android 15 ATD, 640 MiB each | 3.075 s | 2,979 MiB | 214 MiB | 3,009 MiB | 2,011 MiB |
 | Android 11 ATD, 512 MiB each | 2.767 s | 2,069 MiB | 216 MiB | 2,100 MiB | 1,406 MiB |
+
+The two recipients together used 2,006.5 MiB before the upload and
+2,010.8 MiB after the actions on Android 15. On Android 11 the readings
+were 1,398.4 and 1,406.0 MiB. Studio's optional installation comparison
+samples immediately before the upload and just after the install, without
+launching the app. **Measure selected devices** samples the group on demand.
 
 The proportional total assigns each process a fraction of the pages it shares.
 Other processes outside the group can also map these pages. These readings

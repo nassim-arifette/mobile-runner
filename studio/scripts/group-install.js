@@ -30,7 +30,7 @@ function renderGroupInstall(selection = liveSelection()) {
   else if (!ready) reason = "A selected session changed or is busy. Check the selection.";
   else if (file && !file.name.toLowerCase().endsWith("." + ext)) reason = "Choose an ." + ext + " for the selected devices.";
   else if (file && (!file.size || file.size > 256 * 1024 * 1024)) reason = "Choose a non-empty file up to 256 MiB.";
-  button.disabled = !!reason || !file;
+  button.disabled = !!reason || !file || groupMeter.busy;
   $("groupHint").textContent = reason || "Upload once. Each device installs its own copy and keeps its own app data.";
 }
 
@@ -56,13 +56,27 @@ async function installGroupBuild() {
   if (groupUploading || farmState.enabled || matrixBusy || farmState.launching) return;
   renderGroupInstall();
   if ($("groupSend").disabled) return;
-  const { sessions, targets } = liveSelection();
+  const selection = liveSelection();
+  const { sessions, targets } = selection;
+  renderGroupMemory(selection);
+  const revision = groupMeter.revision;
   const file = $("groupBuild").files[0];
   const ext = file.name.split(".").pop().toLowerCase();
   const output = $("groupResults");
   groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
-  output.textContent = "Installing " + file.name + " on " + devicesText(targets.length) + "…";
+  $("groupReadings").textContent = "";
+  let before;
   try {
+    if ($("groupCompare").checked) {
+      output.textContent = "Reading memory before install…";
+      // The session numbers are pinned again by the server before dispatch.
+      before = await sampleGroup(selection).catch(() => null);
+      if (revision !== groupMeter.revision || groupMeter.key !== groupMemoryKey(liveSelection()))
+        throw new Error("Selection changed. No file was sent.");
+      if (before?.cost == null) before = null;
+      $("groupReadings").textContent = before ? "Before install\n" + before.text : "Before-install memory unavailable.";
+    }
+    output.textContent = "Installing " + file.name + " on " + devicesText(targets.length) + "…";
     const response = await authFetch("/upload-group", {
       method: "POST",
       headers: { "X-Mobile-Ext": ext, "X-Mobile-Sessions": JSON.stringify(sessions) },
@@ -85,6 +99,7 @@ async function installGroupBuild() {
       (r.ok ? "Installed" : scrubSecrets(r.error || "Install failed")))].join("\n");
     if (!$("matrixDialog").open) notify(message, success !== targets.length);
     else announce(message);
+    if (before) await compareAfterUpload(selection, before, revision);
   } catch (error) {
     output.textContent = scrubSecrets(error.message);
     if (!$("matrixDialog").open) notify(output.textContent, true);

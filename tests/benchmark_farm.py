@@ -158,6 +158,7 @@ def benchmark(args):
             result["selected"] = [s["target"] for s in selected]
             result["before"] = before
             result["idle"] = [profile(url, s) for s in live]
+            result["before_install"] = measure_group(agent, selected)
             now = time.perf_counter()
             with args.apk.open("rb") as stream:
                 upload = post(url, "/upload-group", stream, **{
@@ -166,6 +167,10 @@ def benchmark(args):
             result["install_seconds"] = round(time.perf_counter() - now, 3)
             check_rows(upload, result["selected"])
             result["upload_bytes"] = args.apk.stat().st_size
+            # Keep the install timing independent of the profiler cache.
+            # Sample before pm or a launch can affect the devices.
+            time.sleep(1.1)
+            result["after_install"] = measure_group(agent, selected)
             after = [installed(args.adb, s) for s in live]
             require(after == [s in selected for s in live], "Unexpected package distribution")
             result["after"] = after

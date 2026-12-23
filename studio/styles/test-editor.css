@@ -484,5 +484,5 @@ details.t-more > summary:hover {
   cursor: pointer;
 }
 #groupSend { margin-top: 8px; }
-#groupReadings, #groupResults, #farmCodeReport { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
-#groupReadings:empty, #groupResults:empty, #farmCodeReport:empty { display: none; }
+#groupReadings, #groupResults, #groupAppResults, #farmCodeReport { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
+#groupReadings:empty, #groupResults:empty, #groupAppResults:empty, #farmCodeReport:empty { display: none; }

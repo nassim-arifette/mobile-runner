@@ -27,7 +27,7 @@ fn each_fleet_tool_has_one_contract_and_preserves_its_input() {
         assert!(names.insert(name), "duplicate contract for {name}");
         assert_eq!(output.is_none(), RAW.contains(&name), "{name}");
         let expected = match name {
-            _ if matches!(name, "sessions" | "android_stats")
+            _ if matches!(name, "sessions" | "android_stats" | "app_status")
                 || tool_kind(name) == ToolKind::HostRead =>
             {
                 json!({"readOnlyHint":true,"openWorldHint":false})

@@ -299,6 +299,7 @@ catalog! {
     attach_vphone(Endpoint, Start) => "Attach a running local vphone iOS VM by QMP Unix socket or loopback TCP, plus optional vphoned control (CID, vsock:CID on Linux, vsock port, tcp:/unix:).",
     connect_ios(Remote, Start) => "Use the configured Appium XCUITest server for a simulator or physical iPhone. For Windows/Linux iPhones with iOS 18+, prepare RemoteXPC and provide udid, platform_version and preinstalled_wda_bundle_id for the signed WebDriverAgent. Use distinct udid, wda_local_port and mjpeg_server_port values for parallel devices.",
     install(App, Action, matrix) => "Install a local Android APK, compatible IPA on vphone, x86Sim build (.app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz), or Appium app, or stage a trusted .app directory built with isim.",
+    app_status(Launch, Passive) => "Check one installed app by exact Android package or x86Sim bundle id on a live session. Does not launch, install or resume. Returns installed, running when known, and optional Android main-process guest PSS or x86Sim process RSS in MiB. Paused devices return only id and paused.",
     launch(Launch, Action, matrix) => "Launch an installed Android package or iOS bundle ID on the selected target.",
     reload_app(ReloadApp, Action) => "Fast app-testing loop: install APK/IPA, launch by package/bundle id, wait briefly, and return a screenshot in one call.",
     vphone_apps(Empty, Action) => "List installed iOS apps on a connected vphone instance via native vphoned.",

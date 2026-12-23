@@ -310,6 +310,7 @@ mod tests {
         for (name, args) in [
             ("android_action", json!({"action":"list"})),
             ("android_stats", json!({})),
+            ("app_status", json!({"id":"org.example.demo"})),
         ] {
             assert!(runner.call(name, args).is_ok());
             assert_eq!(runner.last_active, idle);
@@ -318,6 +319,7 @@ mod tests {
             ("type_text", json!({"text":"東京"})),
             ("press_key", json!({"key":"lock"})),
             ("android_action", json!({"action":"invalid"})),
+            ("app_status", json!({"id":"com.example; id"})),
             (
                 "swipe",
                 json!({"x":2,"y":1,"to_x":4,"to_y":6,"duration_ms":19}),

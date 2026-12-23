@@ -2,6 +2,7 @@
 //! device operations on this session and keep their wire protocols private.
 
 mod adb;
+mod app_status;
 mod avd;
 mod boot;
 mod console;

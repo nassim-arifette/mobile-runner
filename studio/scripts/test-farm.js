@@ -111,6 +111,35 @@ $("farmLoadPhones").onclick = async () => {
   }
 };
 
+$("farmCheckCode").onclick = async () => {
+  const button = $("farmCheckCode");
+  const names = farmPhones();
+  if (!farmState.enabled || button.disabled || !names.length || matrixBusy || farmState.launching) return;
+  const report = $("farmCodeReport");
+  const revision = farmState.revision;
+  button.disabled = true;
+  report.textContent = "Checking prepared code…";
+  try {
+    const { code_groups: groups } = JSON.parse(await call("list_x86sim", { cache_for: names }));
+    if (!farmState.enabled || farmState.revision !== revision) return;
+    if (!Array.isArray(groups) || !groups.length) throw new Error("The launcher did not report prepared code.");
+    const lines = groups.map((group) => {
+      const profiles = group.profiles.join(", ");
+      if (!group.code_mib) return profiles + " · No prepared code reported.";
+      return profiles + " · " + group.code_mib + " MiB of " +
+        (group.profiles.length > 1 ? "matching code" : "prepared code") +
+        " · " + group.current_profiles + " of " + group.profiles.length + " current." +
+        (group.room_low ? " Little room left for app code." : "");
+    });
+    lines.push("Matching code can be reused. Measure live sessions to check actual RAM usage.");
+    report.textContent = lines.join("\n");
+  } catch (error) {
+    if (farmState.enabled && farmState.revision === revision) report.textContent = scrubSecrets(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+
 function farmPhoneLowRam(phone) {
   const setting = $("farmIosMemory").value;
   if (setting) return setting === "low";
@@ -177,7 +206,8 @@ function refreshFarm() {
   const large = discovered.avdDetails?.[avd]?.api >= 37;
   $("farmAndroid").hidden = $("farmBootField").hidden = $("farmRendering").hidden = !avd;
   const phones = farmPhones();
-  $("farmIosMemoryField").hidden = !phones.length;
+  $("farmIosMemoryField").hidden = $("farmCode").hidden = !phones.length;
+  $("farmCodeReport").textContent = "";
   $("farmIosMemoryNote").hidden = !phones.some(farmPhoneLowRam);
   $("farmCopies").disabled = !farmState.enabled || !avd;
   $("farmMemory").disabled = !avd || large;

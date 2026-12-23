@@ -11,6 +11,7 @@ struct State {
     reserved: u64,
     booting: bool,
     shutdown_failed: bool,
+    refused_at_mib: Option<u64>,
 }
 
 pub(super) struct Admission {
@@ -54,6 +55,12 @@ impl Admission {
         loop {
             if state.shutdown_failed {
                 return Err(("FARM_STOP_FAILED", "A previous worker did not confirm shutdown. Check the device before starting another job.".into()));
+            }
+            if state.refused_at_mib.is_some_and(|cost| estimate >= cost) {
+                return Err(("FARM_LOW_MEMORY", format!(
+                    "An earlier boot of this size or smaller left less than {} MiB in reserve. No device started.",
+                    self.reserve_mib
+                )));
             }
             if state.booting {
                 state = self.changed.wait(state).unwrap();
@@ -109,6 +116,42 @@ impl Admission {
 }
 
 impl Permit<'_> {
+    /// A successful boot may use more RAM than estimated. Give short startup
+    /// allocations time to drain before deciding whether to publish a guest.
+    /// The permit still serializes boots. No admission lock is held over I/O.
+    pub(super) fn check_live(
+        &self,
+        mut read: impl FnMut() -> Option<u64>,
+        mut wait: impl FnMut(std::time::Duration),
+    ) -> Result<(), String> {
+        let reserve = self.gate.reserve_mib;
+        if reserve == 0 {
+            return Ok(());
+        }
+        let Some(mut free) = read() else {
+            // On hosts without counters, enter() admits at most one live guest.
+            return Ok(());
+        };
+        if free >= reserve {
+            return Ok(());
+        }
+        for ms in [250, 500, 750, 1000, 1500] {
+            wait(std::time::Duration::from_millis(ms));
+            if let Some(now) = read() {
+                if now >= reserve {
+                    return Ok(());
+                }
+                free = now;
+            }
+        }
+        // Avoid repeated boot-and-stop cycles for identical copies. A less
+        // expensive recipe must still pass the ordinary live budget checks.
+        self.gate.state.lock().unwrap().refused_at_mib = Some(self.estimate);
+        Err(format!(
+            "Only {free} MiB available after boot, below the {reserve} MiB reserve. Releasing this new device."
+        ))
+    }
+
     pub(super) fn ready(&mut self) {
         self.booting = false;
         self.gate.state.lock().unwrap().booting = false;
@@ -143,6 +186,53 @@ impl Drop for Permit<'_> {
 mod tests {
     use super::*;
     use std::{sync::mpsc::channel, time::Duration};
+
+    #[test]
+    fn transient_boot_pressure_keeps_the_device_and_never_relaxes_the_reserve() {
+        let gate = Admission::new(768, Some(3600));
+        let permit = gate.enter(1280, || Some(3600)).unwrap();
+        let mut readings = [Some(630), None, Some(768)].into_iter();
+        let mut delays = Vec::new();
+        permit
+            .check_live(|| readings.next().unwrap(), |d| delays.push(d.as_millis()))
+            .unwrap();
+        assert_eq!(delays, [250, 500]);
+        permit.keep(768);
+        assert_eq!(gate.kept(), 1);
+    }
+
+    #[test]
+    fn sustained_pressure_only_refuses_this_and_larger_live_boots() {
+        let gate = Admission::new(768, Some(7100));
+        gate.enter(1280, || Some(7100)).unwrap().keep(768);
+        let permit = gate.enter(4352, || Some(6000)).unwrap();
+        let mut time = Duration::ZERO;
+        let error = permit
+            .check_live(|| Some(711), |delay| time += delay)
+            .unwrap_err();
+        assert_eq!(time, Duration::from_secs(4));
+        assert!(error.contains("711 MiB"));
+        drop(permit);
+        for cost in [4352, 4608] {
+            assert_eq!(
+                gate.enter(cost, || Some(6000)).err().unwrap().0,
+                "FARM_LOW_MEMORY"
+            );
+        }
+        let smaller = gate.enter(1280, || Some(6000)).unwrap();
+        smaller
+            .check_live(|| Some(3900), |_| unreachable!())
+            .unwrap();
+        assert_eq!(gate.kept(), 1);
+    }
+
+    #[test]
+    fn missing_post_boot_samples_do_not_erase_a_low_reading() {
+        let gate = Admission::new(512, Some(3000));
+        let permit = gate.enter(1280, || Some(3000)).unwrap();
+        let mut readings = [511].into_iter();
+        assert!(permit.check_live(|| readings.next(), |_| {}).is_err());
+    }
 
     #[test]
     fn refuses_oversized_jobs_and_frees_failed_boot_reservations() {

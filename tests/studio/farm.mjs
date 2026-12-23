@@ -382,3 +382,41 @@ test("Rendering overrides and the x86Sim soft target apply only to their own far
     "farm-ios-1": { x86sim: "Téléphone λ", x86sim_low_ram: false },
   });
 });
+
+test("The shared code check asks only about chosen profiles and drops outdated answers", async () => {
+  let reply;
+  const ui = await studio(0, ({ arguments: args }) => {
+    if (!args.cache_for) return Response.json({ phones: [...inventory.phones,
+      { name: "QA B", model: "iPhone", installed: true, state: "off" }] });
+    return new Promise((resolve) => { reply = resolve; });
+  }, devices);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  await $("farmLoadPhones").onclick();
+  const phones = $("farmPhones").querySelectorAll("input");
+  assert.equal($("farmCode").hidden, true);
+  for (const input of phones) {
+    input.checked = true;
+    input.onchange();
+  }
+  assert.equal($("farmCode").hidden, false);
+  assert.equal(ui.requests.length, 1);
+  const status = () => Response.json({ code_groups: [{
+    profiles: ["Téléphone λ", "QA B"], code_mib: 284, current_profiles: 2, room_low: false,
+  }] });
+  const first = $("farmCheckCode").onclick();
+  await ui.tick();
+  assert.equal(ui.requests.at(-1).name, "list_x86sim");
+  assert.deepEqual(ui.requests.at(-1).arguments, { cache_for: ["Téléphone λ", "QA B"] });
+  reply(status());
+  await first;
+  assert.match($("farmCodeReport").textContent, /Téléphone λ, QA B · 284 MiB of matching code/);
+  const second = $("farmCheckCode").onclick();
+  await ui.tick();
+  phones[0].checked = false;
+  phones[0].onchange();
+  reply(status());
+  await second;
+  assert.equal($("farmCodeReport").textContent, "");
+  assert.equal($("farmCheckCode").disabled, false);
+});

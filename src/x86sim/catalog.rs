@@ -10,7 +10,9 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-pub fn list_phones(live: bool) -> Result<Value> {
+mod code;
+
+pub fn list_phones(live: bool, cache_for: Option<&[String]>) -> Result<Value> {
     // Keep ordinary discovery fast. A farm asks for fresh state explicitly,
     // then checks it again under the exclusive lock when the device starts.
     let mut inventory = mcp::query(|client| {
@@ -40,6 +42,9 @@ pub fn list_phones(live: bool) -> Result<Value> {
                     device["paired_boot"] = json!(true);
                 }
             }
+        }
+        if let Some(selected) = cache_for {
+            inventory["code_groups"] = code::inspect(client, &inventory["phones"], selected)?;
         }
         Ok(inventory)
     })?;

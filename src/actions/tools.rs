@@ -22,7 +22,7 @@ macro_rules! params {
 }
 
 params!(Empty {});
-params!(X86List { live: Option<bool> });
+params!(X86List { live: Option<bool>, cache_for: Option<Vec<String>> });
 params!(NewX86Sim { model: String, name: String, runtime: Option<String> });
 params!(X86Action { tool: String, arguments: Option<Value> });
 params!(AndroidImages { install: Option<String> });
@@ -278,7 +278,7 @@ macro_rules! catalog {
 
 catalog! {
     devices(Empty, HostRead) => "Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
-    list_x86sim(X86List, HostRead) => "List x86Sim models, model specs, installed runtimes and existing devices (phones) on Linux or WSL2. Set live to include power state for farm selection. Does not boot a device.",
+    list_x86sim(X86List, HostRead) => "List x86Sim models, model specs, installed runtimes and existing devices (phones) on Linux or WSL2. Set live to include power state for farm selection. Pass cache_for with exact profile names to compare prepared code images in code_groups. Does not build code or boot a device.",
     create_x86sim(NewX86Sim, HostWrite) => "Create an Apple simulator from list_x86sim.models with a unique name and optional installed runtime build or version. Does not boot. Use start_ios with x86sim set to the name.",
     x86sim_action(X86Action, Action) => "Control an attached x86Sim target. Use tool=list to see supported session tools and their input schemas. Pass a tool name and its arguments without phone. For all native tools including host operations, use mobile-runner x86sim mcp.",
     check_x86sim(Empty, HostRead) => "Check the configured x86Sim host and runtime prerequisites on Linux or Windows with WSL2. Does not start a phone. Inspect ready and individual checks.",

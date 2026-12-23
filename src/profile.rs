@@ -47,6 +47,17 @@ pub(crate) struct Profiler {
 }
 
 impl Profiler {
+    /// Only explicit group measurements request the per-process split for
+    /// x86Sim. Regular performance polling keeps using the launcher sample.
+    pub(crate) fn selected<'a>(&self, sources: impl Iterator<Item = &'a Source>) -> Vec<Reading> {
+        let sources: Vec<_> = sources.collect();
+        let mut readings = Vec::with_capacity(sources.len());
+        readings.extend(sources.iter().map(|source| self.read(source)));
+        #[cfg(any(windows, target_os = "linux"))]
+        self.phones.complete(&sources, &mut readings);
+        readings
+    }
+
     /// Called only on a bounded background worker. Contending clients skip
     /// a tick instead of queuing more measurements behind a slow device.
     pub(crate) fn read(&self, source: &Source) -> Reading {

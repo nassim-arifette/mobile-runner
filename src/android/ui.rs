@@ -7,26 +7,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn capture_disconnected(error: &anyhow::Error, serial: &str) -> bool {
+    let absent = format!("error: device '{serial}' not found");
+    error.chain().any(|e| {
+        let message = e.to_string();
+        let message = message.trim_end();
+        message.ends_with("device offline") || message.ends_with(&absent)
+    })
+}
+
 /// Only retry a read from an owned emulator while ADB reconnects. A shell
 /// command or gesture may already have taken effect when its connection drops.
 fn read_screencap(
-    owned: bool,
+    owned_serial: Option<&str>,
     timeout: Duration,
     mut read: impl FnMut(Duration) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     let start = Instant::now();
-    for delay_ms in [150, 300, 600] {
+    for delay_ms in [150, 300, 600, 1000, 1000] {
         let remaining = timeout
             .checked_sub(start.elapsed())
             .context("screenshot timed out")?;
         let delay = Duration::from_millis(delay_ms);
         match read(remaining) {
             Err(error)
-                if owned
-                    && start.elapsed() + delay < timeout
-                    && error
-                        .chain()
-                        .any(|e| e.to_string().trim_end().ends_with("device offline")) =>
+                if start.elapsed() + delay < timeout
+                    && owned_serial.is_some_and(|s| capture_disconnected(&error, s)) =>
             {
                 thread::sleep(delay);
             }
@@ -216,8 +222,16 @@ impl Android {
         // A compositor transition can return a well-formed but transparent
         // frame. Retry the read once, never the action that preceded it.
         let args = ["exec-out", "screencap", "-p"];
-        let capture = |limit| {
-            read_screencap(self.owned.is_some(), limit, |left| {
+        let serial = self.owned.as_ref().map(|_| self.serial.clone());
+        let mut capture = |limit| {
+            read_screencap(serial.as_deref(), limit, |left| {
+                // A port can be reused after a crash. Never follow it to a new guest.
+                if let Some(process) = &mut self.owned {
+                    ensure!(
+                        process.child.try_wait()?.is_none(),
+                        "emulator exited during screenshot"
+                    );
+                }
                 self.execute(&args, left)
             })
         };
@@ -455,26 +469,36 @@ mod tests {
     #[test]
     fn only_a_transient_offline_emulator_capture_retries() {
         let mut calls = 0;
-        let result = read_screencap(true, Duration::from_secs(3), |remaining| {
+        let result = read_screencap(Some("emulator-5554"), Duration::from_secs(3), |remaining| {
             calls += 1;
             if calls == 1 {
                 bail!("adb exited with exit status: 255: error: device offline");
+            }
+            if calls == 2 {
+                bail!("adb exited with exit status: 255: error: device 'emulator-5554' not found");
             }
             assert!(remaining < Duration::from_secs(3));
             Ok(vec![42])
         });
         assert_eq!(result.unwrap(), [42]);
-        assert_eq!(calls, 2);
+        assert_eq!(calls, 3);
         for (owned, timeout, message) in [
             (false, 1000, "device offline"),
             (true, 20, "device offline"),
             (true, 1000, "device unauthorized"),
+            (true, 1000, "error: device 'emulator-5556' not found"),
+            (false, 1000, "error: device 'emulator-5554' not found"),
+            (true, 1000, "error: file not found"),
         ] {
             let mut attempts = 0;
-            let failure = read_screencap(owned, Duration::from_millis(timeout), |_| {
-                attempts += 1;
-                bail!(message)
-            });
+            let failure = read_screencap(
+                owned.then_some("emulator-5554"),
+                Duration::from_millis(timeout),
+                |_| {
+                    attempts += 1;
+                    bail!(message)
+                },
+            );
             assert!(failure.is_err());
             assert_eq!(attempts, 1);
         }

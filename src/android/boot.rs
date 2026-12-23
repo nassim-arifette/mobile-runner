@@ -174,14 +174,14 @@ fn configure_acceleration(
     Ok(Duration::from_secs(secs))
 }
 
-fn guest_memory(api: Option<u32>, requested: Option<&str>) -> Result<String> {
+fn guest_memory(api: Option<u32>, requested: Option<&str>) -> Result<u32> {
     let mb: u32 = requested
         .unwrap_or("1024")
         .parse()
         .context("invalid MOBILE_ANDROID_RAM_MB")?;
     ensure!(mb > 0, "MOBILE_ANDROID_RAM_MB must be positive");
     // Android Emulator 37.1.11+ enforces a 4 GiB floor for API 37 phones.
-    Ok(guest_mib(api, mb).to_string())
+    Ok(guest_mib(api, mb))
 }
 
 pub(crate) fn guest_mib(api: Option<u32>, mb: u32) -> u32 {
@@ -229,6 +229,7 @@ struct EmulatorLaunch {
     command: Command,
     sdk_tmp: Option<tempfile::TempDir>,
     quickboot: bool,
+    guest_mb: u32,
     timeout: Duration,
 }
 
@@ -253,7 +254,8 @@ fn prepare_emulator(
         .memory_mb
         .map(|v| v.to_string())
         .or_else(|| std::env::var("MOBILE_ANDROID_RAM_MB").ok());
-    let ram_mb = guest_memory(profile.api, ram.as_deref())?;
+    let guest_mb = guest_memory(profile.api, ram.as_deref())?;
+    let ram_mb = guest_mb.to_string();
     // Keep host GL and shared memory pools in sync with the guest's -qemu -m value.
     cmd.args(["-memory", &ram_mb]);
     let cores = options
@@ -330,6 +332,7 @@ fn prepare_emulator(
         command: cmd,
         sdk_tmp,
         quickboot,
+        guest_mb,
         timeout,
     })
 }
@@ -369,6 +372,7 @@ impl Android {
             mut command,
             sdk_tmp,
             quickboot,
+            guest_mb,
             timeout,
         } = prepare_emulator(avd, window, read_only, &report, options)?;
         let started = Instant::now();
@@ -405,6 +409,17 @@ impl Android {
             );
         }
         if let Some(path) = reader {
+            if guest_mb < 1024 && !quickboot {
+                // Small cold guests may expose sys.boot_completed before the
+                // package service answers. Probe it before the first write.
+                let budget = until.saturating_duration_since(Instant::now());
+                device
+                    .wait_ready(
+                        super::Readiness::PackageManager,
+                        budget.min(Duration::from_secs(30)),
+                    )
+                    .context("wait for package manager before installing the Android UI reader")?;
+            }
             device.start_reader(&path, quickboot)?;
         }
         Ok(device)
@@ -658,10 +673,10 @@ mod tests {
 
     #[test]
     fn memory_floor_only_applies_from_api_37() -> Result<()> {
-        assert_eq!(guest_memory(Some(37), None)?, "4096");
-        assert_eq!(guest_memory(Some(37), Some("2048"))?, "4096");
-        assert_eq!(guest_memory(Some(37), Some("6144"))?, "6144");
-        assert_eq!(guest_memory(Some(35), Some("2048"))?, "2048");
+        assert_eq!(guest_memory(Some(37), None)?, 4096);
+        assert_eq!(guest_memory(Some(37), Some("2048"))?, 4096);
+        assert_eq!(guest_memory(Some(37), Some("6144"))?, 6144);
+        assert_eq!(guest_memory(Some(35), Some("2048"))?, 2048);
         Ok(())
     }
 

@@ -185,7 +185,15 @@ impl Job<'_> {
         self.tracker.phase("boot");
         let mut runner = slot.lock().unwrap();
         let started = Instant::now();
-        let ready = self.boot(&mut runner);
+        let ready = self.boot(&mut runner).and_then(|()| {
+            if self.keep_running {
+                permit
+                    .check_live(headroom, std::thread::sleep)
+                    .map_err(|why| tool_error::preflight("FARM_LOW_MEMORY", why))?;
+                self.check()?;
+            }
+            Ok(())
+        });
         let boot_ms = started.elapsed().as_millis();
         let mut row = match ready {
             Ok(()) if self.keep_running => {

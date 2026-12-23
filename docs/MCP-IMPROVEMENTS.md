@@ -64,6 +64,14 @@ Use `check_x86sim` before troubleshooting boot. Review `diagnosis.failed_checks`
 
 ### Farm jobs and selective installs
 
+With a compatible x86Sim launcher, request prepared code status only for the profiles of interest. This is separate from measuring live memory.
+
+```json
+{"name":"list_x86sim","arguments":{"cache_for":["QA 1","QA 2"]}}
+```
+
+Each `code_groups` entry contains a list of profile names, `code_mib`, the count of `current_profiles` and a `room_low` flag. Profiles only match when the launcher reports the same nonempty code image, translator version and size. This check cannot establish which pages are mapped or the amount of RAM saved. It does not expose cache paths, build code or start devices.
+
 Use `run_matrix` for 1–64 unique target names. With live sessions, set `parallelism` to 1–8 to bound execution. Results keep the input order. A queued call pins the sessions it observes before dispatch. Include the session numbers from `sessions` to also guard against replacement since the last listing.
 
 For new devices, omit `sessions` and give one recipe per target in `farm.devices`. This example validates a live group and reads the current memory budget. Replace the AVD and phone names with installed test profiles.

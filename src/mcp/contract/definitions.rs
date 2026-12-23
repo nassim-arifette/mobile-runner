@@ -153,7 +153,7 @@ fn for_tool(name: &str) -> Definition {
             &["ready"],
         ),
         "list_x86sim" => ReadOnly.object(
-            json!({"models":strings,"runtimes":strings,"phones":objects,"specs":object}),
+            json!({"models":strings,"runtimes":strings,"phones":objects,"specs":object,"code_groups":objects}),
             &["models", "runtimes", "phones"],
         ),
         "create_x86sim" => Create.object(

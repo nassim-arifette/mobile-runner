@@ -269,8 +269,11 @@ impl Fleet {
         if sources.len() != selected.len() {
             return Err(changed());
         }
-        for (row, source) in sources {
-            row["performance"] = json!(self.profiler.read(&source));
+        let readings = self
+            .profiler
+            .selected(sources.iter().map(|(_, source)| source.as_ref()));
+        for ((row, _), reading) in sources.into_iter().zip(readings) {
+            row["performance"] = json!(reading);
         }
         let watch = self.watch();
         if selected

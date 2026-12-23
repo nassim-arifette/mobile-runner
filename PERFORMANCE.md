@@ -110,14 +110,20 @@ omit services and hardware rendering. Use an appropriate system image for
 Google services, full graphics or native-resolution checks. Lower results
 from this workload cannot predict how much memory a large application needs.
 
-- Android 15 ATD failed to reach readiness within 240 s at 512 and 576 MiB.
-  One 608 MiB guest passed 50 taps. The multi-device runs used 640 MiB.
+- Android 15 ATD failed to reach readiness within 240 s at 512 MiB and
+  within 222 s at 528 MiB. One 544 MiB guest took 65 s to become ready
+  and passed 70 taps. At 576 MiB one boot timed out and a second passed
+  70 taps. Separate 592 and 608 MiB runs passed 50 taps each.
+  The multi-device runs used 640 MiB.
   A prepared 640 MiB Quick Boot snapshot failed
   to restore on this WHPX machine. Keep cold boot for this setup.
 - Android 11 ATD timed out at 384 MiB. At 448 MiB Android reported boot
   completion but the package service failed while installing the UI reader.
   At 480 MiB the connection failed while waiting for the launched app.
-  At 512 MiB one guest passed 30 taps. Eight guests started in 519 seconds
+  A separate 496 MiB start via the environment override took 83 s and
+  passed 70 taps. Private resident memory was about 670 MiB. This small
+  saving over 512 MiB needs repeat testing. At 512 MiB one guest passed
+  30 taps. Eight guests started in 519 seconds
   and passed the first ten taps each. The harness saw less than 512 MiB of
   free host RAM before the next round and stopped the run. Eight is not a
   confirmed steady capacity. The live group now retains a memory allowance
@@ -153,6 +159,14 @@ installation saved. The two runs use different OS images and guest sizes.
   each helper's PSS by its total number of users, including unselected
   devices. A missing user count stays unknown. Guest RAM, process commitment,
   working set and proportional cost measure different things.
+- **x86Sim** normally supplies a proportional estimate through its device
+  list. An explicit `sessions.measure` can add a breakdown. On Windows,
+  one optional Python 3 process in the configured WSL distribution checks
+  the selected phones' bootstrap markers, ancestry and process start times.
+  It reads memory counters from `/proc` without inspecting application data.
+  No device folders or command lines appear in the response. A missing
+  interpreter or unreadable mapping leaves the launcher's estimate intact.
+  Ordinary polling never starts this probe.
 - **Storage** is separate from memory. Multiple Android copies can use a
   single base image. A selected upload sends one file to the host. Each
   platform still performs a separate install per selected guest.

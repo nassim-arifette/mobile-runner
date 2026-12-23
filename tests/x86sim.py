@@ -116,6 +116,10 @@ def serve():
                         "models": ["iPhone 16", "iPad mini", "Apple TV 4K", "Apple Vision Pro (at 1080p)",
                                    "Apple Watch Ultra 3 (49mm)"],
                         "runtimes": ["watchOS 27.1 (24R99)"]}
+            elif name == "aot_status":
+                assert args == {"phone": "qa"}
+                data = {"phone": "qa", "image": "/private/code.img", "image_mb": 216, "image_current": True,
+                        "codegen": "0x12", "room_low": False, "need_rebuild": [{"path": "/private/file"}]}
             elif name == "sim_add_device":
                 created.append(dict(name=args["name"], id="device-a64-watch", installed=True,
                                     label=args["model"] + " · " + args["name"], os="watchOS 27.1"))
@@ -412,6 +416,14 @@ class X86SimTest(unittest.TestCase):
         self.assertNotIn("path", phones[0])
         self.assertEqual([name for _, name, _ in self.calls()][-2:],
                          ["sim_devices", "phones_list"])
+
+    def test_cache_check_is_explicit_and_does_not_expose_paths_or_boot(self):
+        info = self.value("list_x86sim", cache_for=["qa"])
+        self.assertEqual(info["code_groups"], [
+            dict(profiles=["qa"], code_mib=216, current_profiles=1, room_low=False)])
+        self.assertNotIn("/private", json.dumps(info))
+        self.assertEqual([n for _, n, _ in self.calls() if n.startswith(("sim_", "aot_"))],
+                         ["sim_devices", "aot_status"])
 
     def test_create_and_catalog_keep_platforms_and_never_boot(self):
         catalog = self.value("list_x86sim")

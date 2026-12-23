@@ -106,7 +106,10 @@ impl Runner {
     }
 
     pub(super) fn list_x86sim(&mut self, options: X86List) -> Result<Reply> {
-        Ok(x86sim::list_phones(options.live.unwrap_or(false))?.into())
+        Ok(
+            x86sim::list_phones(options.live.unwrap_or(false), options.cache_for.as_deref())?
+                .into(),
+        )
     }
 
     pub(super) fn create_x86sim(&mut self, a: NewX86Sim) -> Result<Reply> {

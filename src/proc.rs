@@ -55,10 +55,10 @@ pub fn output(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
     output_with_input(cmd, timeout, &[])
 }
 
-// SDK tools prompt for a handful of short answers. Drain their progress logs
-// while they run, otherwise a full pipe can stall an entire image download.
+// Feed bounded input to SDK tools and the optional WSL profiler. Drain
+// progress logs concurrently so a full pipe cannot stall a download.
 pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> Result<Vec<u8>> {
-    anyhow::ensure!(input.len() <= 512, "SDK answers too long");
+    anyhow::ensure!(input.len() <= 32 * 1024, "Command input too long");
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .stdin(if input.is_empty() {
@@ -75,8 +75,12 @@ pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> 
     let out = thread::spawn(move || read_limited(stdout, LIMIT));
     let err = thread::spawn(move || read_limited(stderr, 1024 * 1024));
     if let Some(mut stdin) = child.stdin.take() {
-        // A tool that needs no answers may have closed stdin already.
-        let _ = stdin.write_all(input);
+        // Do not block the deadline if a command never reads a long input.
+        // Closing the child releases its pipe, even on timeout.
+        let bytes = input.to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
     }
     let Some(status) = child.wait_timeout(timeout)? else {
         let _ = child.kill();
@@ -502,6 +506,25 @@ mod tests {
             b"no\n",
         )?;
         assert_eq!(output, b"no");
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_command_input_is_refused_before_spawn() {
+        let err = output_with_input(
+            &mut Command::new("not-a-real-executable"),
+            Duration::from_secs(1),
+            &vec![0; 32 * 1024 + 1],
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Command input too long");
+    }
+
+    #[test]
+    fn large_selection_does_not_block_pipe_output() -> Result<()> {
+        let bytes = vec![b'a'; 32 * 1024];
+        let out = output_with_input(&mut Command::new("cat"), Duration::from_secs(3), &bytes)?;
+        assert_eq!(out, bytes);
         Ok(())
     }
 

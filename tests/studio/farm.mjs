@@ -273,7 +273,7 @@ test("The group reads only pinned guests and apportions shared pages once", asyn
     seen.push([name, args]);
     return Response.json(members.map((row) => ({ ...row, performance: {
       state: "ready", memory_kind: "working_set", memory_mib: 500,
-      private_commit_mib: 768,
+      private_commit_mib: 768, snapshot_overlap_mib: 47,
       resident: { private_mib: 400, shared_mib: 100, proportional_mib: 450 },
     } })));
   }, devices, members);
@@ -290,6 +290,8 @@ test("The group reads only pinned guests and apportions shared pages once", asyn
   assert.match(text, /1.50 GiB private commit · Windows/);
   assert.match(text, /Farm λ · 450 MiB proportional · 768 MiB private commit/);
   assert.match(text, /800 MiB private · 100 MiB share of common pages/);
+  assert.match(text, /47 MiB of Quick Boot pages marked shared/);
+  assert.doesNotMatch(text, /94 MiB/);
   assert.doesNotMatch(text, /other ·/);
   $("clearLive").onclick();
   assert.equal($("groupReadings").textContent, "");
@@ -456,6 +458,7 @@ function comparisonSample(members, index) {
     ...row, performance: {
       state: "ready", memory_kind: "working_set", memory_mib: 500,
       private_commit_mib: index === 1 ? 1024 : 1088,
+      snapshot_overlap_mib: index === 1 ? 32 : 30.5,
       ksm_mapped_mib: index === 1 ? 12 : 14, swap_pss_mib: index === 1 ? 30 : 0,
       resident: index === 1 ? { private_mib: 400, shared_mib: 100, proportional_mib: 450 }
         : { private_mib: 401.5, shared_mib: 98.5, proportional_mib: 450.25 },
@@ -477,6 +480,7 @@ test("An opt-in RAM comparison measures the same recipients on both sides of one
   assert.match(text, /Proportional 900.0 → 900.5 MiB \(\+0.5\)/);
   assert.match(text, /Private 800.0 → 803.0 MiB \(\+3.0\)/);
   assert.match(text, /Share of common pages 100.0 → 97.5 MiB \(-2.5\)/);
+  assert.match(text, /Quick Boot overlap across all selected devices 32.0 → 30.5 MiB/);
   assert.match(text, /KSM mappings counted in full 24.0 → 28.0 MiB/);
   assert.match(text, /Proportional swap 60.0 → 0.0 MiB/);
   assert.match(text, /Private commit \(separate\) 2048.0 → 2176.0 MiB \(\+128.0\)/);

@@ -27,10 +27,24 @@ impl Source {
         match pid {
             Some(pid) => Self::Process(Box::new(Process {
                 pid,
+                #[cfg(windows)]
+                snapshot: None,
                 last: Mutex::default(),
             })),
             None => Self::Unavailable,
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_snapshot(
+        mut self,
+        image: Option<&std::path::Path>,
+        child: Option<&crate::proc::OwnedChild>,
+    ) -> Self {
+        if let (Self::Process(process), Some(image), Some(child)) = (&mut self, image, child) {
+            process.snapshot = windows::Snapshot::from_guest(image, child);
+        }
+        self
     }
 
     pub(crate) fn phone(name: String) -> Self {
@@ -55,6 +69,8 @@ impl Profiler {
         readings.extend(sources.iter().map(|source| self.read(source)));
         #[cfg(any(windows, target_os = "linux"))]
         self.phones.complete(&sources, &mut readings);
+        #[cfg(windows)]
+        windows::snapshot::complete(&sources, &mut readings);
         readings
     }
 
@@ -125,6 +141,10 @@ pub(crate) struct Reading {
     resident: Option<Resident>,
     #[serde(flatten)]
     pages: PageMetrics,
+    // Same intersection on each selected row. Never cached or summed.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot_overlap_mib: Option<f64>,
     gpu_helper_mib: Option<f64>,
     gpu_shared_by: Option<usize>,
     processes: Option<usize>,
@@ -140,6 +160,8 @@ impl Reading {
             memory_kind: None,
             resident: None,
             pages: PageMetrics::default(),
+            #[cfg(windows)]
+            snapshot_overlap_mib: None,
             gpu_helper_mib: None,
             gpu_shared_by: None,
             processes: None,
@@ -168,6 +190,8 @@ struct ProcessSample {
 
 pub(crate) struct Process {
     pid: u32,
+    #[cfg(windows)]
+    snapshot: Option<windows::Snapshot>,
     last: Mutex<Option<Point>>,
 }
 

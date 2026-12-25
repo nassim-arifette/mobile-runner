@@ -89,10 +89,18 @@ def measure_group(agent, selected):
         if "private_mib" in summary:
             require(math.isclose(summary["private_mib"] + summary["common_share_mib"],
                                  summary["proportional_mib"]), "Invalid memory breakdown")
+    overlaps = [row["performance"].get("snapshot_overlap_mib") for row in measured.values()]
+    if any(v is not None for v in overlaps):
+        require(len(overlaps) >= 2 and not summary["missing"]
+                and all(v == overlaps[0] for v in overlaps)
+                and summary.get("snapshot_overlap_mib") == overlaps[0],
+                "Quick Boot overlap must describe one complete selection")
+    else:
+        require("snapshot_overlap_mib" not in summary, "Missing snapshot evidence")
     require({t: r["session"] for t, r in measured.items()} == requested,
             "Measured the wrong sessions")
     fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
-              "ksm_mapped_mib", "swap_pss_mib", "private_commit_mib")
+              "ksm_mapped_mib", "swap_pss_mib", "private_commit_mib", "snapshot_overlap_mib")
     return {t: {k: row["performance"][k] for k in fields if k in row["performance"]}
             for t, row in measured.items()}
 

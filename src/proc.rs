@@ -102,7 +102,7 @@ pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> 
 pub struct OwnedChild {
     pub child: Child,
     #[cfg(windows)]
-    job: Option<std::os::windows::io::OwnedHandle>,
+    job: Option<std::sync::Arc<std::os::windows::io::OwnedHandle>>,
 }
 
 impl OwnedChild {
@@ -133,7 +133,7 @@ impl OwnedChild {
             .spawn()
             .with_context(|| format!("starting {:?}", cmd.get_program()))?;
         #[cfg(windows)]
-        let job = attach_windows_job(&child);
+        let job = attach_windows_job(&child).map(std::sync::Arc::new);
         Ok(Self {
             child,
             #[cfg(windows)]
@@ -146,6 +146,13 @@ impl OwnedChild {
             bail!("runtime exited with {s}; check its stderr");
         }
         Ok(())
+    }
+
+    // A profile may outlive its device. Never keep a kill-on-close job
+    // open for the lifetime of a cached sample or Studio connection.
+    #[cfg(windows)]
+    pub(crate) fn windows_job(&self) -> Option<std::sync::Weak<std::os::windows::io::OwnedHandle>> {
+        self.job.as_ref().map(std::sync::Arc::downgrade)
     }
 
     /// A live trim needs a private Windows job. It must not walk unowned
@@ -164,7 +171,7 @@ impl OwnedChild {
     pub(crate) fn trim_live_working_set(&self) -> bool {
         #[cfg(windows)]
         {
-            self.job.as_ref().is_some_and(trim_windows_job)
+            self.job.as_deref().is_some_and(trim_windows_job)
         }
         #[cfg(not(windows))]
         {
@@ -234,13 +241,30 @@ fn attach_windows_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle
 #[cfg(windows)]
 pub(crate) fn trim_windows_job(job: &std::os::windows::io::OwnedHandle) -> bool {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::{
-            JobObjects::{IsProcessInJob, JobObjectBasicProcessIdList, QueryInformationJobObject},
-            ProcessStatus::K32EmptyWorkingSet,
-            Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA},
-        },
+    use windows_sys::Win32::System::{
+        ProcessStatus::K32EmptyWorkingSet, Threading::PROCESS_SET_QUOTA,
+    };
+
+    let Some(processes) = job_processes(job, PROCESS_SET_QUOTA) else {
+        return false;
+    };
+    let mut trimmed = false;
+    for process in processes {
+        // SAFETY: the live handle belongs to this job and has SET_QUOTA.
+        trimmed |= unsafe { K32EmptyWorkingSet(process.as_raw_handle()) } != 0;
+    }
+    trimmed
+}
+
+#[cfg(windows)]
+pub(crate) fn job_processes(
+    job: &std::os::windows::io::OwnedHandle,
+    access: u32,
+) -> Option<Vec<std::os::windows::io::OwnedHandle>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{
+        JobObjects::{IsProcessInJob, JobObjectBasicProcessIdList, QueryInformationJobObject},
+        Threading::{OpenProcess, PROCESS_QUERY_INFORMATION},
     };
     #[repr(C)]
     struct PidList {
@@ -263,28 +287,30 @@ pub(crate) fn trim_windows_job(job: &std::os::windows::io::OwnedHandle) -> bool 
             std::ptr::null_mut(),
         )
     };
-    if ok == 0 {
-        return false;
+    if ok == 0 || list.in_list != list.assigned {
+        return None;
     }
-    let count = (list.in_list as usize).min(list.pids.len());
-    let mut trimmed = false;
-    for &pid in &list.pids[..count] {
-        if let Ok(pid) = u32::try_from(pid) {
-            // SAFETY: both handles remain live until the membership check
-            // and trim complete. The PID may have been reused since the query.
-            unsafe {
-                let proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, 0, pid);
-                if !proc.is_null() {
-                    let mut member = 0;
-                    if IsProcessInJob(proc, job.as_raw_handle(), &mut member) != 0 && member != 0 {
-                        trimmed |= K32EmptyWorkingSet(proc) != 0;
-                    }
-                    CloseHandle(proc);
-                }
+    let members = list.pids.get(..list.in_list as usize)?;
+    let mut live = Vec::with_capacity(members.len());
+    for &pid in members {
+        let pid = u32::try_from(pid).ok()?;
+        // SAFETY: request a new owned process handle. The PID can be reused
+        // since enumeration, so check job membership on that exact handle.
+        unsafe {
+            let raw = OpenProcess(access | PROCESS_QUERY_INFORMATION, 0, pid);
+            if raw.is_null() {
+                continue;
+            }
+            let process = OwnedHandle::from_raw_handle(raw);
+            let mut member = 0;
+            if IsProcessInJob(process.as_raw_handle(), job.as_raw_handle(), &mut member) != 0
+                && member != 0
+            {
+                live.push(process);
             }
         }
     }
-    trimmed
+    Some(live)
 }
 
 /// Opt a child process into Linux Kernel Samepage Merging (`PR_SET_MEMORY_MERGE`,

@@ -2,7 +2,9 @@
 //! Working sets include shared pages, so the sum is not a private-memory total.
 
 mod sharing;
+pub(super) mod snapshot;
 use super::{ProcessSample, Resident};
+pub(super) use snapshot::Snapshot;
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},

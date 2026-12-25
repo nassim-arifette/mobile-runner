@@ -63,6 +63,8 @@ pub struct Android {
     // Drop the child before removing its private SDK overlays.
     _sdk_tmp: Option<tempfile::TempDir>,
     save_snapshot: bool,
+    #[cfg(windows)]
+    snapshot_image: Option<std::path::PathBuf>,
     adb_direct: Option<u16>,
     console: Option<Console>,
     console_touch: bool,
@@ -80,6 +82,8 @@ impl Android {
             owned: None,
             _sdk_tmp: None,
             save_snapshot: false,
+            #[cfg(windows)]
+            snapshot_image: None,
             adb_direct: None,
             console: None,
             console_touch: false,
@@ -94,8 +98,12 @@ impl Android {
         self.owned.is_some()
     }
 
-    pub(crate) fn host_pid(&self) -> Option<u32> {
-        self.owned.as_ref().map(|child| child.child.id())
+    pub(crate) fn profile_source(&self) -> crate::profile::Source {
+        let source =
+            crate::profile::Source::process(self.owned.as_ref().map(|child| child.child.id()));
+        #[cfg(windows)]
+        let source = source.with_snapshot(self.snapshot_image.as_deref(), self.owned.as_ref());
+        source
     }
 
     /// Whether this session started the emulator and its process has exited,

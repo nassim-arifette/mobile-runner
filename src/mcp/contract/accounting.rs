@@ -53,13 +53,11 @@ pub(super) fn summarize(rows: &Value) -> Option<Value> {
         result["common_share_mib"] = json!(total - private);
     }
     // This is a group intersection repeated on the selected rows.
-    if let Some(overlap) = mib(&selected[0].1["snapshot_overlap_mib"]) {
-        if selected.len() > 1
-            && samples
-                .clone()
-                .all(|s| mib(&s["snapshot_overlap_mib"]) == Some(overlap))
-        {
-            result["snapshot_overlap_mib"] = json!(overlap);
+    for key in ["snapshot_overlap_mib", "translated_overlap_mib"] {
+        if let Some(overlap) = mib(&selected[0].1[key]) {
+            if selected.len() > 1 && samples.clone().all(|s| mib(&s[key]) == Some(overlap)) {
+                result[key] = json!(overlap);
+            }
         }
     }
     for key in ["ksm_mapped_mib", "swap_pss_mib", "private_commit_mib"] {

@@ -5209,7 +5209,7 @@ test("Performance shows pending, busy, unavailable and failed reads as they are,
   const r = ui.perfReading({ target: "Équipe 東京", session: -1, state: "melting", snapshot_overlap_mib: -1, sampled_at_ms: 1.5, cpu_pct: "50",
     memory_mib: -1, memory_kind: "vram", ksm_mapped_mib: NaN, swap_pss_mib: -1, gpu_helper_mib: Infinity, gpu_shared_by: 2.5, processes: "3" });
   assert.deepEqual(plain(r), { target: "Équipe 東京", session: null, state: "unavailable", at: null, cpu: null, mem: null,
-    kind: null, private: null, shared: null, proportional: null, commit: null, overlap: null, ksm: null, swap: null, gpu: null, sharedBy: null, processes: null });
+    kind: null, private: null, shared: null, proportional: null, commit: null, overlap: null, translated: null, ksm: null, swap: null, gpu: null, sharedBy: null, processes: null });
   assert.equal(ui.perfReading({ cpu_pct: 1 }), null);
   assert.equal(ui.perfReading([]), null);
 });

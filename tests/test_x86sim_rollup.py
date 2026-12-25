@@ -37,6 +37,43 @@ class PhoneMemory(unittest.TestCase):
             "Pss: 40 kB\nPrivate_Clean: 8 kB\nPrivate_Dirty: 16 kB\n"
             "Shared_Clean: 28 kB\nShared_Dirty: 4 kB\n", encoding="ascii")
 
+    def mapped(self, pid, filename, flags, offset=0, inode=710):
+        proc = self.root / str(pid)
+        start = 0x3000 if pid < 50 else 0x9000
+        end = start + len(flags) * 4096
+        line = f"{start:x}-{end:x} r--p {offset:x} 01:0a {inode} {filename}\n"
+        (proc / "maps").write_bytes(line.encode())
+        records = b"".join(bytes(7) + bytes([value]) for value in flags)
+        (proc / "pagemap").write_bytes(bytes((start // 4096) * 8) + records)
+
+    def test_only_shared_resident_offsets_in_the_same_translation_count_once(self):
+        for pid in (40, 41, 42, 43, 50, 51):
+            (self.root / str(pid) / "maps").write_bytes(b"")
+        cache = "/cache/Équipe 東京/jc-build/runtime.aot.map"
+        # Flags are present and file backed, exclusive, swapped, anonymous,
+        # missing or present and shared at another offset.
+        flags = [0xA0, 0xA1, 0xE0, 0x80, 0, 0xA0]
+        self.mapped(42, cache, flags)
+        self.mapped(43, cache, flags)
+        self.mapped(51, cache, [0xA0] * 6)
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            def sample():
+                return probe.measure([self.path, "/other"], self.root)
+            def values():
+                return [r.get("translated_overlap_kib") for r in sample()]
+            self.assertEqual(values(), [8, 8])
+            self.assertNotIn("translated_overlap_kib", probe.measure([self.path], self.root)[0])
+            self.mapped(51, cache, [0xA0], offset=4096)
+            self.assertEqual(values(), [0, 0])
+            self.mapped(51, cache, [0xA0], inode=711)
+            self.assertEqual(values(), [None, None])
+            self.mapped(51, "/app/data.aot.map", [0xA0])
+            self.assertEqual(values(), [None, None])
+            self.mapped(51, cache, [0xA0])
+            (self.root / "51/pagemap").write_bytes(b"")
+            self.assertEqual(values(), [None, None])
+            self.assertEqual(sample()[0]["pss"], 160)
+
     def test_exact_unicode_marker_multiple_guests_no_helper_or_path_disclosure(self):
         self.assertEqual(probe.measure(["/other", self.path, "/cache"], self.root), [
             dict(processes=2, pss=80, private=48, shared=64),

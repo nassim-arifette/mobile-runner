@@ -60,10 +60,13 @@ function summarizeGroupMemory(samples) {
   const complete = (key) => samples.length && samples.every((s) => s.state === "ready" && s[key] !== null)
     ? samples.reduce((sum, s) => sum + s[key], 0) : null;
   // Each row carries the same intersection for the entire selection.
-  const overlap = samples.length >= 2 && samples.every((s) => s.state === "ready" &&
-    Number.isFinite(s.overlap) && s.overlap === samples[0].overlap) ? samples[0].overlap : null;
+  const intersection = (key) => samples.length >= 2 && samples.every((s) => s.state === "ready" &&
+    Number.isFinite(s[key]) && s[key] === samples[0][key]) ? samples[0][key] : null;
+  const overlap = intersection("overlap"), translated = intersection("translated");
   if (overlap !== null) header.push(perfMibText(overlap) +
     " of Quick Boot pages marked shared at the same offsets on all selected devices. This includes Android and does not measure RAM saved.");
+  if (translated !== null) header.push(perfMibText(translated) +
+    " of translated code and indexes resident at matching shared offsets across all selected x86Sim devices. App data stays separate.");
   const commit = complete("commit");
   if (commit !== null)
     header.push(perfMibText(commit) + " private commit · Windows tracks this separately from resident RAM.");
@@ -71,7 +74,7 @@ function summarizeGroupMemory(samples) {
     header.push("Linux can merge identical pages within one device. KSM totals include repeated mappings.");
   return {
     text: [...header, ...lines].join("\n"),
-    commit, overlap, ksm: complete("ksm"),
+    commit, overlap, translated, ksm: complete("ksm"),
     swap: complete("swap"),
     cost: measured === samples.length ? cost : null,
     private: split === samples.length ? exclusive : null,
@@ -107,6 +110,9 @@ function compareGroupMemory(before, after, label = "Before → after install") {
     lines.push("Quick Boot overlap across all selected devices " + change(before.overlap, after.overlap),
       "This counts shared startup pages, including Android. It does not measure RAM saved by the app.");
   }
+  if (Number.isFinite(before.translated) && Number.isFinite(after.translated))
+    lines.push("Shared x86Sim code and index overlap " + change(before.translated, after.translated),
+      "The overlap covers all selected devices and does not measure app savings.");
   if (before.commit !== null && after.commit !== null)
     lines.push("Private commit (separate) " + change(before.commit, after.commit));
   if (before.ksm !== null && after.ksm !== null)

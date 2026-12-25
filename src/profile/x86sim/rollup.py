@@ -4,7 +4,9 @@ Profile paths arrive on stdin and are matched only against launchd markers.
 All filesystem reads stay under /proc. Missing details yield null per phone.
 """
 import json
+import os
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -63,7 +65,7 @@ def guests(root):
     return identities, children, servers
 
 
-def rollup(root, pid, identities, children):
+def rollup(root, pid, identities, children, members):
     total = dict(processes=0, pss=0, private=0, shared=0)
     optional = {"ksm": 0, "swap_pss": 0}
     seen, pending = set(), [pid]
@@ -94,23 +96,120 @@ def rollup(root, pid, identities, children):
         total["processes"] += 1
         pending.extend(children[current])
     total.update(optional)
+    members.append(seen)
     return total
+
+
+def translated_regions(proc):
+    """Match only the runtime's mapped translations and indexes in /proc."""
+    regions = []
+    with (proc / "maps").open("rb") as stream:
+        for line in stream:
+            if b".aot" not in line:
+                continue
+            fields = line.rstrip(b"\n").split(None, 5)
+            if len(fields) != 6 or not fields[5].startswith(b"/"):
+                continue
+            names = fields[5].rsplit(b"/", 2)
+            if len(names) != 3 or not (names[1] == b"jitcache" or names[1].startswith(b"jc-")):
+                continue
+            if b".aot" not in names[2] or not names[2].endswith((b".aot", b".map", b".map.idx")):
+                continue
+            start, end = [int(x, 16) for x in fields[0].split(b"-")]
+            offset, inode = int(fields[2], 16), int(fields[4])
+            if not inode or not (0 <= start < end) or offset < 0 or (start | end | offset) % 4096:
+                raise ValueError()
+            regions.append(((fields[3], inode), start, (end - start) // 4096, offset // 4096))
+            if len(regions) > 1024:
+                raise ValueError()
+    return regions
+
+
+def resident_offsets(proc, areas, shared, offsets, deadline):
+    # Linux pagemap bits 63, 62, 61 and 56. Inspect only the high flag
+    # byte. Never decode frame numbers or read guest memory.
+    with (proc / "pagemap").open("rb", buffering=0) as table:
+        for key, address, count, file_page in areas:
+            if key not in shared:
+                continue
+            if count > 1048576:
+                raise ValueError()
+            table.seek((address // 4096) * 8)
+            for start in range(0, count, 8192):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError()
+                length = min(count - start, 8192) * 8
+                data = table.read(length)
+                if len(data) != length:
+                    raise ValueError()
+                # Present, file backed, neither swapped nor exclusive.
+                for i, flags in enumerate(data[7::8]):
+                    if flags & 0xE1 == 0xA0:
+                        offsets.add((key, file_page + start + i))
+                if len(offsets) > 131072:
+                    raise ValueError()
+
+
+def translated_overlap(root, identities, members):
+    """Compare file offsets once per phone, or omit on incomplete coverage."""
+    try:
+        if sys.byteorder != "little" or os.sysconf("SC_PAGE_SIZE") != 4096:
+            return None
+        deadline = time.monotonic() + 2
+        groups, shared = [], None
+        for pids in members:
+            group, used = {}, set()
+            for pid in pids:
+                proc = root / str(pid)
+                if identity(proc) != identities[pid] or time.monotonic() >= deadline:
+                    return None
+                regions = translated_regions(proc)
+                if regions:
+                    group[pid] = regions
+                    used.update(row[0] for row in regions)
+            shared = used if shared is None else shared.intersection(used)
+            if not shared:
+                return None
+            groups.append(group)
+        common = None
+        for group in groups:
+            pages = set()
+            for pid, regions in group.items():
+                proc = root / str(pid)
+                if identity(proc) != identities[pid]:
+                    return None
+                resident_offsets(proc, regions, shared, pages, deadline)
+                if regions != translated_regions(proc) or identity(proc) != identities[pid]:
+                    return None
+            common = pages if common is None else common.intersection(pages)
+        return len(common) * 4
+    except (OSError, KeyError, ValueError, OverflowError, AttributeError):
+        return None
 
 
 def measure(paths, root):
     identities, children, servers = guests(root)
     markers = [b"/Volumes/SystemRoot" + p.encode() + b"/data/var/run/launchd_bootstrap.plist" for p in paths]
-    result = []
+    result, members = [], []
     for marker in markers:
         server = servers.get(marker)
         if server and sum(other[0] == server[0] for other in servers.values()) == 1:
-            result.append(rollup(root, server[0], identities, children))
+            result.append(rollup(root, server[0], identities, children, members))
         else:
             result.append(None)
+    overlap = None
+    if len(result) >= 2 and len(set(markers)) == len(result) and all(result):
+        overlap = translated_overlap(root, identities, members)
     # Reject a replacement, a reused PID or a phone that disappeared mid-sample.
-    _, _, after = guests(root)
-    return [row if after.get(marker) == servers.get(marker) else None
-            for marker, row in zip(markers, result)]
+    current, children_after, after = guests(root)
+    result = [row if after.get(marker) == servers.get(marker) else None
+              for marker, row in zip(markers, result)]
+    if overlap is not None and all(result) and all(
+            current.get(pid) == identities[pid] and set(children[pid]) == set(children_after[pid])
+            for group in members for pid in group):
+        for row in result:
+            row["translated_overlap_kib"] = overlap
+    return result
 
 
 if __name__ == "__main__":

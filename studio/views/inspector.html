@@ -441,7 +441,11 @@
                   </div>
                   <div class="target-list" id="matrixTargets" role="group" aria-labelledby="matrixDevicesHead"></div>
                   <div id="groupMemory" hidden>
-                    <button class="link-btn" type="button" id="groupMeasure">Measure selected devices</button>
+                    <div class="group-memory-actions">
+                      <button class="link-btn" type="button" id="groupMeasure">Measure selected devices</button>
+                      <button class="link-btn" type="button" id="groupTrim" hidden aria-describedby="groupTrimHelp">Trim Windows working sets</button>
+                    </div>
+                    <p class="t-hint" id="groupTrimHelp" hidden>Use once after the app is ready. Devices stay live. The next actions may be slower as pages return.</p>
                     <p class="t-hint" id="groupReadings" role="status"></p>
                   </div>
                   <details id="groupInstall" class="group-install" hidden>

@@ -106,6 +106,7 @@ async function installGroupBuild() {
   groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
   $("groupReadings").textContent = "";
   rememberGroupApk(file, null);
+  groupMeter.beforeTrim = null;
   let before;
   try {
     if ($("groupCompare").checked) {

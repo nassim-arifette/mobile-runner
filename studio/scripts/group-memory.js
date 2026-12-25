@@ -1,5 +1,5 @@
 // Sample only on demand. A comparison lives as long as its pinned selection.
-const groupMeter = { key: "", busy: false, revision: 0 };
+const groupMeter = { key: "", busy: false, revision: 0, beforeTrim: null };
 function groupMemoryKey({ pinned, targets, sessions }) {
   return !farmState.enabled && pinned ? JSON.stringify([targets, sessions]) : "";
 }
@@ -9,10 +9,15 @@ function renderGroupMemory(selection) {
   if (groupMeter.key !== key) {
     groupMeter.key = key;
     groupMeter.revision++;
+    groupMeter.beforeTrim = null;
     resetAppCheck();
     $("groupReadings").textContent = "";
   }
   $("groupMeasure").disabled = !key || groupMeter.busy;
+  const canTrim = key && selection.targets.every((t) => cards.get(t)?.canTrimMemory);
+  $("groupTrim").hidden = $("groupTrimHelp").hidden = !canTrim;
+  $("groupTrim").disabled = !canTrim || !selection.ready || groupMeter.busy || groupUploading ||
+    matrixBusy || selection.targets.some((t) => cards.get(t)?.paused);
   renderAppCheck(selection);
 }
 
@@ -80,14 +85,14 @@ async function sampleGroup({ targets, sessions }) {
   }));
 }
 
-function compareGroupMemory(before, after) {
+function compareGroupMemory(before, after, label = "Before → after install") {
   if (before.cost === null || after.cost === null)
     return "Incomplete readings. No group comparison is available.";
   const change = (a, b) => {
     const delta = Math.round((b - a) * 10) / 10;
     return a.toFixed(1) + " → " + b.toFixed(1) + " MiB (" + (delta > 0 ? "+" : "") + delta.toFixed(1) + ")";
   };
-  const lines = ["Before → after install · selected devices",
+  const lines = [label + " · selected devices",
     "Proportional " + change(before.cost, after.cost)];
   if (before.private !== null && after.private !== null) {
     lines.push("Private " + change(before.private, after.private),
@@ -121,23 +126,72 @@ async function compareAfterUpload(selection, before, revision) {
   }
 }
 
-$("groupMeasure").onclick = async () => {
+// Read the baseline first. A measurement immediately after a trim can
+// overstate savings, so a later manual measurement finishes the comparison.
+async function trimGroup(selection, before, valid) {
+  if (before.cost === null || before.commit === null)
+    return "Incomplete Windows readings. No working sets were trimmed.";
+  const { targets, sessions } = selection;
+  groupMeter.beforeTrim = null;
+  const failed = [];
+  for (const [i, target] of targets.entries()) {
+    if (!valid()) return "";
+    const card = cards.get(target);
+    try {
+      if (!card?.canTrimMemory || card.paused || card.testing) {
+        failed.push(target);
+        continue;
+      }
+      const result = await call("android_action", { action: "trim_memory", target, session: sessions[i] });
+      if (JSON.parse(result)?.action !== "trim_memory") failed.push(target);
+    } catch {
+      // A lost response is ambiguous. Never retry a host operation.
+      failed.push(target);
+    }
+  }
+  if (!valid()) return "";
+  const count = targets.length - failed.length;
+  const lines = ["Trim confirmed on " + count + " of " + targets.length + "."];
+  if (failed.length) lines.push("Unconfirmed · " + failed.join(", "));
+  if (count) {
+    groupMeter.beforeTrim = before;
+    lines.push("Use the app, then measure again. Windows may bring pages back. Private commit can stay high.");
+  }
+  return lines.join("\n");
+}
+
+async function groupMemoryAction(trim) {
   const selection = liveSelection();
   renderGroupMemory(selection);
-  if ($("groupMeasure").disabled || groupUploading) return;
+  if ($(trim ? "groupTrim" : "groupMeasure").disabled || groupUploading || matrixBusy) return;
   const revision = groupMeter.revision;
+  const valid = () => revision === groupMeter.revision && groupMeter.key === groupMemoryKey(liveSelection()) &&
+    !groupUploading && !matrixBusy && !farmState.launching;
   const output = $("groupReadings");
-  groupMeter.busy = $("groupMeasure").disabled = true;
+  groupMeter.busy = true;
+  renderGroupMemory(selection);
   renderGroupInstall(selection);
-  output.textContent = "Reading host memory…";
+  output.textContent = trim ? "Reading memory before trim…" : "Reading host memory…";
   try {
     const reading = await sampleGroup(selection);
-    if (revision === groupMeter.revision) output.textContent = reading.text;
+    if (!valid()) return;
+    if (trim) {
+      const result = await trimGroup(selection, reading, valid);
+      if (valid()) output.textContent = result;
+    } else {
+      const before = groupMeter.beforeTrim;
+      if (before && reading.cost !== null) {
+        output.textContent = compareGroupMemory(before, reading, "Before trim → now") + "\n" + reading.text;
+        groupMeter.beforeTrim = null;
+      } else output.textContent = reading.text;
+    }
   } catch (e) {
-    if (revision === groupMeter.revision) output.textContent = scrubSecrets(e.message);
+    if (valid()) output.textContent = scrubSecrets(e.message);
   } finally {
     groupMeter.busy = false;
     renderGroupMemory(liveSelection());
     renderGroupInstall();
   }
-};
+}
+$("groupMeasure").onclick = () => groupMemoryAction(false);
+$("groupTrim").onclick = () => groupMemoryAction(true);

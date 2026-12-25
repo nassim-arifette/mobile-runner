@@ -732,3 +732,108 @@ test("The farm identifies snapshot RAM mismatches without assuming that sharing 
   $("farmBoot").onchange();
   assert.doesNotMatch($("farmAndroidNote").textContent, /snapshot/);
 });
+const trimSessions = ["Live λ", "Control", "東京"].map((target, i) =>
+  ({ target, engine: "Android", session: 31 + i, can_trim_memory: true }));
+function trimReadings(working, commit = 640) {
+  return Response.json(trimSessions.map((row) => ({ ...row, performance: {
+    state: "ready", private_commit_mib: commit,
+    resident: { private_mib: working, shared_mib: 90, proportional_mib: working + 30 },
+  } })));
+}
+
+test("A live trim pins Android recipients and waits for a new manual reading", async () => {
+  const calls = [];
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    calls.push([name, args]);
+    if (name === "sessions") return trimReadings(calls.length === 1 ? 400 : 220);
+    return Response.json({ action: "trim_memory" });
+  }, devices, trimSessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[1].checked = false;
+  inputs[1].onchange();
+  assert.equal($("groupTrim").hidden, false);
+  assert.equal($("groupTrim").disabled, false);
+  await $("groupTrim").onclick();
+  const sample = ["sessions", { measure: { "Live λ": 31, "東京": 33 } }];
+  assert.deepEqual(calls, [
+    sample,
+    ["android_action", { action: "trim_memory", target: "Live λ", session: 31 }],
+    ["android_action", { action: "trim_memory", target: "東京", session: 33 }],
+  ]);
+  assert.match($("groupReadings").textContent, /Trim confirmed on 2 of 2/);
+  await $("groupMeasure").onclick();
+  assert.deepEqual(calls.at(-1), sample);
+  const text = $("groupReadings").textContent;
+  assert.match(text, /Before trim → now/);
+  assert.match(text, /Private 800.0 → 440.0 MiB \(-360.0\)/);
+  assert.match(text, /Private commit \(separate\) 1280.0 → 1280.0 MiB \(0.0\)/);
+  await $("groupMeasure").onclick();
+  assert.doesNotMatch($("groupReadings").textContent, /Before trim/);
+});
+
+test("Attached, mixed, paused and unmeasured devices never receive a trim", async () => {
+  const calls = [];
+  const rows = [...trimSessions, {target:"USB",engine:"Android",attached:true,session:11,can_trim_memory:true},
+    {target:"iPad",engine:"x86Sim",session:12}, {target:"Asleep",engine:"Android",session:13,paused:true,can_trim_memory:true}];
+  const ui = await studio(0, ({ name }) => {
+    calls.push(name);
+    return trimReadings(420, null);
+  }, devices, rows);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  assert.equal($("groupTrim").hidden, true);
+  inputs[4].checked = false;
+  inputs[4].onchange();
+  assert.equal($("groupTrim").hidden, true);
+  inputs[3].checked = false;
+  inputs[3].onchange();
+  assert.equal($("groupTrim").disabled, true);
+  await $("groupTrim").onclick();
+  assert.deepEqual(calls, []);
+  inputs[5].checked = false;
+  inputs[5].onchange();
+  await $("groupTrim").onclick();
+  assert.deepEqual(calls, ["sessions"]);
+  assert.match($("groupReadings").textContent, /Incomplete Windows/);
+});
+
+test("A changed selection cancels remaining trims and invalidates the comparison", async () => {
+  const requests = [];
+  let release;
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "sessions") return trimReadings(400);
+    requests.push(args);
+    return new Promise((resolve) => { release = resolve; });
+  }, devices, trimSessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const pending = $("groupTrim").onclick();
+  await settle(ui);
+  assert.equal($("groupTrim").disabled, true);
+  const inputs = $("matrixTargets").querySelectorAll("input");
+  inputs[2].checked = false;
+  inputs[2].onchange();
+  release(Response.json({ action: "trim_memory" }));
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.equal($("groupReadings").textContent, "");
+  await $("groupMeasure").onclick();
+  assert.doesNotMatch($("groupReadings").textContent, /Before trim/);
+});
+
+test("A lost Windows trim response is reported once and never retried", async () => {
+  const calls = [];
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "sessions") return trimReadings(410);
+    calls.push(args.target);
+    return Response.json({ action: args.target === "Control" ? "unknown" : "trim_memory" });
+  }, devices, trimSessions);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  await $("groupTrim").onclick();
+  assert.deepEqual(calls, ["Live λ", "Control", "東京"]);
+  assert.match($("groupReadings").textContent, /confirmed on 2 of 3.*\nUnconfirmed · Control/);
+});

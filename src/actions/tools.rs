@@ -190,7 +190,8 @@ impl ToolKind {
 
     fn is_interactive(self, name: &str, args: &Value) -> bool {
         matches!(self, Self::Start | Self::Action | Self::CheckedAction)
-            && !(name == "android_action" && args["action"] == "list")
+            && !(name == "android_action"
+                && matches!(args["action"].as_str(), Some("list" | "trim_memory")))
             && !(name == "x86sim_action" && args["tool"] == "list")
     }
 }
@@ -288,7 +289,7 @@ catalog! {
     device_catalog(Empty, HostRead) => "List all local Android SDK hardware profiles by family, installed system images, common Android versions and iPhone vphone presets.",
     android_images(AndroidImages, HostWrite) => "Query SDK Manager for available system images, including previews. Supply install with an exact system-images package only to download it. Does not accept licenses.",
     android_stats(Empty, Passive) => "Read Android guest memory, CPU, uptime, processes and display without waking a paused session.",
-    android_action(AndroidAction, CheckedAction) => "Control an Android session. Use action=list for per-device controls and each action's inputSchema. Supply arguments matching that schema (for gps, latitude and longitude as numbers) or the legacy value string, never both. Discovery does not wake a paused device.",
+    android_action(AndroidAction, CheckedAction) => "Control an Android session. Use action=list for per-device controls and each action's inputSchema. Supply arguments matching that schema (for gps, latitude and longitude as numbers) or the legacy value string, never both. Discovery does not wake a paused device. On managed Windows emulators, trim_memory requests a one-time working set trim after warm-up. It takes no input and can cause page faults. It never wakes a paused device.",
     create_android_avd(NewAvd, HostWrite) => "Create an Android AVD. Choose device from device_catalog and either an installed package or api, api_minor, preview and variant. Use android_images to install a specialized image. Only downloads if requested.",
     delete_android_avd(AvdName, HostWrite) => "Delete an Android AVD by name.",
     clone_vphone(CloneVm, HostWrite) => "Clone a prepared vphone iOS VM (instant CoW snapshot on Btrfs) with a new vsock CID and optional iPhone screen profile.",

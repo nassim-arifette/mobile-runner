@@ -18,7 +18,7 @@ fn typed(key: &str, args: Value) -> Result<String> {
 
 #[test]
 fn every_studio_menu_matches_the_advertised_arguments() {
-    let catalog = control_catalog("emulator-5554", None);
+    let catalog = control_catalog("emulator-5554", None, false);
     for action in catalog["actions"].as_array().unwrap() {
         let name = action["action"].as_str().unwrap();
         let hint = action["input"].as_str().unwrap();
@@ -128,12 +128,37 @@ fn discovery_describes_the_transport_without_resuming_or_dispatching() {
         assert!(err.to_string().contains(field), "{err}");
     }
     assert!(d.paused);
-    let usb = control_catalog("attached-123", None);
+    let usb = control_catalog("attached-123", None, true);
     assert!(!usb["actions"]
         .as_array()
         .unwrap()
         .iter()
         .any(|a| a["emulator"] == true));
+}
+
+#[test]
+fn live_trim_requires_an_owned_job_and_takes_no_process_identifiers() {
+    let catalog = control_catalog("emulator-5554", None, true);
+    let trim = catalog["actions"].as_array().unwrap().last().unwrap();
+    assert_eq!(trim["action"], "trim_memory");
+    assert_eq!(trim["inputSchema"]["additionalProperties"], false);
+    assert_eq!(trim["inputSchema"]["properties"], json!({}));
+    for serial in ["emulator-5554", "USB-λ"] {
+        let mut d = Android::test(serial, true, None);
+        assert!(!d.can_trim_memory());
+        let reply = d.control("list", None, None).unwrap();
+        assert!(!reply["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["action"] == "trim_memory"));
+        let args = Arguments::from([("pid".into(), json!(42))]);
+        for (value, arguments) in [(None, None), (Some("123"), None), (None, Some(&args))] {
+            let err = d.control("trim_memory", value, arguments).unwrap_err();
+            assert_eq!(crate::tool_error::code(&err), Some("INVALID_ARGUMENT"));
+            assert!(d.paused);
+        }
+    }
 }
 
 #[test]

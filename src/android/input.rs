@@ -70,7 +70,7 @@ impl Android {
         self.resume()?;
         self.settle_input();
         let timeout = self.adb_timeout();
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+        if let Some((reader, timeout)) = self.reader_request(timeout)?.filter(|(r, _)| r.extended) {
             if reader.type_text(raw, timeout)? {
                 self.last_input = Some(Instant::now());
                 return Ok(());
@@ -88,7 +88,7 @@ impl Android {
     }
     pub fn tap(&mut self, x: i32, y: i32) -> Result<()> {
         let timeout = self.adb_timeout();
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.taps) {
+        if let Some((reader, timeout)) = self.reader_request(timeout)?.filter(|(r, _)| r.taps) {
             // Never replay on another transport after a lost acknowledgement.
             reader.tap(x, y, timeout)?;
             self.last_input = Some(Instant::now());
@@ -115,7 +115,7 @@ impl Android {
     }
     pub fn swipe(&mut self, x: i32, y: i32, x2: i32, y2: i32, ms: u32) -> Result<()> {
         let timeout = self.adb_timeout();
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+        if let Some((reader, timeout)) = self.reader_request(timeout)?.filter(|(r, _)| r.extended) {
             reader.swipe(x, y, x2, y2, ms, timeout)?;
             self.last_input = Some(Instant::now());
             return Ok(());
@@ -153,7 +153,7 @@ impl Android {
             .ok_or_else(|| invalid(format!("unsupported key: {key}")))?;
         self.resume()?;
         let timeout = self.adb_timeout();
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+        if let Some((reader, timeout)) = self.reader_request(timeout)?.filter(|(r, _)| r.extended) {
             reader.key(keycode, timeout)?;
             self.last_input = Some(Instant::now());
             return Ok(());

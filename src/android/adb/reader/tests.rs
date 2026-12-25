@@ -7,6 +7,8 @@ use std::net::TcpListener;
 fn prepared_reader_requires_the_same_nonempty_apk() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("reader.apk");
+    let same_reader =
+        |path: &Path, bytes: &[u8]| reader_digest(path).is_some_and(|id| matches_reader(id, bytes));
     assert!(!same_reader(&path, b"signed"));
     std::fs::write(&path, b"")?;
     assert!(!same_reader(&path, b""));
@@ -370,6 +372,7 @@ fn reader_pair() -> Result<(UiReader, TcpStream)> {
     server.set_read_timeout(Some(Duration::from_secs(2)))?;
     Ok((
         UiReader {
+            pinned: None,
             fast_poll: true,
             taps: false,
             extended: false,
@@ -625,6 +628,168 @@ fn older_apks_keep_their_supported_reader_features() -> Result<()> {
             expected
         );
         let _streams = server.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn broken_reader_is_detected_before_input_and_never_restarts_on_attached_or_paused_devices(
+) -> Result<()> {
+    let (mut reader, mut other) = reader_pair()?;
+    assert!(!reader.disconnected()?);
+    other.write_all(b"\0\0\0\x04<r/>")?;
+    assert!(!reader.disconnected()?);
+    assert_eq!(
+        reader.read(Duration::from_secs(2), false)?.as_deref(),
+        Some("<r/>")
+    );
+    other.read_exact(&mut [0])?;
+    other.shutdown(std::net::Shutdown::Write)?;
+    let until = Instant::now() + Duration::from_secs(2);
+    while !reader.disconnected()? {
+        ensure!(Instant::now() < until, "Missed a closed reader socket");
+        thread::yield_now();
+    }
+    reader.pinned = Some(ring::digest::digest(&ring::digest::SHA256, b"signed"));
+    let mut device = Android::new("emulator-5554".into());
+    device.adb_direct = Some(1);
+    device.ui_reader = Some(reader);
+    for (paused, reason) in [(true, "Paused"), (false, "owned")] {
+        device.paused = paused;
+        assert!(device
+            .reader_request(Duration::from_secs(2))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains(reason));
+    }
+    device.disconnect_reader();
+    assert!(device.reader_request(Duration::from_secs(2))?.is_none());
+    Ok(())
+}
+
+#[test]
+fn reconnect_checks_the_original_reader_build_before_launching_once() -> Result<()> {
+    for identical in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || -> Result<_> {
+            let (mut apk, query) = reader_service(&listener)?;
+            assert_eq!(query, format!("shell,v2,raw:{READ_APK}"));
+            apk.write_all(b"OKAY\x01\x06\0\0\0")?;
+            apk.write_all(if identical { b"signed" } else { b"edited" })?;
+            apk.write_all(b"\x03\x01\0\0\0\0")?;
+            if !identical {
+                return Ok(listener);
+            }
+            let (mut shell, service) = reader_service(&listener)?;
+            assert!(service.starts_with("shell,v2,raw:am instrument -w "));
+            let socket = service
+                .split(" -e socket ")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap();
+            shell.write_all(b"OKAY")?;
+            let (mut data, service) = reader_service(&listener)?;
+            assert_eq!(service, format!("localabstract:{socket}"));
+            data.write_all(b"OKAYMUT4")?;
+            data.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut query = [0; 5];
+            data.read_exact(&mut query)?;
+            assert_eq!(query, [8, 0, 0, 0, 3]);
+            let mut label = [0; 3];
+            data.read_exact(&mut label)?;
+            assert_eq!(&label, "点".as_bytes());
+            data.write_all(&[1])?;
+            Ok(listener)
+        });
+        let apk = ring::digest::digest(&ring::digest::SHA256, b"signed");
+        let probe = UiReader::replacement(
+            port,
+            "emulator-5554",
+            Instant::now() + Duration::from_secs(3),
+            apk,
+            true,
+        );
+        if identical {
+            let mut reader = probe?;
+            assert_eq!(reader.pinned.unwrap().as_ref(), apk.as_ref());
+            assert!(reader.tap_exact("点", Duration::from_secs(2))?);
+        } else {
+            assert!(probe.err().unwrap().to_string().contains("APK changed"));
+        }
+        let listener = server.join().unwrap()?;
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_tap_acknowledgement_is_never_replayed_during_recovery() -> Result<()> {
+    let (mut reader, mut server) = reader_pair()?;
+    reader.pinned = Some(ring::digest::digest(&ring::digest::SHA256, b"signed"));
+    reader.taps = true;
+    reader.extended = true;
+    let mut device = Android::new("emulator-5554".into());
+    device.ui_reader = Some(reader);
+    let worker = thread::spawn(move || -> Result<_> {
+        let mut bytes = [0; 6];
+        server.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"\x08\0\0\0\x01x");
+        server.shutdown(std::net::Shutdown::Write)?;
+        Ok(server)
+    });
+    let error = device.tap_element("x").unwrap_err();
+    assert!(error.to_string().contains("delivery unknown"));
+    drop(device);
+    assert_eq!(worker.join().unwrap()?.read(&mut [0])?, 0);
+    Ok(())
+}
+
+#[test]
+fn only_transport_loss_can_retry_a_passive_reader_query() -> Result<()> {
+    for wait in [false, true] {
+        for malformed in [false, true] {
+            let (mut reader, mut other) = reader_pair()?;
+            reader.extended = true;
+            reader.pinned = Some(ring::digest::digest(&ring::digest::SHA256, b"signed"));
+            let mut device = Android::new("emulator-5554".into());
+            device.adb_direct = Some(1);
+            device.ui_reader = Some(reader);
+            if malformed {
+                other.write_all(&[0xff; 4])?;
+            }
+            other.shutdown(std::net::Shutdown::Write)?;
+            let error = if wait {
+                device
+                    .wait_for_fast("界", Duration::from_secs(2))
+                    .unwrap_err()
+            } else {
+                device.source().unwrap_err()
+            };
+            // Only a lost connection can reach the ownership check.
+            assert_eq!(
+                error.to_string().contains("owned emulator"),
+                !malformed,
+                "{error:#}"
+            );
+        }
+    }
+    let (mut reader, _other) = reader_pair()?;
+    reader.pinned = Some(ring::digest::digest(&ring::digest::SHA256, b"signed"));
+    reader.data = None;
+    for (kind, expected) in [
+        (ErrorKind::ConnectionAborted, true),
+        (ErrorKind::UnexpectedEof, true),
+        (ErrorKind::BrokenPipe, true),
+        (ErrorKind::TimedOut, false),
+        (ErrorKind::InvalidData, false),
+    ] {
+        let err = anyhow::Error::from(std::io::Error::from(kind)).context("read observation");
+        assert_eq!(reader.lost_during_read(&err), expected);
     }
     Ok(())
 }

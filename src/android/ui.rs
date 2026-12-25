@@ -46,7 +46,52 @@ fn read_screencap(
     )
 }
 
+// Only these two passive observations can be repeated after a lost reply.
+#[derive(Clone, Copy)]
+enum Observation<'a> {
+    Snapshot { poll: bool },
+    Wait(&'a str),
+}
+
+impl Observation<'_> {
+    fn read(self, reader: &mut super::UiReader, budget: Duration) -> Result<Option<String>> {
+        match self {
+            Self::Snapshot { poll } => reader.read(budget, poll),
+            Self::Wait(label) => reader.wait_for_exact(label, budget),
+        }
+    }
+}
+
 impl Android {
+    fn observe_reader(
+        &mut self,
+        query: Observation<'_>,
+        budget: Duration,
+    ) -> Result<Option<Option<String>>> {
+        let Some(reader) = self.ui_reader.as_mut() else {
+            return Ok(None);
+        };
+        if matches!(query, Observation::Wait(_)) && !reader.extended {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        if !reader.can_reconnect() {
+            match query.read(reader, budget) {
+                Err(error) if reader.lost_during_read(&error) => {}
+                result => return result.map(Some),
+            }
+        }
+        // Keep the original deadline. Do not retry malformed frames, a
+        // server timeout, or a second failure on the replacement channel.
+        let remaining = budget
+            .checked_sub(started.elapsed())
+            .context("Android UI observation timed out")?;
+        let (reader, time) = self
+            .reader_request(remaining)?
+            .context("Android UI reader unavailable")?;
+        query.read(reader, time).map(Some)
+    }
+
     pub fn source(&mut self) -> Result<String> {
         self.source_until(None, false).map(|(xml, _)| xml)
     }
@@ -104,10 +149,9 @@ impl Android {
         let mut pause = Duration::from_millis(100);
         let mut retried = false;
         loop {
-            let xml = if let Some(reader) = self.ui_reader.as_mut() {
-                reader.read(timeout, poll)?
-            } else {
-                self.dump_ui(timeout)?
+            let xml = match self.observe_reader(Observation::Snapshot { poll }, timeout)? {
+                Some(view) => view,
+                None => self.dump_ui(timeout)?,
             };
             if let Some(xml) = xml {
                 return Ok((xml, retried));
@@ -143,7 +187,7 @@ impl Android {
     }
     pub fn tap_element(&mut self, label: &str) -> Result<()> {
         let timeout = self.adb_timeout();
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+        if let Some((reader, timeout)) = self.reader_request(timeout)?.filter(|(r, _)| r.extended) {
             if reader.tap_exact(label, timeout)? {
                 self.last_input = Some(Instant::now());
                 return Ok(());
@@ -162,10 +206,7 @@ impl Android {
         if label.is_empty() || label.len() > 4096 {
             return Ok(None);
         }
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
-            return Ok(Some(reader.wait_for_exact(label, timeout)?));
-        }
-        Ok(None)
+        self.observe_reader(Observation::Wait(label), timeout)
     }
 
     fn raw_screencap_rgb(&mut self, timeout: Duration) -> Result<(u32, u32, Vec<u8>)> {
@@ -199,12 +240,13 @@ impl Android {
     ) -> Result<crate::capture::Frame> {
         self.settle_input();
         let timeout = self.adb_timeout();
-        if let Some(reader) = self.ui_reader.as_mut().filter(|r| r.extended) {
+        if let Ok(Some((reader, timeout))) = self.reader_request(timeout) {
             match reader.preview_fast(max_width, previous, timeout) {
                 Ok(Some(frame)) => return Ok(frame),
                 Ok(None) => {}
-                // This was a passive frame read. Discard a broken reader so
-                // subsequent actions never target a disconnected transport.
+                // A reset during a frame read can leave a disconnected reader.
+                // Recover before the next request, without replaying this one.
+                Err(_) if reader.can_reconnect() => {}
                 Err(_) => self.disconnect_reader(),
             }
         }

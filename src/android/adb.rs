@@ -161,7 +161,13 @@ impl AdbSocket {
                     error
                 }
             })?;
-            ensure!(n != 0, "incomplete ADB response");
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "incomplete ADB response",
+                )
+                .into());
+            }
             bytes = &mut bytes[n..];
         }
         Ok(())

@@ -40,7 +40,7 @@ Use one of `visible`, `absent`, `enabled` or `disabled` per expectation. A `valu
 
 ### Use platform controls
 
-On Android, request `android_action` with `action` set to `list`. Each entry in `actions` includes an `inputSchema` for its `arguments` object. The emulator exposes up to 72 controls. Physical devices exclude emulator-only operations. Older callers can keep sending a `value` string instead of `arguments`.
+On Android, request `android_action` with `action` set to `list`. Each entry in `actions` includes an `inputSchema` for its `arguments` object. The list reflects the session's actual controls. An owned emulator in a Windows job can offer an additional host memory action. Physical devices exclude emulator-only operations. Older callers can keep sending a `value` string instead of `arguments`.
 
 ```json
 {"name":"android_action","arguments":{"target":"pixel","session":17,"action":"gps","arguments":{"latitude":48.85,"longitude":2.35}}}
@@ -110,6 +110,14 @@ To check the cost of selected live sessions, pass their current session numbers 
 ```json
 {"name":"sessions","arguments":{"measure":{"pixel-a":1,"pixel-b":2}}}
 ```
+
+For a live Android emulator with `can_trim_memory: true`, use one Windows working set trim after the app has warmed up. Pin the session and check its `android_action` list first. This operation accepts no value, PID or nested arguments. It rejects paused devices without waking them.
+
+```json
+{"name":"android_action","arguments":{"target":"pixel","session":17,"action":"trim_memory"}}
+```
+
+Compare the same measured sessions before trimming and after repeating the workload. Windows may fault pages back into RAM, so avoid repeated trims. The additional `private_commit_mib` is separate from resident cost and appears in a group total only with complete readings.
 
 Modern MCP clients receive `structuredContent.accounting` with `selected`, `measured`, and the list of missing targets. `proportional_mib` appears only with complete coverage. If every device supplies a private breakdown, `private_mib` plus `common_share_mib` equals that total. The latter is the selected share of common pages. It cannot identify which other devices use those pages. `sample_span_ms` is the difference between the oldest and newest reported sample times. The measurements can overlap with other activity.
 

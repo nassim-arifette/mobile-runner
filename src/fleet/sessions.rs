@@ -52,6 +52,7 @@ struct SessionView {
     screen_ready: Option<bool>,
     disposable: bool,
     attached: bool,
+    can_trim_memory: bool,
 }
 
 impl SessionView {
@@ -71,6 +72,7 @@ impl SessionView {
             screen_ready: runner.screen_ready(),
             disposable: runner.is_disposable_vphone(),
             attached: runner.attached_android(),
+            can_trim_memory: runner.can_trim_memory(),
         })
     }
 
@@ -91,6 +93,9 @@ impl SessionView {
         }
         if self.disposable {
             row["disposable"] = json!(true);
+        }
+        if self.can_trim_memory {
+            row["can_trim_memory"] = json!(true);
         }
         // Stop leaves an attached Android device running.
         if self.attached {

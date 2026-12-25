@@ -178,6 +178,22 @@ UI reader startup and app work. The original seed had no test app installed.
 can share clean RAM pages. A RAM image on disk cannot establish how much
 memory the host actually shares under load.
 
+During a three-device Android 15 restore, ADB disconnected an earlier
+guest while the others started. The runner now checks for an idle closed
+reader channel before a new request. Each request permits at most one
+recovery, with a five-second ceiling
+within the remaining budget and no reinstall. Recovery on a later request
+requires the same original APK fingerprint. Only a snapshot or an exact
+wait can be retried after a lost response.
+In a separate failure test we stopped the instrumentation process twice
+in one disposable Android 15 guest. The next tap and counter check took
+2.467 s. The original session advanced from 1 to 2. Thirty more taps took
+3.047 s. After the second interruption, a fresh snapshot read 32 in 2.964 s.
+A missing input acknowledgement still fails the operation so that recovery
+cannot replay it. In a three-device Studio trial all three readers dropped
+after the upload. The next observations recovered all three. Both selected
+guests finished with 81 verified taps and the control had no test package.
+
 ### Selective installation and shared RAM
 
 In each run we sent one 8,527-byte APK to Studio and selected guests 1
@@ -217,7 +233,14 @@ installation saved. The two runs use different OS images and guest sizes.
   A shareable page counts as shared only when at least two processes map it.
   The proportional estimate divides each such page by the reported number of
   users. Windows [caps this count at seven](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-psapi_working_set_block),
-  which can overestimate the charge for widely shared pages.
+  which can overestimate the charge for widely shared pages. Windows
+  [private commit](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)
+  tracks the commitment of the same process tree separately.
+  [Trimming the working set](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset)
+  can leave the commitment unchanged. Pages may remain cached or
+  [return on demand](https://learn.microsoft.com/en-us/windows/win32/memory/working-set).
+  Measure again after exercising the app. A trim is optional and never
+  increases the live group budget.
 - **Linux** uses private, shared and PSS counters from `smaps_rollup` where
   available. The optional KSM count totals merged mappings in full.
   Swap PSS reports the proportional size of swapped pages. Neither is

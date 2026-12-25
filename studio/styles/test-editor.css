@@ -484,5 +484,22 @@ details.t-more > summary:hover {
   cursor: pointer;
 }
 #groupSend { margin-top: 8px; }
+.group-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  justify-content: space-between;
+  align-items: center;
+}
+.group-memory-actions .link-btn { min-height: 24px; text-align: left; }
+#groupTrimHelp { margin-top: 4px; }
+#groupReadings:not(:empty) {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
 #groupReadings, #groupResults, #groupAppResults, #farmCodeReport { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
 #groupReadings:empty, #groupResults:empty, #groupAppResults:empty, #farmCodeReport:empty { display: none; }

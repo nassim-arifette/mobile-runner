@@ -45,11 +45,17 @@ async function androidControls(box,epoch) {
     button.disabled=true;
     try {
       const args={target:c.target,action};
+      if (action==="trim_memory") {
+        if (!Number.isSafeInteger(c.session) || c.session<1)
+          throw new Error("Refresh the device list before trimming memory.");
+        args.session=c.session;
+      }
       if (value) args.value=value;
       const result=JSON.parse(await call("android_action",args));
       if (!valid()) return;
       output.className="x86-output";
       output.textContent=result.output || "Done";
+      if (action==="trim_memory") return;
       c.requestPreview?.();
       c.onInteract?.();
     } catch(e) {
@@ -131,7 +137,9 @@ async function androidControls(box,epoch) {
     box.append(droidHeading(heading),list);
   }
   group("Inspect",["Logs","Network","Accessibility","Web Inspector","Performance"]);
-  group("Device",["Hardware","Features","GPU","Simulate","Limits","Advanced","Pair"]);
+  const sections=["Hardware","Features","GPU","Simulate","Limits","Advanced","Pair"];
+  if (actions.some((a)=>a.action==="trim_memory")) sections.push("Host memory");
+  group("Device",sections);
   group("This browser",["Share","Sound and stream","Keyboard and mouse"]);
 }
 async function androidSamples(box,c,valid) {

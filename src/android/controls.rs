@@ -11,15 +11,30 @@ use std::collections::BTreeMap;
 
 type Arguments = BTreeMap<String, Value>;
 
-fn control_catalog(serial: &str, family: Option<&str>) -> Value {
+fn control_catalog(serial: &str, family: Option<&str>, can_trim: bool) -> Value {
     let emulator = is_emulator_serial(serial);
-    let actions = available(emulator)
+    let mut actions = available(emulator)
         .map(|c| c.describe())
         .collect::<Vec<_>>();
+    if emulator && can_trim {
+        actions.push(json!({
+            "action":"trim_memory", "title":"Trim Windows working set",
+            "section":"Host memory", "emulator":true, "input":"",
+            "inputSchema":input::Input::Empty.schema()
+        }));
+    }
     json!({"emulator":emulator, "family":family, "actions":actions})
 }
 
 impl Android {
+    pub(crate) fn can_trim_memory(&self) -> bool {
+        is_emulator_serial(&self.serial)
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|child| child.supports_live_trim())
+    }
+
     pub fn control(
         &mut self,
         action: &str,
@@ -30,11 +45,36 @@ impl Android {
         if arguments.is_some() && value.is_some() {
             return Err(invalid("provide either arguments or value, not both"));
         }
-        if action == "list" {
+        // Host operations never send an ADB/console command or resume a
+        // paused device. The client cannot supply a process ID or job.
+        if matches!(action, "list" | "trim_memory") {
             if arguments.is_some_and(|a| !a.is_empty()) || value.is_some_and(|v| !v.is_empty()) {
-                return Err(invalid("action=list takes no arguments or value"));
+                return Err(invalid(format!(
+                    "action={action} takes no arguments or value"
+                )));
             }
-            return Ok(control_catalog(&self.serial, self.info.family));
+            if action == "list" {
+                return Ok(control_catalog(
+                    &self.serial,
+                    self.info.family,
+                    self.can_trim_memory(),
+                ));
+            }
+            if !self.can_trim_memory() {
+                return Err(invalid(
+                    "Requires an emulator started in a managed Windows job",
+                ));
+            }
+            ensure!(!self.paused, "This emulator is already paused");
+            ensure!(
+                self.owned
+                    .as_ref()
+                    .is_some_and(|child| child.trim_live_working_set()),
+                "Windows could not trim the emulator working set"
+            );
+            return Ok(json!({
+                "action":action,"output":"Windows trimmed the working set. Pages may return as the app runs. Private commit can stay high."
+            }));
         }
         let spec = available(is_emulator_serial(&self.serial))
             .find(|c| c.name == action)

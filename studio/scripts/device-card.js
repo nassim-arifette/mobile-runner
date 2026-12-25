@@ -1,5 +1,5 @@
 let cardSeq = 0;
-function createCard({ target, engine, detail, serial, profile, paused, screen_ready, disposable, attached, session }) {
+function createCard({ target, engine, detail, serial, profile, paused, screen_ready, disposable, attached, can_trim_memory, session }) {
   const el = document.createElement("article");
   el.className = "card";
   el.tabIndex = 0;
@@ -85,6 +85,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     serial: serial || null,
     // C06: the runner says the session attached this Android device.
     attached: isAndroid && attached === true,
+    canTrimMemory: isAndroid && !attached && can_trim_memory === true,
     // Re-review F01: the runner's session number. A new device under
     // this name (even one with no serial or profile) has a new one.
     session: sessionOf({ session }),

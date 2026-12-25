@@ -79,7 +79,7 @@ fn for_tool(name: &str) -> Definition {
             json!({"sessions":{"type":"array","items":{
                 "type":"object","required":["target","engine","paused"],
                 "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
-                    "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean,
+                    "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean, "can_trim_memory":boolean,
                     "performance":{"type":"object","properties":{
                         "state":string, "private_commit_mib":mib, "ksm_mapped_mib":{"type":"number","minimum":0},
                         "swap_pss_mib":{"type":"number","minimum":0}, "resident":{"type":"object","properties":{

@@ -120,6 +120,10 @@ impl Runner {
         })
     }
 
+    pub(crate) fn can_trim_memory(&self) -> bool {
+        matches!(&self.device, Some(Device::Android(d)) if d.can_trim_memory())
+    }
+
     pub fn is_disposable_vphone(&self) -> bool {
         matches!(&self.device, Some(Device::Vphone(v)) if v.is_disposable())
     }
@@ -320,6 +324,7 @@ mod tests {
             assert_eq!(runner.last_active, idle);
         }
         for (name, args) in [
+            ("android_action", json!({"action":"trim_memory"})),
             ("type_text", json!({"text":"東京"})),
             ("press_key", json!({"key":"lock"})),
             ("android_action", json!({"action":"invalid"})),

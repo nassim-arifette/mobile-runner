@@ -148,6 +148,30 @@ impl OwnedChild {
         Ok(())
     }
 
+    /// A live trim needs a private Windows job. It must not walk unowned
+    /// PIDs or trigger Linux page-out on an active guest.
+    pub(crate) fn supports_live_trim(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.job.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn trim_live_working_set(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.job.as_ref().is_some_and(trim_windows_job)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     /// Best-effort hint for the host OS to move cold pages of a paused child
     /// process tree (including spawned QEMU children) out of active working sets
     /// (Windows Job Object) or into zram/swap via `process_madvise(MADV_PAGEOUT)`
@@ -155,10 +179,8 @@ impl OwnedChild {
     pub fn trim_memory(&self) {
         #[cfg(windows)]
         {
-            if let Some(job) = &self.job {
-                if trim_windows_job(job) {
-                    return;
-                }
+            if self.trim_live_working_set() {
+                return;
             }
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;

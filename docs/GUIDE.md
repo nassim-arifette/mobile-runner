@@ -117,6 +117,20 @@ Use a dedicated clean test AVD. A snapshot can retain installed apps, sign-ins a
 
 Use a separate template for other memory or display settings. If the SDK cannot restore a device, start a clean test AVD with **Compact · Cold boot**. Do not delete a personal snapshot while troubleshooting.
 
+For repeated tests of one build, you can install the test APK on a separate writable template before saving it in step 2. Every copy will inherit that build and any data already present. To install on only some running devices, start from a clean template and choose **Install on selected devices** instead.
+
+When restoring several disposable copies, ADB can disconnect an earlier copy’s instrumentation reader. On Quick Boot, Mobile Runner can reconnect it once per request. A later interruption can be handled on a later request. The runner checks that it owns the emulator and the installed reader still matches the original APK. A lost connection during a snapshot or an exact-label wait can trigger one new read within the remaining time. It never resends an input after a lost reply. If delivery is uncertain, check the current screen before acting again.
+
+### Trim memory on running Windows emulators
+
+Use **Run test → Live sessions** and check only the managed Android emulators you want to keep active. Open the app and exercise its main screen first.
+
+1. Choose **Trim Windows working sets** once. Studio takes a baseline and asks Windows to release resident pages from the selected emulator jobs. The devices keep running. Check each outcome before doing anything else.
+2. Run the normal workload again. Choose **Measure selected devices** with the same selection to compare memory with the baseline. A measurement immediately after trimming can overstate the improvement. Pages can return and the next actions can take longer.
+3. Check both free host RAM and private commit before starting more copies. A trim does not change farm admission limits.
+
+This option requires a private Windows job per emulator. It is unavailable on attached sessions, USB phones and Apple devices. Use a separate selection for those devices.
+
 ### Install one build on selected devices
 
 From a device menu, choose **Install on selected devices…**. Only that card starts checked. You can also open **Run test → Live sessions**. Check only the recipients. Expand **Install one app on selected devices**, choose an APK or IPA, then click **Install on … devices**. You can also search for this action with **Ctrl K**. Use an APK for Android or a compatible IPA for x86Sim or vphone. A file can be up to 256 MiB.

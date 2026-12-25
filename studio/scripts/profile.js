@@ -44,6 +44,7 @@ function perfReading(data) {
     proportional: num(data.resident?.proportional_mib),
     commit: num(data.private_commit_mib),
     overlap: num(data.snapshot_overlap_mib),
+    translated: num(data.translated_overlap_mib),
     ksm: num(data.ksm_mapped_mib),
     swap: num(data.swap_pss_mib),
     gpu: num(data.gpu_helper_mib),

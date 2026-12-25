@@ -19,6 +19,9 @@ impl Phones {
 
         // Don't combine details from one device-list sample with another.
         // This cache is independent of the fleet and uses try_lock throughout.
+        let group = cfg!(windows)
+            && sources.len() > 1
+            && sources.iter().all(|s| matches!(s, Source::Phone { .. }));
         let mut requests = Vec::new();
         for (source, reading) in sources.iter().zip(readings) {
             let Source::Phone { name, since } = source else {
@@ -27,7 +30,7 @@ impl Phones {
             if batch.started < *since
                 || reading.sampled_at_ms != Some(batch.at_ms)
                 || reading.state != "ready"
-                || reading.resident.is_some()
+                || (!group && reading.resident.is_some())
             {
                 continue;
             }
@@ -62,11 +65,16 @@ impl Phones {
             }
         }
         #[cfg(windows)]
+        let mut translated = None;
+        #[cfg(windows)]
         {
             let paths: Vec<_> = requests.iter().map(|(_, path, _)| *path).collect();
             let Some(rows) = wsl_rollups(&paths) else {
                 return;
             };
+            if group && paths.len() == sources.len() {
+                translated = common_translation(&rows);
+            }
             for ((_, _, reading), row) in requests.iter_mut().zip(rows) {
                 if let Some(row) = row {
                     row.apply(reading);
@@ -76,6 +84,11 @@ impl Phones {
         for (phone, _, reading) in requests {
             if reading.resident.is_some() {
                 batch.readings.insert(phone.name.clone(), reading.clone());
+                // Never cache a group intersection in a per-phone sample.
+                #[cfg(windows)]
+                {
+                    reading.translated_overlap_mib = translated;
+                }
             }
         }
     }
@@ -111,16 +124,32 @@ struct Rollup {
     pss: u64,
     ksm: Option<u64>,
     swap_pss: Option<u64>,
+    translated_overlap_kib: Option<u64>,
+}
+
+#[cfg(any(windows, test))]
+fn common_translation(rows: &[Option<Rollup>]) -> Option<f64> {
+    let value = rows.first()?.as_ref()?.translated_overlap_kib?;
+    (rows.len() >= 2
+        && rows.iter().all(|row| {
+            row.as_ref().is_some_and(|r| {
+                r.translated_overlap_kib == Some(value) && r.valid() && value <= r.shared
+            })
+        }))
+    .then_some(value as f64 / 1024.)
 }
 
 #[cfg(any(windows, test))]
 impl Rollup {
+    fn valid(&self) -> bool {
+        self.processes > 0
+            && self.pss > 0
+            && self.pss >= self.private
+            && self.pss <= self.private.saturating_add(self.shared)
+    }
+
     fn apply(self, reading: &mut Reading) {
-        if self.processes == 0
-            || self.pss == 0
-            || self.pss < self.private
-            || self.pss > self.private.saturating_add(self.shared)
-        {
+        if !self.valid() {
             return;
         }
         let proportional_mib = self.pss as f64 / 1024.;
@@ -141,6 +170,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translation_matches_every_valid_guest_and_is_not_summed() {
+        let row = |value| {
+            Some(Rollup {
+                processes: 2,
+                private: 128,
+                shared: 2048,
+                pss: 768,
+                ksm: None,
+                swap_pss: None,
+                translated_overlap_kib: value,
+            })
+        };
+        assert_eq!(
+            common_translation(&[row(Some(512)), row(Some(512))]),
+            Some(0.5)
+        );
+        assert_eq!(common_translation(&[row(Some(512)), None]), None);
+        assert_eq!(common_translation(&[row(Some(512)), row(Some(128))]), None);
+        assert_eq!(
+            common_translation(&[row(Some(4096)), row(Some(4096))]),
+            None
+        );
+    }
+
+    #[test]
     fn only_a_complete_proportional_split_replaces_the_launcher_estimate() {
         let mut reading = Reading::empty("ready");
         reading.memory_mib = Some(50.);
@@ -153,6 +207,7 @@ mod tests {
                 shared: 2048,
                 ksm: None,
                 swap_pss: None,
+                translated_overlap_kib: None,
             }
             .apply(&mut reading);
             assert!(reading.resident.is_none());
@@ -165,6 +220,7 @@ mod tests {
             shared: 2048,
             ksm: Some(512),
             swap_pss: Some(3072),
+            translated_overlap_kib: None,
         }
         .apply(&mut reading);
         let details = reading.resident.unwrap();

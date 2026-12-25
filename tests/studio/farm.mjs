@@ -298,6 +298,27 @@ test("The group reads only pinned guests and apportions shared pages once", asyn
   assert.equal($("groupMeasure").disabled, true);
 });
 
+test("Translated code is a single group overlap and needs agreement from every iPhone", async () => {
+  const members = ["iPhone λ", "iPhone B"].map((target, i) =>
+    ({ target, engine: "x86Sim", session: i + 1 }));
+  let second = 22;
+  const ui = await studio(0, () => Response.json(members.map((row, i) => ({
+    ...row, performance: {
+      state: "ready", memory_kind: "pss", memory_mib: 250,
+      translated_overlap_mib: i ? second : 22,
+    },
+  }))), devices, members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  await $("groupMeasure").onclick();
+  assert.match($("groupReadings").textContent, /22 MiB of translated code and indexes/);
+  assert.match($("groupReadings").textContent, /500 MiB estimated/);
+  for (second of [null, 23, -1]) {
+    await $("groupMeasure").onclick();
+    assert.doesNotMatch($("groupReadings").textContent, /translated code/);
+  }
+});
+
 test("GPU helpers are apportioned across all users, including unselected phones", async () => {
   const members = ["iPhone A", "iPhone B", "iPhone C"].map((target, i) =>
     ({ target, engine: "x86Sim", session: i + 1 }));

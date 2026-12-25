@@ -52,6 +52,16 @@ pub(super) fn summarize(rows: &Value) -> Option<Value> {
         result["private_mib"] = json!(private);
         result["common_share_mib"] = json!(total - private);
     }
+    // This is a group intersection repeated on the selected rows.
+    if let Some(overlap) = mib(&selected[0].1["snapshot_overlap_mib"]) {
+        if selected.len() > 1
+            && samples
+                .clone()
+                .all(|s| mib(&s["snapshot_overlap_mib"]) == Some(overlap))
+        {
+            result["snapshot_overlap_mib"] = json!(overlap);
+        }
+    }
     for key in ["ksm_mapped_mib", "swap_pss_mib", "private_commit_mib"] {
         if let Some(sum) = samples.clone().map(|s| mib(&s[key])).sum::<Option<f64>>() {
             result[key] = json!(sum);
@@ -86,6 +96,31 @@ pub(super) fn summarize(rows: &Value) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::mcp::contract::{find, success};
+
+    #[test]
+    fn report_one_snapshot_intersection_only_with_consistent_group_evidence() {
+        let row = |target: &str, overlap: Value| {
+            json!({"target":target,"performance":{
+                "state":"ready","snapshot_overlap_mib":overlap,
+                "resident":{"proportional_mib":300}
+            }})
+        };
+        let first = row("A", json!(43.75));
+        let pair = json!([first, row("測定", json!(43.75))]);
+        let summary = summarize(&pair).unwrap();
+        assert_eq!(summary["snapshot_overlap_mib"], 43.75);
+        assert_eq!(summary["proportional_mib"], 600.);
+        for rows in [
+            json!([first]),
+            json!([first, row("B", Value::Null)]),
+            json!([first, row("B", json!(44))]),
+        ] {
+            assert!(summarize(&rows)
+                .unwrap()
+                .get("snapshot_overlap_mib")
+                .is_none());
+        }
+    }
 
     #[test]
     fn only_charge_the_selected_share_and_never_change_raw_replies() {

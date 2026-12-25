@@ -11,6 +11,14 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn measure(process: HANDLE, bytes: usize) -> Option<Resident> {
+    working_set(process, bytes, split)
+}
+
+pub(super) fn working_set<T>(
+    process: HANDLE,
+    bytes: usize,
+    inspect: impl FnOnce(&[usize], usize) -> T,
+) -> Option<T> {
     let mut system = SYSTEM_INFO::default();
     // SAFETY: the OS writes to the supplied SYSTEM_INFO.
     unsafe { GetSystemInfo(&mut system) };
@@ -28,7 +36,15 @@ pub(super) fn measure(process: HANDLE, bytes: usize) -> Option<Resident> {
     if unsafe { K32QueryWorkingSet(process, buf.as_mut_ptr().cast(), len as u32) } == 0 {
         return None;
     }
-    Some(split(buf[1..].get(..buf[0])?, page))
+    Some(inspect(buf[1..].get(..buf[0])?, page))
+}
+
+pub(super) fn share_count(entry: usize) -> usize {
+    if entry & (1 << 8) == 0 {
+        1
+    } else {
+        ((entry >> 5) & 7).max(1)
+    }
 }
 
 fn split(flags: &[usize], page: usize) -> Resident {
@@ -36,12 +52,7 @@ fn split(flags: &[usize], page: usize) -> Resident {
     // when at least two processes map it. ShareCount saturates at seven.
     let mut count = [0usize; 8];
     for entry in flags {
-        let users = if entry & (1 << 8) != 0 {
-            (entry >> 5) & 7
-        } else {
-            1
-        };
-        count[users.max(1)] += 1;
+        count[share_count(*entry)] += 1;
     }
     let mib = page as f64 / 1_048_576.;
     let charged = (1..=7).map(|n| count[n] as f64 / n as f64).sum::<f64>();

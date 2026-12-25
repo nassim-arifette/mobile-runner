@@ -229,7 +229,7 @@ fn avd_home_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join(".android").join("avd"))
 }
 
-fn snapshot_dir(avd: &str) -> Option<std::path::PathBuf> {
+pub(super) fn snapshot_dir(avd: &str) -> Option<std::path::PathBuf> {
     let dir = avd_home_dir()?
         .join(format!("{avd}.avd"))
         .join("snapshots/default_boot");

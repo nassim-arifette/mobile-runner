@@ -81,7 +81,7 @@ fn for_tool(name: &str) -> Definition {
                 "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
                     "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean, "can_trim_memory":boolean,
                     "performance":{"type":"object","properties":{
-                        "state":string, "private_commit_mib":mib, "ksm_mapped_mib":{"type":"number","minimum":0},
+                        "state":string, "private_commit_mib":mib, "snapshot_overlap_mib":mib, "ksm_mapped_mib":{"type":"number","minimum":0},
                         "swap_pss_mib":{"type":"number","minimum":0}, "resident":{"type":"object","properties":{
                            "private_mib":{"type":"number"},"shared_mib":{"type":"number"},
                            "proportional_mib":{"type":"number"}}}}},
@@ -91,7 +91,7 @@ fn for_tool(name: &str) -> Definition {
                 "selected":integer,"measured":integer,"missing":strings,"sample_span_ms":integer,
                 "proportional_mib":mib,"private_mib":mib,"common_share_mib":mib,
                 "gpu_helper_users":integer,"gpu_helper_share_mib":mib,
-                "ksm_mapped_mib":mib,"swap_pss_mib":mib,"private_commit_mib":mib
+                "ksm_mapped_mib":mib,"swap_pss_mib":mib,"private_commit_mib":mib,"snapshot_overlap_mib":mib
             }}}),
             &["sessions"],
         ),

@@ -392,6 +392,11 @@ impl Android {
             owned: Some(child),
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
+            #[cfg(windows)]
+            snapshot_image: (quickboot && read_only && super::valid_name(avd))
+                .then(|| super::avd::snapshot_dir(avd))
+                .flatten()
+                .map(|dir| dir.join("ram.img")),
             adb_direct: adb::local_adb_port(),
             ..Self::new(serial)
         };

@@ -60,7 +60,7 @@ impl Runner {
     pub(crate) fn profile_source(&self) -> crate::profile::Source {
         use crate::profile::Source;
         match self.device.as_ref() {
-            Some(Device::Android(d)) => Source::process(d.host_pid()),
+            Some(Device::Android(d)) => d.profile_source(),
             Some(Device::Vphone(d)) => Source::process(d.host_pid()),
             Some(Device::X86Sim(d)) => Source::phone(d.phone.clone()),
             _ => Source::Unavailable,

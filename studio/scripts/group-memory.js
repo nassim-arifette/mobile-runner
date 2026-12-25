@@ -59,6 +59,11 @@ function summarizeGroupMemory(samples) {
   }
   const complete = (key) => samples.length && samples.every((s) => s.state === "ready" && s[key] !== null)
     ? samples.reduce((sum, s) => sum + s[key], 0) : null;
+  // Each row carries the same intersection for the entire selection.
+  const overlap = samples.length >= 2 && samples.every((s) => s.state === "ready" &&
+    Number.isFinite(s.overlap) && s.overlap === samples[0].overlap) ? samples[0].overlap : null;
+  if (overlap !== null) header.push(perfMibText(overlap) +
+    " of Quick Boot pages marked shared at the same offsets on all selected devices. This includes Android and does not measure RAM saved.");
   const commit = complete("commit");
   if (commit !== null)
     header.push(perfMibText(commit) + " private commit · Windows tracks this separately from resident RAM.");
@@ -66,7 +71,7 @@ function summarizeGroupMemory(samples) {
     header.push("Linux can merge identical pages within one device. KSM totals include repeated mappings.");
   return {
     text: [...header, ...lines].join("\n"),
-    commit, ksm: complete("ksm"),
+    commit, overlap, ksm: complete("ksm"),
     swap: complete("swap"),
     cost: measured === samples.length ? cost : null,
     private: split === samples.length ? exclusive : null,
@@ -97,6 +102,10 @@ function compareGroupMemory(before, after, label = "Before → after install") {
   if (before.private !== null && after.private !== null) {
     lines.push("Private " + change(before.private, after.private),
       "Share of common pages " + change(before.cost - before.private, after.cost - after.private));
+  }
+  if (Number.isFinite(before.overlap) && Number.isFinite(after.overlap)) {
+    lines.push("Quick Boot overlap across all selected devices " + change(before.overlap, after.overlap),
+      "This counts shared startup pages, including Android. It does not measure RAM saved by the app.");
   }
   if (before.commit !== null && after.commit !== null)
     lines.push("Private commit (separate) " + change(before.commit, after.commit));

@@ -1,9 +1,12 @@
 //! Resident instrumentation for disposable AVDs. Each read requests a
 //! fresh accessibility root from the same UiAutomation object.
 
+mod recovery;
+
 use super::AdbSocket;
 use crate::android::Android;
 use anyhow::{bail, ensure, Context, Result};
+use recovery::{matches_reader, reader_digest, READ_APK};
 use std::{
     io::{ErrorKind, Read, Write},
     net::TcpStream,
@@ -35,10 +38,14 @@ impl Android {
             self.info.api.is_some_and(|api| api >= 26),
             "UI reader requires Android API 26+"
         );
-        let reuse = quickboot && self.execute(
-            &["exec-out", r#"p=$(pm path org.mobilerunner.ui) && test -n "$p" && head -c 131073 "${p#package:}""#],
-            self.adb_timeout().min(Duration::from_secs(30)),
-        ).is_ok_and(|apk| same_reader(path, &apk));
+        let pinned = quickboot.then(|| reader_digest(path)).flatten();
+        let reuse = pinned.is_some_and(|expected| {
+            self.execute(
+                &["exec-out", READ_APK],
+                self.adb_timeout().min(Duration::from_secs(30)),
+            )
+            .is_ok_and(|apk| matches_reader(expected, &apk))
+        });
         if !reuse {
             self.install(path).context("install Android UI reader")?;
         }
@@ -48,7 +55,7 @@ impl Android {
             Some("1") => true,
             _ => self.info.api.is_some_and(|api| api >= 35),
         };
-        let reader = UiReader::connect(port, &self.serial, self.adb_timeout(), taps)
+        let mut reader = UiReader::connect(port, &self.serial, self.adb_timeout(), taps)
             .context("start Android UI reader. Unset MOBILE_ANDROID_UI_APK for uiautomator dump")?;
         // An older APK can still provide read-only snapshots, unless the
         // caller specifically required touch injection.
@@ -56,24 +63,14 @@ impl Android {
             setting.as_deref() != Some("1") || reader.taps,
             "instrumented taps require API 35+ and a compatible UI APK"
         );
-        self.info.tap_backend = reader.taps.then_some("instrumentation");
-        self.ui_reader = Some(reader);
-        self.info.ui_reader = Some("instrumentation");
+        reader.pinned = pinned;
+        self.set_reader(reader);
         Ok(())
     }
 }
 
-// A Quick Boot template can carry an exact copy of our tiny, single APK.
-// Compare the bytes before reusing it. Package names and version numbers
-// alone cannot distinguish builds signed with different ephemeral test keys.
-fn same_reader(path: &Path, installed: &[u8]) -> bool {
-    !installed.is_empty()
-        && installed.len() <= 131_072
-        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == installed.len() as u64)
-        && std::fs::read(path).is_ok_and(|local| local == installed)
-}
-
 pub(in crate::android) struct UiReader {
+    pinned: Option<ring::digest::Digest>,
     data: Option<AdbSocket>,
     fast_poll: bool,
     pub(in crate::android) taps: bool,
@@ -330,6 +327,7 @@ impl UiReader {
                     _ => bail!("unexpected UI reader protocol"),
                 };
                 return Ok(Self {
+                    pinned: None,
                     data: Some(data),
                     fast_poll,
                     taps,
@@ -346,6 +344,10 @@ impl UiReader {
             thread::sleep(delay.min(remaining));
             delay = (delay * 2).min(Duration::from_millis(400));
         }
+    }
+
+    pub(in crate::android) fn can_reconnect(&self) -> bool {
+        self.pinned.is_some() && self.data.is_none()
     }
 
     fn begin(&mut self, timeout: Duration) -> Result<AdbSocket> {

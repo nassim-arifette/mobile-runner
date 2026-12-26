@@ -57,6 +57,8 @@ def serve():
     wave2 = (Path.home() / "wave2").is_file() or m2.exists()
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
+    reverse_installs = (Path.home() / "reverse-installs").is_file()
+    held = None
     for line in sys.stdin:
         req = json.loads(line)
         assert req["jsonrpc"] == "2.0"
@@ -270,7 +272,16 @@ def serve():
                     result["content"][0]["text"] = json.dumps(result["structuredContent"])
             if name == "screenshot" and not (data or {}).get("unchanged"):
                 result["content"].insert(0, {"type": "image", "mimeType": "image/png", "data": PNG})
-        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+        reply = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result})
+        if reverse_installs and name == "app_install":
+            if held is None:
+                held = reply
+                continue
+            print(reply, flush=True)
+            print(held, flush=True)
+            held = None
+        else:
+            print(reply, flush=True)
 
 
 @unittest.skipUnless(sys.platform == "linux", "uses executable Linux SDK fixtures")
@@ -289,6 +300,7 @@ class X86SimTest(unittest.TestCase):
         self.client = Agent("--studio", dict(
             HOME=temp.name, ANDROID_AVD_HOME=temp.name, ANDROID_HOME=temp.name, MOBILE_IDLE_PAUSE_SECS="0",
             MOBILE_RUNNER_HOME=temp.name, MOBILE_X86SIM_BIN=str(root / "mock tools/x86sim"),
+            MOBILE_X86SIM_SHARED_MCP="1",
             MOBILE_ANDROID_UI_APK="0", MOBILE_ANDROID_UI_TAP="0",
             MOBILE_ANDROID_ADB_DIRECT="0", MOBILE_ANDROID_CONSOLE="1"))
         self.addCleanup(self.client.close)
@@ -481,6 +493,38 @@ class X86SimTest(unittest.TestCase):
                          [("sim_crown",{"delta":-12,"phone":"busy"}), ("sim_pause",{"phone":"busy"}),
                           ("sim_resume",{"phone":"busy"})])
 
+    def test_m2_routes_reversed_installs_through_one_bridge_and_releases_it(self):
+        (self.root / "single-phone-status").touch()
+        (self.root / "reverse-installs").touch()
+        self.ok("start_ios", target="left", x86sim="busy")
+        self.ok("start_ios", target="right", x86sim="qa")
+        starts = [pid for pid, name, _ in self.calls() if name == "initialize"]
+        self.assertEqual(len(starts), 1)
+        ids = {r["target"]: r["session"] for r in self.value("sessions")}
+        base, token = self.client.studio_url().split("/#")
+        request = urllib.request.Request(base + "/upload-group", b"fixture", headers={
+            "X-Mobile-Token": token, "Content-Type": "application/octet-stream",
+            "X-Mobile-Ext": "ipa", "X-Mobile-Sessions": json.dumps([ids["left"], ids["right"]])})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            rows = json.load(response)["results"]
+        self.assertEqual([(r["target"], r["ok"]) for r in rows], [("left", True), ("right", True)])
+        self.assertCountEqual([(pid, args["phone"]) for pid, name, args in self.calls()
+                               if name == "app_install"], [(starts[0], "qa"), (starts[0], "busy")])
+        self.ok("stop", target="left")
+        self.ok("stop", target="right")
+        self.assertEqual([pid for pid, name, _ in self.calls() if name == "sim_stop"], starts)
+        self.ok("start_ios", target="third", x86sim="busy")
+        self.assertEqual(len([pid for pid, name, _ in self.calls() if name == "initialize"]), 2)
+        self.ok("stop", target="third")
+
+    def test_m2_never_mixes_low_memory_with_regular_sessions(self):
+        (self.root / "single-phone-status").touch()
+        self.ok("start_ios", target="left", x86sim="busy", x86sim_low_ram=False)
+        self.ok("start_ios", target="right", x86sim="qa", x86sim_low_ram=True)
+        self.assertEqual(len({pid for pid, name, _ in self.calls() if name == "initialize"}), 2)
+        self.ok("stop", target="right")
+        self.ok("stop", target="left")
+
     def test_one_ipa_file_serves_only_the_selected_sessions(self):
         base, token = self.client.studio_url().split("/#")
 
@@ -497,6 +541,7 @@ class X86SimTest(unittest.TestCase):
         self.ok("start_ios", target="left", x86sim="busy")
         self.ok("start_ios", target="right", x86sim="qa")
         ids = {row["target"]: row["session"] for row in self.value("sessions")}
+        self.assertEqual(len({pid for pid, name, _ in self.calls() if name == "initialize"}), 2)
         rows = upload([ids["right"]])
         self.assertEqual([(r["target"], r["ok"]) for r in rows], [("right", True)])
         self.assertEqual([i["phone"] for i in installs()], ["qa"])

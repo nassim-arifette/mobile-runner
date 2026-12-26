@@ -64,6 +64,8 @@ Use `check_x86sim` before troubleshooting boot. Review `diagnosis.failed_checks`
 
 ### Farm jobs and selective installs
 
+A launcher advertising `mobileRunnerM2` can service several matching device sessions over one MCP process. JSON-RPC IDs route out-of-order replies. Session numbers still pin each installation and input to its device. Discovery and cleanup use separate connections. A missed reply invalidates the affected session. A broken pipe affects every session sharing it. Check the current device state before deciding whether to repeat a command. To isolate the processes, set `MOBILE_X86SIM_SHARED_MCP=0`.
+
 With a compatible x86Sim launcher, request prepared code status only for the profiles of interest. This is separate from measuring live memory.
 
 ```json

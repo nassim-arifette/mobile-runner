@@ -173,6 +173,25 @@ For one local APK on two selected live devices, supply the path once. Leave the 
 }
 ```
 
+**Avoid reinstalling an identical APK.** Add `skip_matching_apk` to an Android `install` step, alongside `name` and `arguments`. Use the exact package ID. Mobile Runner enables preflight and stages one temporary file per conditional step, up to 256 MiB per file. Every worker compares a fresh installed single-APK SHA-256 against the bytes actually staged. The device lock covers comparison and installation.
+
+```json
+{
+  "name": "run_matrix",
+  "arguments": {
+    "targets": ["pixel-a", "pixel-c"],
+    "sessions": {"pixel-a": 1, "pixel-c": 3},
+    "steps": [{
+      "name": "install",
+      "arguments": {"path": "builds/counter.apk"},
+      "skip_matching_apk": "org.example.mobilercounter"
+    }]
+  }
+}
+```
+
+Replace the example session numbers with the values from `sessions`. A successful check counts as a completed step. A row with `unchanged_apk_steps: [1]` means no install command was sent in step 1 on that device. Later steps still run. If a comparison is unavailable or the file differs, the normal installation proceeds. An invalid package name or a non-Android recipient fails preflight. Omit the option for a forced reinstall. Split packages and Apple builds do not support this comparison.
+
 To verify one app, call `app_status` on each session of interest. It uses an exact Android package name or x86Sim bundle ID. You can also check an unselected control with a separate read. This never installs, launches or resumes a device.
 
 ```json

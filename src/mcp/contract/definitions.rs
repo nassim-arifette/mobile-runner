@@ -135,6 +135,7 @@ fn for_tool(name: &str) -> Definition {
                 "results":{"type":"array","items":{
                 "type":"object","required":["target","ok"],"properties":{
                     "target":string,"ok":boolean,"failed_step":integer,"completed":integer,
+                    "unchanged_apk_steps":{"type":"array","items":{"type":"integer","minimum":1}},
                     "code":string,"tool":string,"error":string,"snapshot":object,
                     "engine":string,"phase":string,"boot_ms":integer,"stop_ms":integer,
                     "session":integer,"kept_awake":boolean,"trimmed_after_boot":boolean,

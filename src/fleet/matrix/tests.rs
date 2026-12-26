@@ -12,6 +12,9 @@ struct ControlledSteps {
 }
 
 impl Steps for ControlledSteps {
+    fn apk_matches(&mut self, _: &str, _: &str) -> Result<bool> {
+        unreachable!("no conditional install")
+    }
     fn step(&mut self, name: &str, _: Value, _: Option<&Snapshot>) -> Result<()> {
         self.started.send(name.to_owned()).unwrap();
         self.verdicts
@@ -28,6 +31,9 @@ impl Steps for ControlledSteps {
 struct Pass<'a>(&'a Fleet, &'a str);
 
 impl Steps for Pass<'_> {
+    fn apk_matches(&mut self, _: &str, _: &str) -> Result<bool> {
+        unreachable!("no conditional install")
+    }
     fn step(&mut self, _: &str, _: Value, _: Option<&Snapshot>) -> Result<()> {
         Ok(())
     }
@@ -380,4 +386,92 @@ fn a_matrix_runs_only_on_the_sessions_it_was_set_up_for() {
         .as_str()
         .unwrap()
         .contains("has a new session"));
+}
+
+#[test]
+fn matching_apks_skip_only_install_and_always_check_again() -> Result<()> {
+    struct Checker<'a> {
+        devices_match: bool,
+        calls: &'a mut Vec<String>,
+    }
+    impl Steps for Checker<'_> {
+        fn apk_matches(&mut self, package: &str, digest: &str) -> Result<bool> {
+            assert_eq!(package, "org.example.counter");
+            assert_eq!(
+                digest,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+            self.calls.push("compare".into());
+            Ok(self.devices_match)
+        }
+
+        fn step(&mut self, name: &str, args: Value, _: Option<&Snapshot>) -> Result<()> {
+            if name == "install" {
+                assert_eq!(std::fs::read(args["path"].as_str().unwrap())?, b"abc");
+            }
+            self.calls.push(name.into());
+            Ok(())
+        }
+
+        fn snapshot(self, _: &Snapshot) -> Result<Value> {
+            unreachable!()
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("counter λ.APK");
+    std::fs::write(&path, b"abc")?;
+    let fleet = Fleet::default();
+    let mut m = matrix(json!({"targets":["pixel"],"preflight":true,"steps":[
+        {"name":"install","arguments":{"path":path},"skip_matching_apk":"org.example.counter"},
+        {"name":"launch","arguments":{"id":"org.example.counter"}}
+    ]}));
+    m.validate()?;
+    m.validate_device("pixel", &Capabilities::for_device("Android", true, false))?;
+    assert!(m
+        .validate_device("pixel", &Capabilities::for_device("x86Sim", false, false))
+        .is_err());
+    m.steps[0].stage_install()?;
+    std::fs::write(&path, b"changed")?;
+    for matches in [true, false, true] {
+        let tracker = Tracker::start(&fleet.watch, "pixel", 7, m.total("pixel"));
+        let mut calls = Vec::new();
+        let row = m.drive(
+            Checker {
+                devices_match: matches,
+                calls: &mut calls,
+            },
+            "pixel",
+            &tracker,
+        );
+        assert_eq!(row["ok"], true);
+        assert_eq!(row["completed"], 2);
+        if matches {
+            assert_eq!(calls, ["compare", "launch"]);
+            assert_eq!(row["unchanged_apk_steps"], json!([1]));
+        } else {
+            assert_eq!(calls, ["compare", "install", "launch"]);
+            assert!(row.get("unchanged_apk_steps").is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn conditional_install_rejects_bad_ids_non_apks_and_forged_receipts() {
+    for step in [
+        json!({"name":"launch","arguments":{"id":"a"},"skip_matching_apk":"org.example.app"}),
+        json!({"name":"install","arguments":{"path":"test.apk"},"skip_matching_apk":"bad; name"}),
+        json!({"name":"install","arguments":{"path":"test.ipa"},"skip_matching_apk":"org.example.app"}),
+    ] {
+        let m = matrix(json!({"targets":["test"],"steps":[step]}));
+        assert!(m.validate().is_err());
+    }
+    assert!(
+        serde_json::from_value::<Matrix>(json!({"targets":["test"],"steps":[
+            {"name":"install","arguments":{"path":"test.apk"},"skip_matching_apk":"org.example.app",
+             "staged":{"receipt":"0".repeat(64)}}
+        ]}))
+        .is_err()
+    );
 }

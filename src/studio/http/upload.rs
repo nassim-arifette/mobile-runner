@@ -2,41 +2,15 @@
 //! numbers are unique for the lifetime of the authenticated Studio server.
 //! Runner preflight then checks the same numbers again before dispatch.
 use super::{body, header, Fleet, Request};
+use crate::install_file::{Staged, LIMIT};
 use crate::{
     actions::Reply,
     fleet::{UploadSession, MAX_MATRIX_TARGETS},
     studio::Info,
 };
 use anyhow::{ensure, Context, Result};
-use ring::digest;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, io::Read};
-
-const LIMIT: usize = 256 * 1024 * 1024;
-
-/// Hash a selected Android build during the single bounded upload. All
-/// recipients can compare their installed APK against the same receipt.
-struct UploadBody<R> {
-    input: R,
-    digest: Option<digest::Context>,
-}
-
-impl<R: Read> Read for UploadBody<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.input.read(buf)?;
-        if let Some(ctx) = &mut self.digest {
-            ctx.update(&buf[..n]);
-        }
-        Ok(n)
-    }
-}
-
-impl<R> UploadBody<R> {
-    fn receipt(self) -> Option<String> {
-        let digest = self.digest?.finish();
-        Some(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
-    }
-}
+use std::collections::BTreeMap;
 
 pub(super) enum Upload {
     Single {
@@ -58,6 +32,13 @@ impl Upload {
         ensure!(!body::exceeds(req, LIMIT), "upload exceeds 256 MiB");
         let ids = header(req, "X-Mobile-Sessions");
         let pin = header(req, "X-Mobile-Session");
+        let skip = header(req, "X-Mobile-Skip-Matching-Apk");
+        if let Some(id) = skip {
+            ensure!(
+                group && ext == "apk" && crate::android::valid_package(id),
+                "Use an Android package name and a group APK upload for conditional installation"
+            );
+        }
         let upload = if group {
             ensure!(
                 pin.is_none()
@@ -66,7 +47,11 @@ impl Upload {
                 "Use session numbers only for group uploads"
             );
             let ids = ids.context("Select live sessions before uploading")?;
-            Self::selection(ids, &ext, &fleet.upload_sessions())?
+            let mut selected = Self::selection(ids, &ext, &fleet.upload_sessions())?;
+            if let (Self::Selected(args), Some(id)) = (&mut selected, skip) {
+                args["steps"][0]["skip_matching_apk"] = json!(id);
+            }
+            selected
         } else {
             ensure!(ids.is_none(), "Use /upload-group for multiple devices");
             let target = super::calls::upload_target(
@@ -149,23 +134,14 @@ impl Upload {
     }
 
     pub(super) fn install(self, req: &mut Request, ext: &str, fleet: &Fleet) -> Result<Reply> {
-        // Stream once regardless of the size of the selection. Drop the
-        // open file handle before Windows installer processes read it.
-        let mut tmp = tempfile::Builder::new()
-            .suffix(&format!(".{ext}"))
-            .tempfile()?;
         let expected = req.body_length().map(|n| n as u64);
-        let mut body = UploadBody {
-            input: req.as_reader().take(LIMIT as u64 + 1),
-            digest: (matches!(self, Self::Selected(_)) && ext == "apk")
-                .then(|| digest::Context::new(&digest::SHA256)),
-        };
-        let bytes = std::io::copy(&mut body, tmp.as_file_mut())?;
-        ensure!(bytes <= LIMIT as u64, "upload exceeds 256 MiB");
-        ensure!(expected.is_none_or(|len| len == bytes), "incomplete upload");
-        ensure!(bytes != 0, "empty upload");
-        let tmp = tmp.into_temp_path();
-        let path = tmp.to_str().context("Upload path is not valid UTF-8")?;
+        let file = Staged::read(
+            req.as_reader(),
+            ext,
+            expected,
+            matches!(self, Self::Selected(_)) && ext == "apk",
+        )?;
+        let path = file.path()?;
         match self {
             Self::Single { target, session } => {
                 let mut args = json!({"target":target, "path":path});
@@ -174,10 +150,10 @@ impl Upload {
                 }
                 fleet.call("install", args)
             }
-            Self::Selected(mut args) => {
-                args["steps"][0]["arguments"]["path"] = json!(path);
-                let mut reply = fleet.call("run_matrix", args)?;
-                if let (Some(hash), Reply::Text(text)) = (body.receipt(), &mut reply) {
+            Self::Selected(args) => {
+                let receipt = file.receipt.clone();
+                let mut reply = fleet.install_upload(args, file)?;
+                if let (Some(hash), Reply::Text(text)) = (receipt, &mut reply) {
                     // A missing receipt must never turn a completed install into
                     // a failed request that the client might repeat.
                     if let Ok(Value::Object(mut result)) = serde_json::from_str(text) {
@@ -194,26 +170,6 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn one_streaming_receipt_covers_exactly_the_accepted_bytes() -> Result<()> {
-        for enabled in [true, false] {
-            let mut reader = UploadBody {
-                input: (&b"abc-extra"[..]).take(3),
-                digest: enabled.then(|| digest::Context::new(&digest::SHA256)),
-            };
-            let mut body = [0; 3];
-            reader.read_exact(&mut body[..1])?;
-            reader.read_exact(&mut body[1..])?;
-            assert_eq!(body, *b"abc");
-            assert_eq!(
-                reader.receipt().as_deref(),
-                enabled
-                    .then_some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-            );
-        }
-        Ok(())
-    }
 
     fn rows() -> BTreeMap<u64, UploadSession> {
         [

@@ -200,10 +200,16 @@ class ProtocolTest(unittest.TestCase):
                     self.assertIn(key, schema)
                 self.assertEqual(schema["targets"]["maxItems"], 64)
                 matrix = tools["run_matrix"]
+                step_schema = matrix["inputSchema"]["definitions"]["MatrixStep"]["properties"]
+                self.assertIn("skip_matching_apk", step_schema)
+                self.assertNotIn("staged", step_schema)
+                self.assertNotIn("receipt", step_schema)
                 launch = matrix["inputSchema"]["definitions"]["Farm"]["properties"]
                 self.assertEqual(launch["trim_after_boot"]["type"], "boolean")
                 self.assertFalse(launch["trim_after_boot"]["default"])
                 out = matrix["outputSchema"]["properties"]
+                outcomes = out["results"]["items"]["properties"]
+                self.assertEqual(outcomes["unchanged_apk_steps"]["items"]["minimum"], 1)
                 budget = out["farm"]["properties"]
                 for key in ("commit_available_mib", "commit_per_copy_mib", "trimmed"):
                     self.assertEqual(budget[key]["type"], "integer")

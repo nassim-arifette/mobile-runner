@@ -405,6 +405,16 @@ fn group_upload_never_falls_back_to_main() {
     let selection = ("X-Mobile-Sessions", "[3]");
     let send = |url, headers: &[(&str, &str)]| http(&host, "POST", url, headers, "PK");
     assert_eq!(send("/upload-group", &[]).0, 403);
+    let conditional = ("X-Mobile-Skip-Matching-Apk", "org.example.app");
+    assert_eq!(send("/upload", &[auth, conditional]).0, 400);
+    for invalid in [
+        vec![auth, selection, ("X-Mobile-Skip-Matching-Apk", "bad name")],
+        vec![auth, selection, ("X-Mobile-Ext", "ipa"), conditional],
+    ] {
+        let reply = send("/upload-group", &invalid);
+        assert_eq!(reply.0, 400);
+        assert!(reply.1.contains("conditional installation"));
+    }
     assert_eq!(send("/upload-group", &[auth]).0, 400);
     assert_eq!(send("/upload-group", &[auth, selection]).0, 400);
     assert_eq!(

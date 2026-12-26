@@ -455,6 +455,9 @@
                       <select id="groupCount" aria-describedby="groupHint"></select>
                     </label>
                     <p class="t-hint" id="groupHint"></p>
+                    <label class="field" id="groupSkipField" hidden>Skip identical APKs for this package (optional)
+                      <input id="groupSkipPackage" type="text" maxlength="255" placeholder="org.example.app" spellcheck="false" autocomplete="off" autocapitalize="off">
+                    </label>
                     <label class="check-inline"><input type="checkbox" id="groupCompare" /><span>Compare RAM before and after install</span></label>
                     <button id="groupSend" type="button" class="btn" disabled>Install on selected</button>
                     <p class="t-hint" id="groupResults" role="status"></p>

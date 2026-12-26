@@ -12,6 +12,10 @@ pub(super) struct Capabilities {
 }
 
 impl Capabilities {
+    pub(super) fn is_android(&self) -> bool {
+        self.engine == "Android"
+    }
+
     pub(super) fn new(engine: &'static str, serial: Option<&str>, guest: bool) -> Self {
         Self::for_device(
             engine,

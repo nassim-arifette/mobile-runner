@@ -2,6 +2,7 @@
 //! on each device, including temporary guests managed by a farm.
 
 mod farm;
+mod install;
 mod workers;
 
 use super::{batch_result, progress::Tracker, valid_target, Capabilities, Fleet, Gate, Slot};
@@ -23,11 +24,16 @@ mod tests;
 
 /// What a matrix needs from one device. Tests substitute slow fakes.
 trait Steps {
+    fn apk_matches(&mut self, package: &str, digest: &str) -> Result<bool>;
     fn step(&mut self, name: &str, args: Value, final_page: Option<&Snapshot>) -> Result<()>;
     fn snapshot(self, options: &Snapshot) -> Result<Value>;
 }
 
 impl Steps for actions::MatrixRun<'_> {
+    fn apk_matches(&mut self, package: &str, digest: &str) -> Result<bool> {
+        actions::MatrixRun::apk_matches(self, package, digest)
+    }
+
     fn step(&mut self, name: &str, args: Value, final_page: Option<&Snapshot>) -> Result<()> {
         actions::MatrixRun::step(self, name, args, final_page)
     }
@@ -77,6 +83,12 @@ struct MatrixStep {
     arguments: Value,
     /// Run only on these members of the matrix, e.g. for platform-specific installs.
     only: Option<Vec<String>>,
+    /// Android install steps only. Skip reinstalling the named package when
+    /// the device's single APK equals this file by SHA-256. Maximum 256 MiB.
+    skip_matching_apk: Option<String>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    staged: Option<crate::install_file::Staged>,
 }
 
 fn step_name_schema(gen: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
@@ -139,6 +151,7 @@ impl Matrix {
         }
         for (i, step) in self.steps.iter().enumerate() {
             step.validate_targets(&self.targets)?;
+            step.validate_install()?;
             let validate = actions::matrix_step(&step.name)?;
             if self.preflight {
                 validate(&step.arguments)
@@ -190,6 +203,12 @@ impl Matrix {
             .enumerate()
             .filter(|(_, s)| s.applies_to(name))
         {
+            if step.skip_matching_apk.is_some() && !capabilities.is_android() {
+                return Err(tool_error::invalid(format!(
+                    "target {name:?}, step {}: skip_matching_apk requires Android",
+                    i + 1
+                )));
+            }
             capabilities
                 .validate(&step.name, &step.arguments)
                 .map_err(|e| {
@@ -217,6 +236,7 @@ impl Matrix {
         let started = self.evidence.as_ref().map(|_| Instant::now());
         let mut completed = 0;
         let mut steps = Vec::new();
+        let mut unchanged = Vec::new();
         let mut row = json!({"target": name, "ok": true});
         let mut applicable = self
             .steps
@@ -231,7 +251,14 @@ impl Matrix {
                 .as_ref()
                 .filter(|_| applicable.peek().is_none());
             let start = Instant::now();
-            let result = run.step(&step.name, step.arguments.clone(), final_page);
+            let result = step.matches(&mut run).and_then(|same| {
+                if same {
+                    unchanged.push(i + 1);
+                    Ok(())
+                } else {
+                    run.step(&step.name, step.arguments.clone(), final_page)
+                }
+            });
             let elapsed = start.elapsed();
             tracker.step_done(result.is_ok(), elapsed);
             if started.is_some() {
@@ -260,6 +287,9 @@ impl Matrix {
                 }
             }
         }
+        if !unchanged.is_empty() {
+            row["unchanged_apk_steps"] = json!(unchanged);
+        }
         if let Some(start) = started {
             row["duration_ms"] = json!(start.elapsed().as_millis());
             row["steps"] = Value::Array(steps);
@@ -271,7 +301,11 @@ impl Matrix {
 impl Fleet {
     pub(super) fn matrix(&self, mut matrix: Matrix, gate: Option<&Gate>) -> Result<Reply> {
         // A delayed job must never be redirected to a replacement session.
-        matrix.preflight |= matrix.farm.is_some();
+        matrix.preflight |= matrix.farm.is_some()
+            || matrix
+                .steps
+                .iter()
+                .any(|step| step.skip_matching_apk.is_some());
         matrix
             .validate()
             .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
@@ -286,6 +320,11 @@ impl Fleet {
         } else {
             Vec::new()
         };
+        if !matrix.farm.as_ref().is_some_and(|f| f.plan_only) {
+            for step in &mut matrix.steps {
+                step.stage_install()?;
+            }
+        }
         let run = MatrixExecution {
             fleet: self,
             matrix: &matrix,

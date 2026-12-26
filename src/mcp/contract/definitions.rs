@@ -82,6 +82,9 @@ fn for_tool(name: &str) -> Definition {
                     "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean, "can_trim_memory":boolean,
                     "performance":{"type":"object","properties":{
                         "state":string, "private_commit_mib":mib, "snapshot_overlap_mib":mib, "translated_overlap_mib":mib,
+                        "gpu_helper_mib":{"type":["number","null"],"minimum":0},
+                        "gpu_shared_by":{"type":["integer","null"],"minimum":1},
+                        "gpu_buffers":{"type":"string","enum":["shared","mixed","copied"]},
                         "ksm_mapped_mib":mib, "ksm_merge_any_processes":integer, "processes":{"type":["integer","null"],"minimum":0},
                         "swap_pss_mib":mib, "resident":{"type":"object","properties":{
                            "private_mib":{"type":"number"},"shared_mib":{"type":"number"},

@@ -5,15 +5,51 @@
 use anyhow::{ensure, Result};
 use serde_json::Value;
 use std::{
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
 const GATHER: Duration = Duration::from_millis(5);
 
+/// The device list and one admission decision for exactly this sample.
+/// Stock 0.21.0 can only reuse a compatible GPU helper after the first
+/// phone has opened its socket. Separate launchers never share a sample.
+#[derive(Debug)]
+pub(in crate::x86sim) struct Snapshot {
+    pub(in crate::x86sim) list: Value,
+    started: AtomicBool,
+}
+
+impl Snapshot {
+    pub(super) fn new(list: Value) -> Arc<Self> {
+        Arc::new(Self {
+            list,
+            started: AtomicBool::new(false),
+        })
+    }
+
+    pub(in crate::x86sim) fn defer_for_gpu(&self, device: &Value) -> bool {
+        // Only a second simulator starting from the same observation needs
+        // another poll. The flag elects one starter without publishing data.
+        if device["kind"] != "simulator" || !self.started.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        !self.list["phones"].as_array().is_some_and(|phones| {
+            phones.iter().any(|p| {
+                p["kind"] == "simulator"
+                    && matches!(p["state"].as_str(), Some("starting" | "running"))
+                    && p["gpu_shared_by"].as_u64().is_some_and(|n| n > 0)
+            })
+        })
+    }
+}
+
 struct Batch {
     dispatch: Instant,
-    reply: OnceLock<Result<Arc<Value>, String>>,
+    reply: OnceLock<Result<Arc<Snapshot>, String>>,
 }
 
 #[derive(Default)]
@@ -33,7 +69,7 @@ impl Reads {
         &self,
         timeout: Duration,
         send: impl FnOnce(Duration) -> Result<Value>,
-    ) -> Result<Arc<Value>> {
+    ) -> Result<Arc<Snapshot>> {
         let start = Instant::now();
         let deadline = start + timeout;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,7 +94,7 @@ impl Reads {
                 state.pending = None;
                 state.active = true;
                 drop(state);
-                let result = send(deadline - now).map(Arc::new);
+                let result = send(deadline - now).map(Snapshot::new);
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.active = false;
                 let _ = batch.reply.set(
@@ -93,6 +129,42 @@ mod tests {
     };
 
     const LIMIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn one_cold_launch_per_sample_even_when_eight_starts_race() {
+        let simulator = json!({"kind":"simulator","state":"off","gpu_shared_by":1});
+        let retail = json!({"kind":"retail","state":"running","gpu_shared_by":1});
+        let cold = Snapshot::new(json!({"phones":[simulator,retail]}));
+        assert!(!cold.defer_for_gpu(&retail));
+        assert!(!cold.defer_for_gpu(&json!({})));
+        thread::scope(|scope| {
+            let starts = (0..8)
+                .map(|_| scope.spawn(|| !cold.defer_for_gpu(&simulator)))
+                .collect::<Vec<_>>();
+            let permitted = starts
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .filter(|&v| v)
+                .count();
+            assert_eq!(permitted, 1);
+        });
+        let later = Snapshot::new(cold.list.clone());
+        assert!(!later.defer_for_gpu(&simulator));
+        assert!(cold.defer_for_gpu(&simulator));
+    }
+
+    #[test]
+    fn a_visible_simulator_helper_allows_immediate_concurrent_starts() {
+        let simulator = json!({"kind":"simulator","state":"off"});
+        for state in ["starting", "running"] {
+            let warm = Snapshot::new(json!({"phones":[
+                {"kind":"simulator","state":state,"gpu_shared_by":1}
+            ]}));
+            for _ in 0..8 {
+                assert!(!warm.defer_for_gpu(&simulator));
+            }
+        }
+    }
 
     #[test]
     fn readers_arriving_during_a_request_share_only_the_next_sample() {
@@ -130,12 +202,12 @@ mod tests {
                     Ok(json!("off"))
                 })
                 .unwrap();
-            assert_eq!(*first, "off");
+            assert_eq!(first.list, "off");
             let replies = next
                 .into_iter()
                 .map(|t| t.join().unwrap().unwrap())
                 .collect::<Vec<_>>();
-            assert_eq!(*replies[0], "running");
+            assert_eq!(replies[0].list, "running");
             assert!(replies.iter().all(|r| Arc::ptr_eq(r, &replies[0])));
         });
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -160,6 +232,6 @@ mod tests {
                 Ok(json!("fresh"))
             })
             .unwrap();
-        assert_eq!(*fresh, "fresh");
+        assert_eq!(fresh.list, "fresh");
     }
 }

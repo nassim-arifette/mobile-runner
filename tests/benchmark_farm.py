@@ -160,7 +160,7 @@ def checked_group(report, requested):
                 "Quick Boot overlap must describe one complete selection")
     else:
         require("snapshot_overlap_mib" not in summary, "Missing snapshot evidence")
-    fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
+    fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by", "gpu_buffers",
               "ksm_mapped_mib", "swap_pss_mib", "private_commit_mib", "snapshot_overlap_mib")
     return {t: {k: row["performance"][k] for k in fields if k in row["performance"]}
             for t, row in measured.items()}

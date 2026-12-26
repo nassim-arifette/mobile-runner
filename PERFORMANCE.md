@@ -828,6 +828,26 @@ after a start or stop. Separate sessions can opt out of sharing with
 `MOBILE_X86SIM_SHARED_MCP=0`. The M2 fork keeps its single-device status
 query. No application data or guest state is shared by the connection.
 
+#### Simultaneous GPU startup
+
+On 0.21.0, simultaneous starts can each create a helper before the first
+helper is visible. [Upstream fixed this race after the release](https://github.com/x86sim/x86sim/pull/977).
+When several simulators share the same cold inventory, Mobile Runner lets
+one start immediately. The others take one more fresh reading and repeat
+the device checks before acting. A visible simulator helper skips this
+delay. Devices with Metal disabled or a different GPU can still start.
+The extra poll can cost about a second on this release.
+
+The launcher decides which devices can share. In **Performance**, read the
+GPU helper's device count (`gpu_shared_by` over MCP). After the phone reaches
+its home screen, the same tile can show how the GPU receives guest buffers.
+`gpu_buffers` is `shared`, `mixed` (some copies) or `copied`. An early
+"Shared" status can mean that no frames have been submitted yet. Mobile
+Runner omits this field until the simulator is running at home or in an
+app and the driver reports a known mode. **Controls → Buffers** shows
+the driver's explanation. Sharing a helper and sharing its buffers are
+separate measurements.
+
 #### Capture buffers and page merging
 
 The capture trial used a synthetic 1206 × 2622 BGRA pattern in a

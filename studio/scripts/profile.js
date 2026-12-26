@@ -51,9 +51,16 @@ function perfReading(data) {
     swap: num(data.swap_pss_mib),
     gpu: num(data.gpu_helper_mib),
     sharedBy: count(data.gpu_shared_by),
+    buffers: ["shared", "mixed", "copied"].includes(data.gpu_buffers) ? data.gpu_buffers : null,
     processes,
     mergeAny: processes > 0 && mergeAny !== null && mergeAny <= processes ? mergeAny : null,
   };
+}
+function perfGpuDetail(s) {
+  const users = s.sharedBy > 1 ? "shared by " + s.sharedBy + " devices"
+    : s.sharedBy === 1 ? "this device only" : "sharing unknown";
+  const mode = s.buffers === "mixed" ? "partly copied" : s.buffers;
+  return "Host memory · " + users + (mode ? " · buffers " + mode : "");
 }
 function perfCpuText(pct) {
   if (pct === null) return "–";
@@ -289,8 +296,7 @@ function paintPerf() {
     $("perfGpu").hidden = !gpu;
     if (gpu)
       paintPerfTile("perfGpu", perfMibText(s.gpu),
-        "Host memory · " + (s.sharedBy > 1 ? "shared by " + s.sharedBy + " devices"
-          : s.sharedBy === 1 ? "this device only" : "sharing unknown"),
+        perfGpuDetail(s),
         gpus, gpuMax, perfMibText);
     $("perfProcesses").hidden = s.processes === null;
     $("perfProcesses").textContent = s.processes === 1 ? "1 host process" : s.processes + " host processes";

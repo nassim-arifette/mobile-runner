@@ -1,7 +1,7 @@
 //! Device catalogs and creation. Read-only queries can share a launcher.
 use super::{
     boot::lock_phone,
-    launcher,
+    firmware, launcher,
     mcp::{self, Mcp},
     RPC_TIMEOUT,
 };
@@ -12,7 +12,11 @@ use std::time::Duration;
 
 mod code;
 
-pub fn list_phones(live: bool, cache_for: Option<&[String]>) -> Result<Value> {
+pub fn list_phones(
+    live: bool,
+    cache_for: Option<&[String]>,
+    include_firmware: bool,
+) -> Result<Value> {
     // Keep ordinary discovery fast. A farm asks for fresh state explicitly,
     // then checks it again under the exclusive lock when the device starts.
     let mut inventory = mcp::query(|client| {
@@ -22,6 +26,9 @@ pub fn list_phones(live: bool, cache_for: Option<&[String]>) -> Result<Value> {
             Default::default()
         };
         let mut inventory = device_catalog(client)?;
+        if client.supports_firmware() {
+            inventory["supports_firmware"] = json!(true);
+        }
         if live {
             let status = client.phones(RPC_TIMEOUT, false)?;
             for device in inventory["phones"].as_array_mut().unwrap() {
@@ -30,11 +37,25 @@ pub fn list_phones(live: bool, cache_for: Option<&[String]>) -> Result<Value> {
                     .unwrap()
                     .iter()
                     .filter(|row| row["name"] == device["name"]);
-                let state = match (matches.next(), matches.next()) {
-                    (Some(row), None) => row["state"].as_str(),
+                // The live inventory distinguishes simulator runtimes from
+                // firmware. Ignore stale state if a name has been reused.
+                let current = match (matches.next(), matches.next()) {
+                    (Some(row), None)
+                        if device["id"].is_null()
+                            || row["id"].is_null()
+                            || device["id"] == row["id"] =>
+                    {
+                        Some(row)
+                    }
                     _ => None,
                 };
-                device["state"] = json!(state);
+                device["state"] = json!(current.and_then(|row| row["state"].as_str()));
+                let kind = current.and_then(|row| row["kind"].as_str());
+                // Explicit null keeps an incomplete firmware-capable row out
+                // of the farm picker. Legacy inventories omit this field.
+                if kind.is_some() || client.supports_firmware() {
+                    device["kind"] = json!(kind);
+                }
                 if device["name"]
                     .as_str()
                     .is_some_and(|name| linked.contains(name))
@@ -42,6 +63,11 @@ pub fn list_phones(live: bool, cache_for: Option<&[String]>) -> Result<Value> {
                     device["paired_boot"] = json!(true);
                 }
             }
+        }
+        // Firmware inventory scans installed volumes. Keep it off ordinary
+        // discovery, farm planning and status polls.
+        if include_firmware {
+            inventory["firmwares"] = json!(firmware::list(client)?);
         }
         if let Some(selected) = cache_for {
             inventory["code_groups"] = code::inspect(client, &inventory["phones"], selected)?;
@@ -127,7 +153,16 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && !name.contains(char::is_control)
 }
 
-pub fn create(model: &str, name: &str, runtime: Option<&str>) -> Result<Value> {
+pub fn create(
+    model: &str,
+    name: &str,
+    runtime: Option<&str>,
+    firmware_id: Option<&str>,
+) -> Result<Value> {
+    ensure!(
+        runtime.is_none() || firmware_id.is_none(),
+        "choose either a simulator runtime or a firmware ID"
+    );
     ensure!(
         valid_name(name),
         "provide a device name without slashes or surrounding whitespace"
@@ -135,14 +170,6 @@ pub fn create(model: &str, name: &str, runtime: Option<&str>) -> Result<Value> {
     let _lock = lock_phone(&proc::home().join("x86sim"), name)?;
     let mut client = Mcp::open()?;
     let inventory = device_catalog(&mut client)?;
-    ensure!(
-        inventory["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m == model),
-        "unknown x86Sim model. Refresh the device catalog"
-    );
     ensure!(
         !inventory["phones"]
             .as_array()
@@ -154,15 +181,27 @@ pub fn create(model: &str, name: &str, runtime: Option<&str>) -> Result<Value> {
                 || d["id"] == name),
         "this x86Sim name is already in use"
     );
-    let mut args = json!({"model":model, "name":name});
-    if let Some(rt) = runtime {
+    if let Some(id) = firmware_id {
+        firmware::create(&client, id, model, name)?;
+    } else {
         ensure!(
-            valid_name(rt),
-            "provide an installed runtime version or build"
+            inventory["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m == model),
+            "unknown x86Sim model. Refresh the device catalog"
         );
-        args["ios"] = json!(rt);
+        let mut args = json!({"model":model, "name":name});
+        if let Some(rt) = runtime {
+            ensure!(
+                valid_name(rt),
+                "provide an installed runtime version or build"
+            );
+            args["ios"] = json!(rt);
+        }
+        client.call("sim_add_device", args, Duration::from_secs(300))?;
     }
-    client.call("sim_add_device", args, Duration::from_secs(300))?;
     let created = device_catalog(&mut client).context(
         "device creation returned successfully. Refresh the catalog to check the device",
     )?;
@@ -174,7 +213,15 @@ pub fn create(model: &str, name: &str, runtime: Option<&str>) -> Result<Value> {
         .context(
             "device creation returned successfully. Check the name in the catalog before retrying",
         )?;
-    Ok(row.clone())
+    let mut row = row.clone();
+    if firmware_id.is_some() {
+        ensure!(
+            row["model"] == format!("{model} (retail)") && row["installed"] == true,
+            "check the new firmware profile in the x86Sim catalog before retrying"
+        );
+        row["kind"] = json!("retail");
+    }
+    Ok(row)
 }
 
 #[cfg(test)]

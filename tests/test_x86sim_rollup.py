@@ -97,6 +97,21 @@ class PhoneMemory(unittest.TestCase):
         self.assertEqual(first["swap_pss"], 24)
         self.assertEqual(first["pss"], 160)
 
+    def test_whole_process_opt_in_requires_every_flag_and_keeps_real_zero(self):
+        for pid in (40, 41, 42, 43):
+            (self.root / str(pid) / "ksm_stat").write_text("ksm_merge_any: no\nksm_mergeable: yes\n")
+        first, other = probe.measure([self.path, "/other"], self.root)
+        self.assertEqual(first["merge_any"], 0)
+        self.assertNotIn("merge_any", other)
+        flag = self.root / "43/ksm_stat"
+        flag.write_text("ksm_merge_any: yes\n")
+        self.assertEqual(probe.measure([self.path], self.root)[0]["merge_any"], 1)
+        for value in ("ksm_merge_any: unknown", "ksm_mergeable: yes"):
+            flag.write_text(value)
+            reading, = probe.measure([self.path], self.root)
+            self.assertNotIn("merge_any", reading)
+            self.assertEqual(reading["pss"], 160)
+
     def test_no_partial_sample_or_unselected_rollup(self):
         (self.root / "43/smaps_rollup").unlink()
         with patch.object(probe, "rollup", wraps=probe.rollup) as rollup:

@@ -22,8 +22,8 @@ macro_rules! params {
 }
 
 params!(Empty {});
-params!(X86List { live: Option<bool>, cache_for: Option<Vec<String>> });
-params!(NewX86Sim { model: String, name: String, runtime: Option<String> });
+params!(X86List { live: Option<bool>, cache_for: Option<Vec<String>>, include_firmware: Option<bool> });
+params!(NewX86Sim { model: String, name: String, runtime: Option<String>, firmware: Option<String> });
 params!(X86Action { tool: String, arguments: Option<Value> });
 params!(AndroidImages { install: Option<String> });
 params!(AndroidAction {
@@ -73,8 +73,8 @@ pub struct LocalIos {
     pub(super) isim: Option<String>,
     /// Name of an existing x86Sim device on Linux or in WSL2. Exclusive with other engines.
     pub(super) x86sim: Option<String>,
-    /// Ask the optimized x86Sim launcher to limit cache pressure on a new boot.
-    /// Already running devices keep their existing settings.
+    /// Reduce launcher buffer retention and cache pressure. Allow per-process
+    /// page merging if the Linux host already runs KSM. Affects new starts.
     pub(super) x86sim_low_ram: Option<bool>,
     pub(super) path: Option<String>,
     /// On Windows or Linux, start vphone from a powered-off template and discard changes on stop.
@@ -280,8 +280,8 @@ macro_rules! catalog {
 
 catalog! {
     devices(Empty, HostRead) => "Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
-    list_x86sim(X86List, HostRead) => "List x86Sim models, model specs, installed runtimes and existing devices (phones) on Linux or WSL2. Set live to include power state for farm selection. Pass cache_for with exact profile names to compare prepared code images in code_groups. Does not build code or boot a device.",
-    create_x86sim(NewX86Sim, HostWrite) => "Create an Apple simulator from list_x86sim.models with a unique name and optional installed runtime build or version. Does not boot. Use start_ios with x86sim set to the name.",
+    list_x86sim(X86List, HostRead) => "List x86Sim models, model specs, installed runtimes and existing devices (phones) on Linux or WSL2. Set live for power state and device kind when available. Set include_firmware for offered experimental firmwares on x86Sim 0.21.0. Pass cache_for with exact profile names to compare prepared code images in code_groups. Does not build code or boot a device.",
+    create_x86sim(NewX86Sim, HostWrite) => "Create a named x86Sim device. Choose a simulator model with an optional installed runtime, or supply an installed experimental firmware ID and its matching model from list_x86sim.firmwares. No download or boot. Use start_ios with x86sim set to the name.",
     x86sim_action(X86Action, Action) => "Control an attached x86Sim target. Use tool=list to see supported session tools and their input schemas. Pass a tool name and its arguments without phone. For all native tools including host operations, use mobile-runner x86sim mcp.",
     check_x86sim(Empty, HostRead) => "Check the configured x86Sim host and runtime prerequisites on Linux or Windows with WSL2. Does not start a phone. Inspect ready and individual checks.",
     inspect_x86sim(App, HostRead) => "Inspect metadata for a trusted local iOS build with x86Sim on Linux or WSL2. Accepts .app, .xcarchive, .ipa, .zip, .tar, .tar.gz or .tgz. No runtime, conversion, installation or launch. Metadata alone does not establish app compatibility.",

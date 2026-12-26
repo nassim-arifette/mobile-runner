@@ -64,7 +64,9 @@ Use `check_x86sim` before troubleshooting boot. Review `diagnosis.failed_checks`
 
 ### Farm jobs and selective installs
 
-A launcher advertising `mobileRunnerM2` can service several matching device sessions over one MCP process. JSON-RPC IDs route out-of-order replies. Session numbers still pin each installation and input to its device. Discovery and cleanup use separate connections. A missed reply invalidates the affected session. A broken pipe affects every session sharing it. Check the current device state before deciding whether to repeat a command. To isolate the processes, set `MOBILE_X86SIM_SHARED_MCP=0`.
+The official x86Sim 0.21.0 launcher and launchers advertising `mobileRunnerM2` can service several matching device sessions over one MCP process. JSON-RPC IDs route out-of-order replies. Session numbers still pin each installation and input to its device. Discovery and cleanup use separate connections. A missed reply invalidates the affected session. A broken pipe affects every session sharing it. Check the current device state before deciding whether to repeat a command. To isolate the processes, set `MOBILE_X86SIM_SHARED_MCP=0`.
+
+On stock 0.21.0, simultaneous boot checks can share one `phones_list` read. Each check arriving after dispatch gets a new sample. The per-phone status command, skipped CPU samples and exact-label shortcuts require their own fork extensions. Set `live` on `list_x86sim` to see the reported `kind` alongside the power state. Farm jobs require an independent, powered-off simulator.
 
 With a compatible x86Sim launcher, request prepared code status only for the profiles of interest. This is separate from measuring live memory.
 
@@ -158,6 +160,19 @@ For clients that read the array, sum `performance.resident.proportional_mib` whe
 For a selection of at least two x86Sim devices on Windows, `accounting.translated_overlap_mib` can report common resident offsets in translated runtime files and indexes. This group value also appears on the selected rows. It requires stable per-phone process trees and WSL access to file mapping metadata. A missing value leaves ordinary proportional measurements usable. Device identifiers, addresses, paths and page numbers are not included in this counter.
 
 Linux and WSL may also report `performance.ksm_mapped_mib` and `performance.swap_pss_mib`. Each field requires coverage of the entire measured process tree. KSM counts merged mappings at their full size, including duplicates within a device. Swap PSS apportions swapped pages separately. Keep both out of the resident total. A missing field means unavailable.
+
+When every Linux process exposes its whole-process KSM flag, compare `performance.ksm_merge_any_processes` with `performance.processes`. A count of zero means no process opted in across its entire address space. Individual regions can still be eligible. A positive count describes eligibility, while `ksm_mapped_mib` measures mappings that have already merged. Neither reports physical savings. Do not treat an omitted counter as zero.
+
+### Experimental firmware
+
+When `list_x86sim` reports `supports_firmware: true`, use `include_firmware` to read offered firmware IDs, sizes and installation state. Only use the second call after the matching row reports `installed: true`. Copy both `model` and `id` from that row. Downloads require confirmation in Studio.
+
+```json
+{"name":"list_x86sim","arguments":{"include_firmware":true}}
+{"name":"create_x86sim","arguments":{"model":"iPhone 14","firmware":"iPhone14-7_27.3.1_24C101","name":"Firmware QA"}}
+```
+
+A firmware ID and a simulator runtime are mutually exclusive. Creation leaves the device powered off. Check the [memory and disk requirements](GUIDE.md#experimental-firmware-devices) before starting a retail profile individually. Use simulator profiles for the farm.
 
 ### Install on exactly the chosen copies
 

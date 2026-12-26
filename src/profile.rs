@@ -135,16 +135,25 @@ struct PageMetrics {
     private_commit_mib: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ksm_mapped_mib: Option<f64>,
+    // Process-wide eligibility is separate from pages already merged. A
+    // process can also opt in individual regions without the global flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ksm_merge_any_processes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     swap_pss_mib: Option<f64>,
 }
 
 #[cfg(any(windows, target_os = "linux"))]
 impl PageMetrics {
-    fn from_kib(ksm: Option<u64>, swap_pss: Option<u64>) -> Self {
+    fn from_kib(
+        ksm: Option<u64>,
+        swap_pss: Option<u64>,
+        ksm_merge_any_processes: Option<usize>,
+    ) -> Self {
         Self {
             private_commit_mib: None,
             ksm_mapped_mib: ksm.map(|n| n as f64 / 1024.),
+            ksm_merge_any_processes,
             swap_pss_mib: swap_pss.map(|n| n as f64 / 1024.),
         }
     }

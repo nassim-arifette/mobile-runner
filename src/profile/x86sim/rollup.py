@@ -65,9 +65,20 @@ def guests(root):
     return identities, children, servers
 
 
+def merge_any(proc):
+    """Report only process-wide KSM opt-in, independent of per-region flags."""
+    try:
+        for line in (proc / "ksm_stat").read_bytes().splitlines():
+            if line.startswith(b"ksm_merge_any:"):
+                return {b"yes": 1, b"no": 0}.get(line.split(b":", 1)[1].strip())
+    except OSError:
+        pass
+    return None
+
+
 def rollup(root, pid, identities, children, members):
     total = dict(processes=0, pss=0, private=0, shared=0)
-    optional = {"ksm": 0, "swap_pss": 0}
+    optional = {"ksm": 0, "swap_pss": 0, "merge_any": 0}
     seen, pending = set(), [pid]
     while pending:
         current = pending.pop()
@@ -91,6 +102,12 @@ def rollup(root, pid, identities, children, members):
                     optional[key] += fields[tag]
         except (OSError, KeyError, ValueError):
             return None
+        if "merge_any" in optional:
+            flag = merge_any(proc)
+            if flag is None:
+                del optional["merge_any"]
+            else:
+                optional["merge_any"] += flag
         if identity(proc) != identities[current]:
             return None
         total["processes"] += 1

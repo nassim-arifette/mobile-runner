@@ -123,6 +123,7 @@ struct Rollup {
     shared: u64,
     pss: u64,
     ksm: Option<u64>,
+    merge_any: Option<usize>,
     swap_pss: Option<u64>,
     translated_overlap_kib: Option<u64>,
 }
@@ -158,7 +159,8 @@ impl Rollup {
             shared_mib: self.shared as f64 / 1024.,
             proportional_mib,
         });
-        reading.pages = crate::profile::PageMetrics::from_kib(self.ksm, self.swap_pss);
+        let opted_in = self.merge_any.filter(|&n| n <= self.processes);
+        reading.pages = crate::profile::PageMetrics::from_kib(self.ksm, self.swap_pss, opted_in);
         reading.memory_kind = Some("pss");
         reading.memory_mib = Some(proportional_mib);
         reading.processes = Some(self.processes);
@@ -178,6 +180,7 @@ mod tests {
                 shared: 2048,
                 pss: 768,
                 ksm: None,
+                merge_any: None,
                 swap_pss: None,
                 translated_overlap_kib: value,
             })
@@ -206,6 +209,7 @@ mod tests {
                 private: 1024,
                 shared: 2048,
                 ksm: None,
+                merge_any: None,
                 swap_pss: None,
                 translated_overlap_kib: None,
             }
@@ -219,6 +223,7 @@ mod tests {
             private: 1024,
             shared: 2048,
             ksm: Some(512),
+            merge_any: Some(1),
             swap_pss: Some(3072),
             translated_overlap_kib: None,
         }
@@ -231,6 +236,7 @@ mod tests {
         assert_eq!(reading.gpu_helper_mib, Some(7.));
         let json = serde_json::to_value(&reading).unwrap();
         assert_eq!(json["ksm_mapped_mib"], 0.5);
+        assert_eq!(json["ksm_merge_any_processes"], 1);
         assert_eq!(json["swap_pss_mib"], 3.0);
     }
 }

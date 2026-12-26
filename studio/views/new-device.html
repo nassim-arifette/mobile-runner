@@ -26,7 +26,7 @@
         </div>
         <label class="check-inline" id="lowRamField">
           <input type="checkbox" id="lowRam" />
-          <span>Use less memory on new starts <span class="muted">Android cold boots. The optimized x86Sim launcher targets 3 GiB per phone. WSL memory and swap usage can increase.</span></span>
+          <span>Use less memory on new starts <span class="muted">Android uses a cold boot. x86Sim releases large buffers and can share identical pages on KSM hosts. Captures may slow down and WSL swap may increase.</span></span>
         </label>
         <div class="host-low" id="hostLow" role="status" hidden>
           <span>Memory is low. A new device may start slowly or fail to start.</span>

@@ -155,8 +155,16 @@ jobs:
           "$bin" setup x86sim
           "$bin" setup x86sim
           test ! -e "$X86SIM_DATA"
-          "$bin" list-x86sim | tee phones.json
-          python -c 'import json; d=json.load(open("phones.json")); assert isinstance(d["phones"],list) and not any(p.get("installed") for p in d["phones"])'
+          "$bin" list-x86sim --firmware >phones.json
+          python - <<'PY'
+          import json
+          with open("phones.json") as source:
+              data = json.load(source)
+          assert data["version"] == "0.21.0" and data["supports_firmware"]
+          assert len(data["models"]) == 85 and len(data["firmwares"]) == 6
+          assert not any(row.get("installed") for row in data["phones"] + data["firmwares"])
+          assert all("url" not in row and "devices" not in row for row in data["firmwares"])
+          PY
           "$bin" check-x86sim >host.json
           python -c 'import json; d=json.load(open("host.json")); assert d["schema"] == 1 and d["ready"] is False and d["checks"] and not d["phones"]'
             python -I -B "$GITHUB_WORKSPACE/tests/inspect_x86sim.py" --runner "$bin"

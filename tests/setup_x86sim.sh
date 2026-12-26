@@ -10,7 +10,7 @@ export HOME="$tmp/home with spaces" MOBILE_X86SIM_PRINT_PATH=1
 export X86SIM_DATA="$tmp/data" X86SIM_CACHE="$tmp/cache"
 export XDG_DATA_HOME="$tmp/xdg" XDG_CACHE_HOME="$tmp/xdg-cache" XDG_CONFIG_HOME="$tmp/config"
 base="$HOME/.local/lib/x86sim"
-target="$base/0.18.0"
+target="$base/0.21.0"
 
 reject() {
     local reason=$1
@@ -55,12 +55,21 @@ timeout 60 "$exe" mcp > "$tmp/mcp.jsonl" <<'EOF'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mobile-runner","version":"0.1.0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sim_devices","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sim_pairs","arguments":{}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"phones_list","arguments":{}}}
 EOF
 python3 -I - "$tmp/mcp.jsonl" <<'PY'
 import json, sys
 with open(sys.argv[1]) as log:
     replies = {r["id"]: r["result"] for r in map(json.loads, log) if "id" in r}
-assert "tools" in replies[1]["capabilities"]
+assert replies[1]["serverInfo"] == {"name": "x86sim", "version": "0.21.0"}
+assert {"prompts", "resources", "tools"} <= replies[1]["capabilities"].keys()
+tools = {t["name"]: t["inputSchema"]["properties"] for t in replies[3]["tools"]}
+assert {"sim_devices", "sim_pairs", "phones_list", "screenshot", "app_install", "aot_status"} <= tools.keys()
+assert "settle" in tools["screenshot"]
+assert replies[4]["structuredContent"]["pairs"] == []
+assert replies[5]["structuredContent"]["phones"] == []
 inventory = replies[2]["structuredContent"]
 assert inventory["devices"] == inventory["runtimes"] == []
 assert all(any(m.startswith(family) for m in inventory["models"])

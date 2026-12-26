@@ -1,4 +1,4 @@
-//! Independent x86Sim sessions can share a compatible M2 transport.
+//! Independent x86Sim sessions can share a compatible launcher process.
 use super::{build, RPC_TIMEOUT};
 use crate::{
     linux_engine::{Engine as LinuxEngine, Installation},
@@ -8,6 +8,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -33,24 +34,65 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// Transport sharing and fork-only tool arguments are separate contracts.
+/// Copy these flags per handle so a refused optional read only affects its caller.
+#[derive(Clone, Copy)]
+pub(super) struct Features {
+    pub(super) exact_tap: bool,
+    pub(super) wave2: bool,
+    single_status: bool,
+    stock_021: bool,
+}
+
+impl Features {
+    fn from_hello(hello: &Value) -> Self {
+        let caps = &hello["capabilities"];
+        let ext = &caps["experimental"];
+        Self {
+            exact_tap: ext["mobileRunnerExactTap"] == true,
+            wave2: ext["mobileRunnerWave2"] == true,
+            single_status: ext["mobileRunnerM2"] == true,
+            // v0.21.0 mcp_parts/mod.rs dispatches requests by ID and locks
+            // actions by device. Recheck that contract before adding releases.
+            stock_021: hello["serverInfo"]["name"] == "x86sim"
+                && hello["serverInfo"]["version"] == "0.21.0"
+                && hello["protocolVersion"] == "2025-06-18"
+                && caps["prompts"].is_object()
+                && caps["resources"].is_object()
+                && caps["tools"].is_object()
+                && ext.is_null(),
+        }
+    }
+
+    fn shareable(self) -> bool {
+        self.single_status || self.stock_021
+    }
+}
+
 pub(super) struct Mcp {
     pub(super) rpc: Rpc,
     install: Installation,
     pub(super) version: Value,
-    pub(super) exact_tap: bool,
-    pub(super) wave2: bool,
-    single_status: bool,
+    pub(super) features: Features,
+    inventory: Option<Arc<inventory::Reads>>,
     preview: Option<PreviewSupport>,
 }
+
 impl Mcp {
-    // Wave 2 makes exact waits available. Conditional previews and native
-    // resizing are separate extensions. Discover them once per connection.
-    pub(super) fn preview_support(&mut self) -> PreviewSupport {
+    // Both launchers understand settle=false. Conditional previews and
+    // native resizing are separate extensions on the optimized launcher.
+    pub(super) fn preview_support(&mut self) -> Option<PreviewSupport> {
+        if self.features.stock_021 {
+            return Some(PreviewSupport::default());
+        }
+        if !self.features.wave2 {
+            return None;
+        }
         if self.preview.is_none() {
             self.preview = Some(PreviewSupport::default());
             let _ = self.tools();
         }
-        self.preview.unwrap_or_default()
+        self.preview
     }
 
     pub(super) fn tools(&mut self) -> Result<Vec<Value>> {
@@ -125,9 +167,8 @@ impl Mcp {
             rpc: client,
             install,
             version: hello["serverInfo"]["version"].clone(),
-            exact_tap: hello["capabilities"]["experimental"]["mobileRunnerExactTap"] == true,
-            wave2: hello["capabilities"]["experimental"]["mobileRunnerWave2"] == true,
-            single_status: hello["capabilities"]["experimental"]["mobileRunnerM2"] == true,
+            features: Features::from_hello(&hello),
+            inventory: None,
             preview: None,
         })
     }
@@ -155,7 +196,9 @@ impl Mcp {
     /// the companion. Farm workers own only the selected profile.
     pub(super) fn linked_boots(&mut self) -> Result<std::collections::BTreeSet<String>> {
         let mut linked = std::collections::BTreeSet::new();
-        if self.tools()?.iter().any(|t| t["name"] == "sim_pairs") {
+        // The pinned release always offers sim_pairs. Read the actual pairs
+        // on every admission, without transferring its entire tool catalog.
+        if self.features.stock_021 || self.tools()?.iter().any(|t| t["name"] == "sim_pairs") {
             let response = self.call("sim_pairs", json!({}), RPC_TIMEOUT)?;
             let pairs = response["structuredContent"]["pairs"]
                 .as_array()
@@ -174,6 +217,20 @@ impl Mcp {
         Ok(linked)
     }
 
+    pub(super) fn supports_firmware(&self) -> bool {
+        self.features.stock_021
+    }
+
+    pub(super) fn firmware_launcher(&self) -> Result<std::process::Command> {
+        ensure!(
+            self.supports_firmware(),
+            "select the official x86Sim 0.21.0 launcher for experimental firmware"
+        );
+        // Use the installation that produced this client's inventory even
+        // if a different launcher is registered while the panel is open.
+        self.install.x86sim_command()
+    }
+
     pub(super) fn app_path(&self, path: &Path) -> Result<String> {
         build::app_path(path, self.install.distro.as_deref())
     }
@@ -186,9 +243,12 @@ impl Mcp {
         phone: &str,
         profile: Option<&str>,
         timeout: Duration,
-    ) -> Result<Value> {
-        let Some(id) = profile.filter(|id| self.single_status && !id.is_empty()) else {
-            return self.phones(timeout, false);
+    ) -> Result<Arc<Value>> {
+        if let Some(inventory) = self.inventory.clone() {
+            return inventory.read(timeout, |left| self.phones(left, false));
+        }
+        let Some(id) = profile.filter(|id| self.features.single_status && !id.is_empty()) else {
+            return self.phones(timeout, false).map(Arc::new);
         };
         let started = Instant::now();
         match self.call(
@@ -200,23 +260,23 @@ impl Mcp {
                 let data = result["structuredContent"].take();
                 if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
                     if row["name"] == phone && row["id"] == id {
-                        return Ok(data);
+                        return Ok(Arc::new(data));
                     }
                 }
             }
             Err(error) if self.rpc.disconnected() => return Err(error),
             Err(_) => {}
         }
-        self.single_status = false;
+        self.features.single_status = false;
         let left = timeout.saturating_sub(started.elapsed());
         ensure!(!left.is_zero(), "x86Sim status deadline exceeded");
-        self.phones(left, false)
+        self.phones(left, false).map(Arc::new)
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {
         // Only the extended launcher understands sample_cpu. Stock launchers
         // reject unknown arguments. Keep CPU sampling for Studio's stats panel.
-        let args = if self.wave2 && !sample_cpu {
+        let args = if self.features.wave2 && !sample_cpu {
             json!({"sample_cpu": false})
         } else {
             json!({})
@@ -232,5 +292,6 @@ impl Mcp {
 }
 
 mod idle;
+mod inventory;
 mod pool;
 pub(super) use idle::{query, ReadClient};

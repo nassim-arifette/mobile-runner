@@ -67,28 +67,43 @@ impl Installation {
                 }
             }
         }
-        self.command_with_env(&vars)
+        // Honor an explicit opt-out even when the launcher is inside WSL.
+        #[cfg(windows)]
+        if session == Some(true) && env::var("X86SIM_KSM").as_deref() == Ok("0") {
+            vars.push(("X86SIM_KSM", "0"));
+        }
+        self.command_with_env(&vars, session == Some(true))
     }
 
-    fn command_with_env(&self, vars: &[(&str, &str)]) -> Result<Command> {
+    fn command_with_env(&self, vars: &[(&str, &str)], low_ram: bool) -> Result<Command> {
         if vars.is_empty() {
             return command(self.distro.as_deref(), &self.bin);
         }
+        let program = if low_ram { "/bin/sh" } else { &self.bin };
         #[cfg(windows)]
-        {
+        let mut cmd = {
             let mut cmd = command(self.distro.as_deref(), "/usr/bin/env")?;
             for (key, value) in vars {
                 cmd.arg(format!("{key}={value}"));
             }
-            cmd.arg(&self.bin);
-            Ok(cmd)
-        }
+            cmd.arg(program);
+            cmd
+        };
         #[cfg(not(windows))]
-        {
-            let mut cmd = Command::new(&self.bin);
+        let mut cmd = {
+            let mut cmd = Command::new(program);
             cmd.envs(vars.iter().copied());
-            Ok(cmd)
+            cmd
+        };
+        if low_ram {
+            cmd.args([
+                "-c",
+                include_str!("linux_engine/low_ram.sh"),
+                "mobile-runner",
+                &self.bin,
+            ]);
         }
+        Ok(cmd)
     }
 }
 
@@ -322,7 +337,53 @@ mod tests {
             assert_eq!(args.last().unwrap().to_str(), Some(install.bin.as_str()));
         }
         #[cfg(not(windows))]
-        assert_eq!(low.get_program(), install.bin.as_str());
+        {
+            assert_eq!(low.get_program(), "/bin/sh");
+            assert_eq!(low.get_args().last(), Some(install.bin.as_ref()));
+            assert_eq!(regular.get_program(), install.bin.as_str());
+        }
+        assert!(!regular.get_args().any(|arg| arg == "-c"));
+        assert!(!install
+            .x86sim_session_command(false)?
+            .get_args()
+            .any(|arg| arg == "-c"));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn low_ram_preserves_argv_and_respects_allocator_overrides() -> Result<()> {
+        let install = Installation {
+            bin: "/bin/sh".into(),
+            ..Default::default()
+        };
+        let sample = |low, env: &[(&str, &str)]| -> Result<String> {
+            let result = install
+                .x86sim_session_command(low)?
+                .env_clear()
+                .env("X86SIM_KSM", "0")
+                .envs(env.iter().copied())
+                .args([
+                    "-c",
+                    r#"printf '%s|%s' "${MALLOC_MMAP_THRESHOLD_-unset}" "$1""#,
+                    "test",
+                    "QA λ $(echo literal)",
+                ])
+                .output()?;
+            assert!(result.status.success());
+            Ok(String::from_utf8(result.stdout)?)
+        };
+        let arg = "|QA λ $(echo literal)";
+        assert_eq!(sample(false, &[])?, format!("unset{arg}"));
+        assert_eq!(sample(true, &[])?, format!("262144{arg}"));
+        for value in ["", "131072"] {
+            assert_eq!(
+                sample(true, &[("MALLOC_MMAP_THRESHOLD_", value)])?,
+                format!("{value}{arg}")
+            );
+        }
+        let override_glibc = [("GLIBC_TUNABLES", "glibc.malloc.mmap_threshold=524288")];
+        assert_eq!(sample(true, &override_glibc)?, format!("unset{arg}"));
         Ok(())
     }
 

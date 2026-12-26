@@ -32,7 +32,9 @@ enum Command {
     Android(Vec<String>),
     X86Sim(Vec<String>),
     Doctor,
-    ListX86Sim,
+    ListX86Sim {
+        include_firmware: bool,
+    },
     CheckX86Sim,
     InspectX86Sim(PathBuf),
     CheckVphone(Option<PathBuf>),
@@ -62,7 +64,13 @@ impl Command {
             Some("android") => Self::Android(args.collect()),
             Some("x86sim") => Self::X86Sim(args.collect()),
             Some("doctor") => Self::Doctor,
-            Some("list-x86sim") => Self::ListX86Sim,
+            Some("list-x86sim") => Self::ListX86Sim {
+                include_firmware: match args.next().as_deref() {
+                    None => false,
+                    Some("--firmware") if args.next().is_none() => true,
+                    _ => bail!("use list-x86sim [--firmware]"),
+                },
+            },
             Some("check-x86sim") => Self::CheckX86Sim,
             Some("inspect-x86sim") => {
                 let path = args.next().context("use inspect-x86sim BUILD")?;
@@ -110,7 +118,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         Command::Android(options) => return android::run_native(options.into_iter()),
         Command::X86Sim(options) => return x86sim::run_native(options.into_iter()),
         Command::Doctor => pretty(&actions::doctor())?,
-        Command::ListX86Sim => pretty(&x86sim::list_phones(false, None)?)?,
+        Command::ListX86Sim { include_firmware } => pretty(&x86sim::list_phones(false, None, include_firmware)?)?,
         Command::CheckX86Sim => pretty(&x86sim::check_host()?)?,
         Command::InspectX86Sim(path) => pretty(&x86sim::inspect_build(&path)?)?,
         Command::CheckVphone(path) => pretty(&vphone_check::check_host(path.as_deref()))?,
@@ -119,7 +127,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         Command::Help => println!(
             concat!(
                 "mobile-runner [studio | mcp [--studio | --join] | doctor | ",
-                "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | list-x86sim | ",
+                "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | list-x86sim [--firmware] | ",
                 "check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | ",
                 "setup ios --use LINUX_ENGINE_DIR | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | ",
                 "setup x86sim --use LINUX_PATH --optimized | ",
@@ -232,6 +240,21 @@ mod tests {
             Command::Mcp(McpMode::WithStudio)
         );
         assert!(parse(&["mcp", "--unknown"]).is_err());
+    }
+
+    #[test]
+    fn firmware_discovery_is_explicit() {
+        for (args, include_firmware) in [
+            (&["list-x86sim"][..], false),
+            (&["list-x86sim", "--firmware"][..], true),
+        ] {
+            assert_eq!(
+                parse(args).unwrap(),
+                Command::ListX86Sim { include_firmware }
+            );
+        }
+        assert!(parse(&["list-x86sim", "--firmware", "fetch"]).is_err());
+        assert!(parse(&["list-x86sim", "--unknown"]).is_err());
     }
 
     #[test]

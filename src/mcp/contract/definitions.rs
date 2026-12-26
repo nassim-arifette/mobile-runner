@@ -81,8 +81,9 @@ fn for_tool(name: &str) -> Definition {
                 "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
                     "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean, "can_trim_memory":boolean,
                     "performance":{"type":"object","properties":{
-                        "state":string, "private_commit_mib":mib, "snapshot_overlap_mib":mib, "translated_overlap_mib":mib, "ksm_mapped_mib":{"type":"number","minimum":0},
-                        "swap_pss_mib":{"type":"number","minimum":0}, "resident":{"type":"object","properties":{
+                        "state":string, "private_commit_mib":mib, "snapshot_overlap_mib":mib, "translated_overlap_mib":mib,
+                        "ksm_mapped_mib":mib, "ksm_merge_any_processes":integer, "processes":{"type":["integer","null"],"minimum":0},
+                        "swap_pss_mib":mib, "resident":{"type":"object","properties":{
                            "private_mib":{"type":"number"},"shared_mib":{"type":"number"},
                            "proportional_mib":{"type":"number"}}}}},
                     "capabilities":{"type":"object","properties":{
@@ -164,7 +165,10 @@ fn for_tool(name: &str) -> Definition {
             &["ready"],
         ),
         "list_x86sim" => ReadOnly.object(
-            json!({"models":strings,"runtimes":strings,"phones":objects,"specs":object,"code_groups":objects}),
+            json!({"models":strings,"runtimes":strings,"phones":objects,"specs":object,"code_groups":objects,
+                "supports_firmware":boolean,"firmwares":{"type":"array","items":{"type":"object","properties":{
+                    "id":string,"model_id":string,"model":string,"os":string,"build":string,
+                    "installed":boolean,"download_bytes":integer,"disk_gb":integer}}}}),
             &["models", "runtimes", "phones"],
         ),
         "create_x86sim" => Create.object(

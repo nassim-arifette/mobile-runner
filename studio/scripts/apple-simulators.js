@@ -156,6 +156,28 @@ async function xShow(view, reload = false) {
   }
 }
 
+async function xCreateDevice(args, create, hint) {
+  const epoch = x86.epoch;
+  create.disabled = true;
+  hint.textContent = "Creating " + args.name + "…";
+  try {
+    const device = JSON.parse(await call("create_x86sim", args));
+    if (xUsable(device)) setPref("lastX86Sim", device.name);
+    x86.stale = true;
+    if (epoch !== x86.epoch) return;
+    x86.selection = device.name;
+    if (x86.picker) {
+      xInventory({ ...x86.inventory, phones: [...x86.inventory.phones, device] });
+      return xUse(device.name);
+    }
+    await xShow("Devices", true);
+    if (xDevice()) xMessage(device.name + " is ready to start.");
+  } catch (e) {
+    hint.textContent = e.message;
+    create.disabled = false;
+  }
+}
+
 function xDevices(box) {
   const { phones, models = [], runtimes = [], specs = {} } = x86.inventory;
   const family = xNode("select"), model = xNode("select"), os = xNode("select");
@@ -166,25 +188,7 @@ function xDevices(box) {
   const create = xButton("Create device", async () => {
     const args = { model: model.value, name: name.value.trim() || model.value };
     if (os.value) args.runtime = os.value;
-    const epoch = x86.epoch;
-    create.disabled = true;
-    hint.textContent = "Creating " + args.name + "…";
-    try {
-      const device = JSON.parse(await call("create_x86sim", args));
-      if (xUsable(device)) setPref("lastX86Sim", device.name);
-      x86.stale = true;
-      if (epoch !== x86.epoch) return;
-      x86.selection = device.name;
-      if (x86.picker) {
-        xInventory({ ...x86.inventory, phones: [...x86.inventory.phones, device] });
-        return xUse(device.name);
-      }
-      await xShow("Devices", true);
-      if (xDevice()) xMessage(device.name + " is ready to start.");
-    } catch (e) {
-      hint.textContent = e.message;
-      create.disabled = false;
-    }
+    await xCreateDevice(args, create, hint);
   }, true);
   const versions = xButton("Get runtimes", () => xShow("Versions"));
   const families = [...new Set(models.map(xFamily))];
@@ -219,6 +223,7 @@ function xDevices(box) {
   } else {
     box.append(xNode("p", "This engine did not provide a model catalog.", "x86-copy"));
   }
+  xFirmwareSection(box, specs);
   box.append(xNode("h3", "Saved devices · " + phones.length, "x86-label"));
   if (!phones.length) box.append(xNode("p", "Create a simulator above to add it here.", "x86-copy"));
   for (const d of phones) {
@@ -243,29 +248,39 @@ function xDevices(box) {
       .map(([label, page]) => xButton(label + " ↗", () => xHub(page)))));
 }
 
+function xConfirmDownload({title, context, key, button, lines, request, refresh}) {
+  const epoch = x86.epoch;
+  confirmSheet({ title, context, action: "Download", lines, run: async () => {
+    if (x86.downloading || epoch !== x86.epoch) return;
+    x86.downloading = key;
+    button.disabled = true;
+    $("x86Download").textContent = "Downloading " + context + "…";
+    try {
+      await request();
+      $("x86Download").textContent = context + " installed.";
+      x86.stale = true;
+    } catch (e) {
+      $("x86Download").textContent = e.message;
+    } finally {
+      x86.downloading = "";
+      if (!$("x86Dialog").open) return;
+      if (epoch === x86.epoch) await refresh();
+      else if (x86.view === "Versions" || x86.view === "Devices") await xShow(x86.view, true);
+    }
+  }});
+}
+
 function xVersions(box, runtimes) {
   const platforms = { ios:"iOS & iPadOS", watchos:"watchOS", tvos:"tvOS", xros:"visionOS" };
   const select = xNode("select"), build = xNode("select"), meta = xNode("div", "", "x86-spec x86-copy");
   const download = xButton("Download", () => {
     const row = runtimes.find((r) => r.build === build.value);
     if (!row || row.downloaded || x86.downloading) return;
-    confirmSheet({ title:"Download this runtime?", context:row.name, action:"Download",
-      lines:["x86Sim will download build " + row.build + " from Apple" + (row.gb ? " (" + row.gb + " GB)" : "") + ". Allow additional space for extraction."],
-      run: async () => {
-        x86.downloading = row.build;
-        download.disabled = true;
-        $("x86Download").textContent = "Downloading " + row.name + "…";
-        try {
-          await xRequest("fetch", { build: row.build });
-          $("x86Download").textContent = row.name + " installed.";
-          x86.stale = true;
-        } catch (e) {
-          $("x86Download").textContent = e.message;
-        } finally {
-          x86.downloading = "";
-          if ($("x86Dialog").open && x86.view === "Versions") await xShow("Versions", true);
-        }
-      },
+    xConfirmDownload({
+      title: "Download this runtime?", context: row.name, key: row.build, button: download,
+      lines: ["x86Sim will download build " + row.build + " from Apple" + (row.gb ? " (" + row.gb + " GB)" : "") + ". Allow additional space for extraction."],
+      request: () => xRequest("fetch", { build: row.build }),
+      refresh: () => xShow("Versions", true),
     });
   }, true);
   const platform = xPlatform(x86.model).toLowerCase();

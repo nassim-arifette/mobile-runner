@@ -102,6 +102,22 @@ fn children(dir: &Path) -> Option<Vec<u32>> {
     supported.then_some(result)
 }
 
+/// Return None for older kernels and restricted process trees. Per-region
+/// MADV_MERGEABLE by itself does not mean the whole process opted in.
+fn ksm_merge_any(dir: &Path) -> Option<usize> {
+    fs::read_to_string(dir.join("ksm_stat"))
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let value = line.strip_prefix("ksm_merge_any:")?;
+            match value.trim() {
+                "yes" => Some(1),
+                "no" => Some(0),
+                _ => None,
+            }
+        })
+}
+
 fn sample_tree(
     root: &Path,
     pid: u32,
@@ -116,6 +132,7 @@ fn sample_tree(
     let mut pages = 0u64;
     let mut pss = Some(0u64);
     let mut ksm = Some(0u64);
+    let mut merge_any = Some(0usize);
     let mut swap_pss = Some(0u64);
     let mut resident = Some(Resident::default());
     while let Some((id, parent)) = pending.pop() {
@@ -128,6 +145,7 @@ fn sample_tree(
         }
         let children = children(&dir);
         let memory = rollup(&dir);
+        let next_merge_any = merge_any.and_then(|total| total.checked_add(ksm_merge_any(&dir)?));
         // A PID may have exited or been reused while reading its mappings.
         let Some(after) = stat(&dir) else {
             continue;
@@ -139,6 +157,7 @@ fn sample_tree(
         ticks = ticks.checked_add(before.ticks)?;
         pages = pages.checked_add(before.rss_pages)?;
         pss = pss.and_then(|total| total.checked_add(memory?.pss));
+        merge_any = next_merge_any;
         ksm = ksm.and_then(|total| total.checked_add(memory?.ksm?));
         swap_pss = swap_pss.and_then(|total| total.checked_add(memory?.swap_pss?));
         resident = resident.and_then(|total| Some(total + memory?.resident?));
@@ -159,7 +178,7 @@ fn sample_tree(
         memory_mib,
         memory_kind,
         resident,
-        pages: super::PageMetrics::from_kib(ksm, swap_pss),
+        pages: super::PageMetrics::from_kib(ksm, swap_pss, merge_any),
         processes: seen.len(),
     })
 }
@@ -307,6 +326,7 @@ mod tests {
         assert_eq!(resident.shared_mib, 6.);
         assert_eq!(resident.proportional_mib, 4.);
         assert!(sample.pages.ksm_mapped_mib.is_none());
+        assert!(sample.pages.ksm_merge_any_processes.is_none());
         assert!(sample.pages.swap_pss_mib.is_none());
     }
 
@@ -325,7 +345,21 @@ mod tests {
             )
             .unwrap();
         }
+        fs::write(
+            root.join("10/ksm_stat"),
+            "ksm_merged_pages 4\nksm_merge_any: yes\n",
+        )
+        .unwrap();
+        let other = root.join("20/ksm_stat");
+        for raw in ["ksm_mergeable: yes", "ksm_merge_any: unknown"] {
+            fs::write(&other, raw).unwrap();
+            let partial = sample_tree(root, 10, 100, 4096).unwrap();
+            assert!(partial.pages.ksm_merge_any_processes.is_none());
+            assert_eq!(partial.pages.ksm_mapped_mib, Some(0.5));
+        }
+        fs::write(other, "ksm_merge_any: no\nksm_mergeable: yes\n").unwrap();
         let sample = sample_tree(root, 10, 100, 4096).unwrap();
+        assert_eq!(sample.pages.ksm_merge_any_processes, Some(1));
         assert_eq!(sample.pages.ksm_mapped_mib, Some(0.5));
         assert!(sample.pages.swap_pss_mib.is_none());
         assert_eq!(sample.memory_mib, 2.);

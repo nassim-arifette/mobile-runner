@@ -19,7 +19,7 @@ pub(super) enum Device {
         options: Option<android::BootOptions>,
     },
     X86Sim {
-        /// Exact profile name. The device must be off and unique within this farm.
+        /// Exact simulator profile name. It must be off, independent and unique within this farm. Retail firmware is excluded.
         x86sim: String,
         /// Optional Linux cache pressure reduction. May increase WSL swap.
         x86sim_low_ram: Option<bool>,

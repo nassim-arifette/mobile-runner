@@ -32,6 +32,19 @@ impl<'a> MatrixRun<'a> {
         }
     }
 
+    /// Compare under the same device lock as the install. Clear any label
+    /// observation even if no replacement is needed.
+    pub(crate) fn apk_matches(&mut self, package: &str, digest: &str) -> Result<bool> {
+        self.matched = None;
+        self.runner.resume_if_paused()?;
+        let Device::Android(device) = self.runner.current()? else {
+            bail!("skip_matching_apk requires an Android device");
+        };
+        let matches = device.compare_apk(package, digest) == Some(true);
+        self.runner.last_active = Instant::now();
+        Ok(matches)
+    }
+
     pub(crate) fn step(
         &mut self,
         name: &str,

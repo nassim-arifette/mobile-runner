@@ -219,6 +219,8 @@ pub fn catalog() -> Value {
             "farm.keep_running=true with steps=[] and parallelism=1. Successful boots ",
             "stay awake until stopped or released from keep-awake. x86Sim data persists. ",
             "Supported steps are {}. ",
+            "For an Android install step, set skip_matching_apk to the package name to ",
+            "skip an identical single APK by SHA-256. Check unchanged_apk_steps for its one-based index. ",
             "Use the only field to restrict a step to specific targets. Each ",
             "target must have at least one applicable step. Set preflight=true to validate ",
             "all steps and target compatibility before execution. Stops each target at its first ",

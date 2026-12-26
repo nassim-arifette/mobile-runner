@@ -39,7 +39,10 @@ impl Android {
         Ok(out)
     }
 
-    fn compare_apk(&self, id: &str, expected: &str) -> Option<bool> {
+    pub(crate) fn compare_apk(&self, id: &str, expected: &str) -> Option<bool> {
+        if !valid_package(id) || !valid_digest(expected) || self.paused {
+            return None;
+        }
         // The only substitution in the script is the validated package id.
         // Consume one absolute APK path as data. Reject splits, inaccessible
         // files and replacements. Never send paths or the digest to the client.
@@ -78,7 +81,7 @@ fn compare_output(text: &str, expected: &str) -> Option<bool> {
     Some(digest.eq_ignore_ascii_case(expected))
 }
 
-fn valid_package(id: &str) -> bool {
+pub(crate) fn valid_package(id: &str) -> bool {
     id.len() <= 255
         && id.split('.').all(|part| {
             part.starts_with(|c: char| c.is_ascii_alphabetic())

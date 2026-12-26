@@ -8,6 +8,7 @@ mod cli;
 mod evidence;
 mod fleet;
 mod host;
+mod install_file;
 mod isim;
 mod linux_engine;
 mod local_rpc;

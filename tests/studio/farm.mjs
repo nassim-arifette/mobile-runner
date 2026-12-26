@@ -204,6 +204,7 @@ test("One upload goes only to the selected live sessions and partial results sta
   assert.equal(sent[0].body, file);
   assert.equal(sent[0].headers["X-Mobile-Ext"], "apk");
   assert.deepEqual(JSON.parse(sent[0].headers["X-Mobile-Sessions"]), [21, 22]);
+  assert.equal(sent[0].headers["X-Mobile-Skip-Matching-Apk"], undefined);
   assert.match($("groupResults").textContent, /1 of 2.*\nTest phone λ · Installed\nPixel · No space left/);
   assert.equal($("matrixInputs").disabled, false);
 });
@@ -918,4 +919,39 @@ test("An unsupported host or mismatched saved RAM hides the live trim option", a
     $("farmBoot").onchange();
     assert.equal($("farmTrimField").hidden, true);
   }
+});
+
+test("Only an explicit package enables matching APK checks and unchanged copies stay distinct", async () => {
+  const sessions = ["First λ", "Next"].map((target, i) => ({ target, engine: "Android", session: i + 41 }));
+  const posted = [];
+  const ui = await studio(0, () => Response.json({}), devices, sessions, {}, {
+    install(init) {
+      posted.push(init);
+      return Response.json({ ok: true, apk_sha256: "ab".repeat(32), results: [
+        { target: "First λ", ok: true, unchanged_apk_steps: [1] },
+        { target: "Next", ok: true },
+      ] });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  $("groupBuild").files = [{ name: "test.APK", size: 1024 }];
+  $("groupBuild").onchange();
+  assert.equal($("groupSkipField").hidden, false);
+  $("groupSkipPackage").value = "bad package";
+  $("groupSkipPackage").oninput();
+  assert.equal($("groupSend").disabled, true);
+  await $("groupSend").onclick();
+  assert.equal(posted.length, 0);
+  $("groupSkipPackage").value = " org.example.apk ";
+  $("groupSkipPackage").oninput();
+  await $("groupSend").onclick();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].headers["X-Mobile-Skip-Matching-Apk"], "org.example.apk");
+  assert.match($("groupResults").textContent, /1 installed, 1 unchanged, 0 failed/);
+  assert.match($("groupResults").textContent, /First λ · Identical APK · unchanged/);
+  $("groupBuild").files = [{ name: "another.ipa", size: 11 }];
+  $("groupBuild").onchange();
+  assert.equal($("groupSkipField").hidden, true);
+  assert.equal($("groupSkipPackage").value, "");
 });

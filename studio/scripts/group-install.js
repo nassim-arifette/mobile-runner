@@ -54,6 +54,11 @@ function liveSelection() {
   const ready = pinned && !targets.some((t) => cards.get(t)?.testing);
   return { targets, sessions, ext, ready, pinned };
 }
+function apkToCompare() {
+  return $("groupSkipField").hidden ? "" : $("groupSkipPackage").value.trim();
+}
+$("groupSkipPackage").oninput = () => renderGroupInstall();
+
 function renderGroupInstall(selection = liveSelection()) {
   const panel = $("groupInstall");
   panel.hidden = farmState.enabled || !cards.size;
@@ -61,6 +66,8 @@ function renderGroupInstall(selection = liveSelection()) {
   const { targets, ready, ext } = selection;
   const file = $("groupBuild").files?.[0];
   renderRecipientCount(file);
+  $("groupSkipField").hidden = ext !== "apk" || !file?.name.toLowerCase().endsWith(".apk");
+  const check = apkToCompare();
   const button = $("groupSend");
   $("groupBuild").accept = ext ? "." + ext : ".apk,.ipa";
   button.textContent = targets.length ? "Install on " + devicesText(targets.length) : "Install on selected";
@@ -70,8 +77,12 @@ function renderGroupInstall(selection = liveSelection()) {
   else if (!ready) reason = "A selected session changed or is busy. Check the selection.";
   else if (file && !file.name.toLowerCase().endsWith("." + ext)) reason = "Choose an ." + ext + " for the selected devices.";
   else if (file && (!file.size || file.size > 256 * 1024 * 1024)) reason = "Choose a non-empty file up to 256 MiB.";
+  else if (check && (check.length > 255 || !check.split(".").every((s) => /^[A-Za-z][A-Za-z0-9_]*$/.test(s))))
+    reason = "Enter a valid Android package name or leave it blank to reinstall.";
   button.disabled = !!reason || !file || groupMeter.busy;
-  $("groupHint").textContent = reason || "Upload once. Each device installs its own copy and keeps its own app data.";
+  $("groupHint").textContent = reason || (check
+    ? "Skip an installation only when the installed APK matches by SHA-256. Missing or unreadable APKs install as usual."
+    : "Upload once. Each device installs its own copy and keeps its own app data.");
 }
 
 function openGroupInstaller(source) {
@@ -103,6 +114,7 @@ async function installGroupBuild() {
   const file = $("groupBuild").files[0];
   const ext = file.name.split(".").pop().toLowerCase();
   const output = $("groupResults");
+  const comparePackage = apkToCompare();
   groupUploading = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = true;
   $("groupReadings").textContent = "";
   rememberGroupApk(file, null);
@@ -121,7 +133,8 @@ async function installGroupBuild() {
     output.textContent = "Installing " + file.name + " on " + devicesText(targets.length) + "…";
     const response = await authFetch("/upload-group", {
       method: "POST",
-      headers: { "X-Mobile-Ext": ext, "X-Mobile-Sessions": JSON.stringify(sessions) },
+      headers: { "X-Mobile-Ext": ext, "X-Mobile-Sessions": JSON.stringify(sessions),
+        ...(comparePackage ? { "X-Mobile-Skip-Matching-Apk": comparePackage } : {}) },
       body: file,
     });
     if (!response.ok) throw new Error(await response.text());
@@ -129,17 +142,21 @@ async function installGroupBuild() {
     if (result.results?.length !== targets.length || result.results.some((r, i) => r.target !== targets[i]))
       throw new Error("Missing device results. Check each device before retrying.");
     if (ext === "apk") rememberGroupApk(file, result.apk_sha256);
+    const kept = (row) => row.ok && row.unchanged_apk_steps?.includes(1);
     for (const [i, row] of result.results.entries()) {
       const card = cards.get(row.target);
-      if (row.ok && card?.session === sessions[i]) {
+      if (row.ok && !kept(row) && card?.session === sessions[i]) {
         card.onFileInstalled?.();
         card.requestPreview?.();
       }
     }
     const success = result.results.filter((r) => r.ok).length;
-    const message = file.name + " installed on " + success + " of " + targets.length + ".";
+    const same = result.results.filter(kept).length;
+    const message = same
+      ? file.name + " · " + (success - same) + " installed, " + same + " unchanged, " + (targets.length - success) + " failed."
+      : file.name + " installed on " + success + " of " + targets.length + ".";
     output.textContent = [message, ...result.results.map((r) => r.target + " · " +
-      (r.ok ? "Installed" : scrubSecrets(r.error || "Install failed")))].join("\n");
+      (kept(r) ? "Identical APK · unchanged" : r.ok ? "Installed" : scrubSecrets(r.error || "Install failed")))].join("\n");
     if (!$("matrixDialog").open) notify(message, success !== targets.length);
     else announce(message);
     if (before) await compareAfterUpload(selection, before, revision);
@@ -156,5 +173,6 @@ async function installGroupBuild() {
 $("groupSend").onclick = installGroupBuild;
 $("groupBuild").onchange = () => {
   $("groupResults").textContent = "";
+  $("groupSkipPackage").value = "";
   renderGroupInstall();
 };

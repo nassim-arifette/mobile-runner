@@ -475,8 +475,11 @@ fn waiting_calls_never_hold_the_http_workers() {
             (400, "start or attach a device first".into())
         );
     }
-    eventually("every call left running", || admitted() == 0);
-    assert_eq!(desk.calls.load(Ordering::Acquire), 0);
+    // A client can receive its response before the detached worker returns
+    // and drops its CallSlot. Wait for both before filling the queue again.
+    eventually("all calls finished and released their slots", || {
+        admitted() == 0 && desk.calls.load(Ordering::Acquire) == 0
+    });
     // Past `CALLS_MAX` running calls, a call is refused at once.
     let running: Vec<CallSlot> = (0..CALLS_MAX)
         .map(|_| CallSlot::take(&desk).unwrap())

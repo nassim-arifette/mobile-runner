@@ -2,13 +2,15 @@
 
 Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
-       [--quick-boot]
+       [--quick-boot [--trim-after-boot]] [--check-reinstall]
 
 The AVD must not already contain the counter. Only disposable copies are
 started. The first and last live members receive the APK. All other Android
 instances must remain unmodified. Measurements include read-only checks via
 ADB. An optional second APK with the same manifest and signer goes to the last
-selected device after all timing samples. JSON goes to stdout. No screenshots, host paths or Studio links are saved.
+selected device after all timing samples. An optional repeat checks that only
+changed builds are installed and other counters keep running. JSON goes to
+stdout. No screenshots, host paths, process IDs or Studio links are saved.
 """
 import argparse
 import contextlib
@@ -51,6 +53,15 @@ def post(url, path, body, **headers):
         payload = response.read()
         require(response.status == 200, f"{path} returned {response.status}")
         return json.loads(payload)
+
+
+def send_apk(url, build, recipients, *, skip_identical=False):
+    headers = {"X-Mobile-Ext": "apk", "Content-Length": str(build.stat().st_size),
+               "X-Mobile-Sessions": json.dumps([row["session"] for row in recipients])}
+    if skip_identical:
+        headers["X-Mobile-Skip-Matching-Apk"] = PACKAGE
+    with build.open("rb") as stream:
+        return post(url, "/upload-group", stream, **headers)
 
 
 def profile(url, session):
@@ -105,12 +116,14 @@ def measure_group(agent, selected):
             for t, row in measured.items()}
 
 
-def installed(adb, session):
+def emulator_query(adb, session, *command):
     serial = session["serial"]
     require(serial and serial.startswith("emulator-"), "Refusing to query a physical device")
-    packages = subprocess.check_output(
-        [adb, "-s", serial, "shell", "pm", "list", "packages", "--user", "0", PACKAGE],
-        text=True, timeout=35)
+    return subprocess.check_output([adb, "-s", serial, "shell", *command], text=True, timeout=35)
+
+
+def installed(adb, session):
+    packages = emulator_query(adb, session, "pm", "list", "packages", "--user", "0", PACKAGE)
     return "package:" + PACKAGE in packages.splitlines()
 
 
@@ -165,10 +178,7 @@ def verify_variant(agent, url, live, args):
     first, second = file_digest(original), file_digest(variant)
     require(first != second, "The two fixture builds must differ")
     target = live[-1]
-    with variant.open("rb") as stream:
-        reply = post(url, "/upload-group", stream, **{
-            "X-Mobile-Ext": "apk", "Content-Length": str(variant.stat().st_size),
-            "X-Mobile-Sessions": json.dumps([target["session"]])})
+    reply = send_apk(url, variant, [target])
     check_rows(reply, [target["target"]])
     require(reply.get("apk_sha256") == second, "Incorrect second receipt")
     versions = {}
@@ -201,6 +211,47 @@ def step(name, **args):
 
 def counter(value):
     return step("wait_for", label=f"Count {value}", timeout_ms=30000)
+
+
+def counter_pid(adb, row):
+    pid = emulator_query(adb, row, "pidof", PACKAGE).strip()
+    require(pid.isdigit(), "Expected one running counter process")
+    return pid
+
+
+def verify_repeat(agent, url, live, args, value, *, changed=False):
+    """Check Studio with two matches and MCP with the last recipient changed."""
+    selected = [live[0], live[-1]]
+    pins = {row["target"]: row["session"] for row in selected}
+    digest = file_digest(args.apk)
+    keep = selected[:1] if changed else selected
+    before = {row["target"]: counter_pid(args.adb, row) for row in keep}
+    start = time.perf_counter()
+    if changed:
+        install = dict(step("install", path=str(args.apk.resolve())), skip_matching_apk=PACKAGE)
+        reply = tool(agent, "run_matrix", targets=list(pins), sessions=pins, steps=[install])
+    else:
+        reply = send_apk(url, args.apk, selected, skip_identical=True)
+        require(reply.get("apk_sha256") == digest, "Incorrect repeat APK receipt")
+    elapsed = round(time.perf_counter() - start, 3)
+    check_rows(reply, list(pins))
+    for row in reply["results"]:
+        steps = [1] if row["target"] in before else []
+        require(row.get("unchanged_apk_steps", []) == steps, "Wrong repeat installation decision")
+    for row in live:
+        name = row["target"]
+        expected = name in pins
+        require(installed(args.adb, row) == expected, "Repeat changed the recipient set")
+        status = tool(agent, "app_status", id=PACKAGE, target=name, session=row["session"],
+                      verify_apk_sha256=digest)
+        require(status.get("installed") is expected and
+                status.get("apk_matches") is (True if expected else None), "Unexpected repeat build")
+        if name in before:
+            require(counter_pid(args.adb, row) == before[name], "Identical APK process changed")
+            tool(agent, "wait_for", target=name, session=row["session"], label=f"Count {value}",
+                 timeout_ms=15000)
+    return {"seconds": elapsed, "unchanged": list(before), "preserved_counter": value,
+            "installed": [name for name in pins if name not in before]}
 
 
 def exercise(agent, live, rounds):
@@ -244,6 +295,8 @@ def benchmark(args):
     devices = {t: {"avd": args.avd, "options": {"compact": True, "quick_boot": args.quick_boot}}
                for t in targets}
     farm = {"devices": devices, "reserve_mib": args.reserve, "keep_running": True}
+    if args.trim_after_boot:
+        farm["trim_after_boot"] = True
     result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot}
     with contextlib.closing(Agent("--studio", env)) as agent:
         url = agent.studio_url()
@@ -251,12 +304,16 @@ def benchmark(args):
                                       "clientInfo": {"name": "FarmProbe", "version": "1"}})
         agent.send({"method": "notifications/initialized"})
         require(not tool(agent, "sessions")["sessions"], "Expected an empty Studio")
-        start = tool(agent, "run_matrix", targets=targets, steps=[], farm=farm)
+        start = tool(agent, "run_matrix", targets=targets, steps=[], farm=farm, parallelism=1)
         result["farm"] = start["farm"]
         result["rejected"] = [r.get("code") for r in start["results"] if not r["ok"]]
         owned = {r["target"]: r["session"] for r in start["results"] if r["ok"]}
         try:
             require(len(owned) >= 3, "Need at least three admitted guests for an unselected control")
+            if args.trim_after_boot:
+                require(start["farm"].get("trimmed") == len(owned) and
+                        all(r.get("trimmed_after_boot") for r in start["results"] if r["ok"]),
+                        "A copy did not restore and trim successfully")
             live = tool(agent, "sessions")["sessions"]
             require({s["target"]: s["session"] for s in live} == owned,
                     "Unexpected, missing or replaced sessions")
@@ -266,17 +323,13 @@ def benchmark(args):
             before = [installed(args.adb, s) for s in live]
             require(not any(before), "Counter is already installed on the template")
             selected = [live[0], live[-1]]
-            ids = [s["session"] for s in selected]
             result["targets"] = [s["target"] for s in live]
             result["selected"] = [s["target"] for s in selected]
             result["before"] = before
             result["idle"] = [profile(url, s) for s in live]
             result["before_install"] = measure_group(agent, selected)
             now = time.perf_counter()
-            with args.apk.open("rb") as stream:
-                upload = post(url, "/upload-group", stream, **{
-                    "X-Mobile-Ext": "apk", "Content-Length": str(args.apk.stat().st_size),
-                    "X-Mobile-Sessions": json.dumps(ids)})
+            upload = send_apk(url, args.apk, selected)
             result["install_seconds"] = round(time.perf_counter() - now, 3)
             check_rows(upload, result["selected"])
             result["upload_bytes"] = args.apk.stat().st_size
@@ -292,8 +345,13 @@ def benchmark(args):
             result["active"] = [profile(url, s) for s in live]
             result["measured"] = measure_group(agent, selected)
             result["active_apps"] = check_apps(agent, live, after, True)
+            final = result["checks"]["verified_per_selection"]
+            if args.check_reinstall:
+                result["repeat"] = verify_repeat(agent, url, live, args, final)
             if args.variant:
                 result["variant_check"] = verify_variant(agent, url, live, args)
+                if args.check_reinstall:
+                    result["restore_original"] = verify_repeat(agent, url, live, args, final, changed=True)
         finally:
             for name, session in reversed(owned.items()):
                 tool(agent, "stop", target=name, session=session)
@@ -307,6 +365,10 @@ if __name__ == "__main__":
     parser.add_argument("--avd", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--quick-boot", action="store_true", help="Request a matching compact snapshot")
+    parser.add_argument("--trim-after-boot", action="store_true",
+                        help="Require a verified Windows trim on every admitted Quick Boot copy")
+    parser.add_argument("--check-reinstall", action="store_true",
+                        help="Check identical APK skips and restore the original after --variant")
     parser.add_argument("--variant", type=Path)
     parser.add_argument("--reader", type=Path)
     parser.add_argument("--adb", default="adb")
@@ -314,6 +376,8 @@ if __name__ == "__main__":
     parser.add_argument("--reserve", type=int, default=768)
     parser.add_argument("--rounds", type=int, default=3)
     options = parser.parse_args()
+    if options.trim_after_boot and not options.quick_boot:
+        parser.error("--trim-after-boot requires --quick-boot")
     require(3 <= options.copies <= 64 and 1 <= options.rounds <= 100, "Invalid farm size or rounds")
     require(options.apk.is_file() and options.apk.suffix.lower() == ".apk"
             and 0 < options.apk.stat().st_size <= 256 * 1024 * 1024, "Invalid APK")

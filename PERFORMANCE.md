@@ -900,6 +900,64 @@ python3 -I tests/benchmark_x86sim_launcher.py \
   --probe "$probe" > launcher.json
 ```
 
+### Measuring translated pages across live simulators
+
+In Studio select two or more live x86Sim sessions and choose **Measure
+selected devices**. MCP clients can pass just those session IDs in
+`sessions.measure`. The group measurement `translated_overlap_mib`
+compares matching resident offsets in the same file on Linux and WSL 2.
+It is repeated on each selected row. Count it once. Some of a phone's
+other pages can also be shared, including pages in Apple's dyld cache.
+
+The check includes translated images, relocated code, indexes and
+[the 0.21 dispatcher prelude](https://github.com/x86sim/dynarmic/blob/385206266abdbbb409d4381cfdd76f7a1d840527/src/dynarmic/backend/x64/a64_emit_x64.cpp#L1361-L1382).
+A private write to a mapped file can leave the file name unchanged.
+The probe compares device and inode plus the file offset and checks
+the page flags in each process. It ignores anonymous, swapped and
+exclusive entries. It never uses physical page numbers or reads guest
+memory. A phone counts an offset once even when many processes use it.
+
+The result is a sample over time. Zero means the comparison ran and found
+no common resident pages. An unavailable comparison leaves the ordinary
+memory readings usable. Typical causes include inaccessible page flags,
+no matching files, a changing process tree or a collection timeout. The
+probe expects little-endian Linux, 4 KiB pages and `/usr/bin/python3`.
+It stops the comparison after two seconds, or if a phone exceeds 131,072
+distinct offsets or 1,024 blocks of 4,096 pages. Large offsets do not
+allocate the space before the first block.
+
+#### Cost of the comparison
+
+The previous probe allocated a Python tuple for every distinct resident
+page. The new one combines flags in blocks and only keeps the intersection
+across phones. These are measurements of the **counter** with artificial
+proc files on Windows, Python 3.12.16. They exclude the guest, Python
+startup and WSL. Each phone had two readers, with distinct virtual
+addresses and duplicate offsets. The overlap was identical across runs.
+
+| Profiles | Pages per reader | Common pages | Before | After | Peak allocations before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 8,192 | 16 MiB | 22.23 ms | 4.23 ms | 2,234 KiB | 87 KiB |
+| 2 | 65,536 | 128 MiB | 131.18 ms | 6.25 ms | 15,098 KiB | 210 KiB |
+| 8 | 65,536 | 128 MiB | 585.50 ms | 26.70 ms | 15,104 KiB | 621 KiB |
+
+The table shows medians of 18 timed calls per version in ABBA order,
+nine per pass after warm-up. Two additional calls per version measured
+peak traced Python allocations separately. The allocation pass disables
+the time limit to accommodate tracing. Timed runs keep the deadline.
+To repeat from a POSIX shell at the repository root, use a temporary
+copy of the earlier probe.
+
+```sh
+mkdir -p target
+git show 279e7a9:src/profile/x86sim/rollup.py > target/before-rollup.py
+for file in target/before-rollup.py src/profile/x86sim/rollup.py \
+            src/profile/x86sim/rollup.py target/before-rollup.py
+do
+  python3 -I -B tests/benchmark_x86sim_rollup.py "$file"
+done
+```
+
 ### A smaller translation cache for a test runtime
 
 A phone can reuse translated code from other devices on the same runtime.
@@ -962,6 +1020,33 @@ Expect a partial image and a recommendation to rebuild missing components
 when comparing it with the release's default plan. Check the mapped files
 in running processes before attributing any change to the new image.
 
+#### Live mappings and a controlled comparison
+
+A Windows test with the official 0.21.0 release used CPU rendering with a 1 GiB
+memory limit for a private iPhone 17 Pro, its launcher and helpers. The
+session reused the iOS 27.3 runtime and the 333-component image.
+During startup, 28 processes mapped the same
+translated code file, index and prelude. Summing their resident
+mappings gave 54.3 MiB. The same mappings accounted for 15.2 MiB
+proportionally. A second reading gave 60.5 and 21.1 MiB. These
+figures describe one boot. They show how summing resident mappings
+counts some pages multiple times. A low disk reserve on Windows
+ended that trial at the Apple logo.
+
+A controlled MCP test used three isolated process trees on Linux
+with one file reader per tree. Each mapped one 2 MiB code file and the same
+512 KiB index. Two also mapped the same 512 KiB prelude. The last
+mapped a different prelude and made private writes to the first
+128 code pages. With native Linux and Windows clients,
+the new probe measured
+3 MiB for the first two, 2 MiB across all three, and 2 MiB for
+the last and the first. It omitted the field for a single selection.
+Reversing the original pair gave 3 MiB. One earlier Windows baseline
+reading with all three was only 0.5 MiB. A separate direct check found
+384 shared code pages and 128 private code pages in the third reader.
+The baseline rerun gave 2 MiB. Use repeated samples when comparing
+workloads. Estimating device capacity requires a separate load test.
+
 ### Two iPhone 17 Pro profiles on iOS 27.3
 
 We compared the same counter on private WSL profiles with the same
@@ -1023,7 +1108,7 @@ IPA installed but the first exact tap could no longer find its target.
 The 3,072 MiB trial with normal services also had a failed boot. Neither
 of these attempts counts as a working device.
 
-On Windows the selected x86Sim measurement can inspect Linux
+On both Windows with WSL and native Linux the probe can inspect Linux
 [page flags](https://docs.kernel.org/admin-guide/mm/pagemap.html)
 for those runtime translations. A separate two-process WSL test mapped
 a four-page file. The reader counted 16 KiB of common resident offsets,

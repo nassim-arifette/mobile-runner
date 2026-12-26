@@ -5,6 +5,15 @@ use crate::profile::Source;
 
 impl Phones {
     pub(in crate::profile) fn complete(&self, sources: &[&Source], readings: &mut [Reading]) {
+        self.complete_with(sources, readings, guest_rollups)
+    }
+
+    fn complete_with(
+        &self,
+        sources: &[&Source],
+        readings: &mut [Reading],
+        probe: impl FnOnce(&[&str], bool) -> Option<Vec<Option<Rollup>>>,
+    ) {
         if !sources
             .iter()
             .any(|source| matches!(source, Source::Phone { .. }))
@@ -19,9 +28,7 @@ impl Phones {
 
         // Don't combine details from one device-list sample with another.
         // This cache is independent of the fleet and uses try_lock throughout.
-        let group = cfg!(windows)
-            && sources.len() > 1
-            && sources.iter().all(|s| matches!(s, Source::Phone { .. }));
+        let group = sources.len() > 1 && sources.iter().all(|s| matches!(s, Source::Phone { .. }));
         let mut requests = Vec::new();
         for (source, reading) in sources.iter().zip(readings) {
             let Source::Phone { name, since } = source else {
@@ -56,28 +63,35 @@ impl Phones {
         if requests.is_empty() {
             return;
         }
-        #[cfg(target_os = "linux")]
-        for (_, path, reading) in &mut requests {
-            let mut detailed = (**reading).clone();
-            crate::profile::linux::phone_memory(path, &mut detailed);
-            if detailed.resident.is_some() {
-                **reading = detailed;
+        // WSL batches all selected phones in one trip. On Linux, only a
+        // complete group needs the extra probe to compare file offsets.
+        let group = group
+            && requests.len() == sources.len()
+            && requests
+                .iter()
+                .enumerate()
+                .all(|(i, (_, path, _))| !requests[..i].iter().any(|(_, other, _)| path == other));
+        let mut translated = None;
+        if cfg!(windows) || group {
+            let paths: Vec<_> = requests.iter().map(|(_, path, _)| *path).collect();
+            if let Some(rows) = probe(&paths, group).filter(|rows| rows.len() == paths.len()) {
+                if group {
+                    translated = common_translation(&rows);
+                }
+                for ((_, _, reading), row) in requests.iter_mut().zip(rows) {
+                    if let Some(row) = row {
+                        row.apply(reading);
+                    }
+                }
             }
         }
-        #[cfg(windows)]
-        let mut translated = None;
-        #[cfg(windows)]
-        {
-            let paths: Vec<_> = requests.iter().map(|(_, path, _)| *path).collect();
-            let Some(rows) = wsl_rollups(&paths) else {
-                return;
-            };
-            if group && paths.len() == sources.len() {
-                translated = common_translation(&rows);
-            }
-            for ((_, _, reading), row) in requests.iter_mut().zip(rows) {
-                if let Some(row) = row {
-                    row.apply(reading);
+        #[cfg(target_os = "linux")]
+        for (_, path, reading) in &mut requests {
+            if reading.resident.is_none() || reading.gpu_helper_mib.is_none() {
+                let mut detailed = (**reading).clone();
+                crate::profile::linux::phone_memory(path, &mut detailed);
+                if detailed.resident.is_some() {
+                    **reading = detailed;
                 }
             }
         }
@@ -85,37 +99,30 @@ impl Phones {
             if reading.resident.is_some() {
                 batch.readings.insert(phone.name.clone(), reading.clone());
                 // Never cache a group intersection in a per-phone sample.
-                #[cfg(windows)]
-                {
-                    reading.translated_overlap_mib = translated;
-                }
+                reading.translated_overlap_mib = translated;
             }
         }
     }
 }
 
-#[cfg(windows)]
-fn wsl_rollups(paths: &[&str]) -> Option<Vec<Option<Rollup>>> {
+fn guest_rollups(paths: &[&str], compare: bool) -> Option<Vec<Option<Rollup>>> {
     use crate::{linux_engine, proc};
     use std::time::Duration;
 
     let input = serde_json::to_vec(paths).ok()?;
     let install = linux_engine::Engine::X86Sim.resolve().ok()?;
     let mut command = linux_engine::command(install.distro.as_deref(), "/usr/bin/python3").ok()?;
-    // One bounded, optional WSL probe for the entire selection. No shell,
+    // One bounded, optional Linux probe for the entire selection. No shell,
     // temp files or paths interpolated into the command. A missing Python
     // or inaccessible /proc simply leaves the launcher's PSS in place.
-    let bytes = proc::output_with_input(
-        command.args(["-I", "-S", "-B", "-c", include_str!("rollup.py")]),
-        Duration::from_secs(6),
-        &input,
-    )
-    .ok()?;
-    let rows: Vec<Option<Rollup>> = serde_json::from_slice(&bytes).ok()?;
-    (rows.len() == paths.len()).then_some(rows)
+    command.args(["-I", "-S", "-B", "-c", include_str!("rollup.py")]);
+    if compare {
+        command.arg("--compare");
+    }
+    let bytes = proc::output_with_input(&mut command, Duration::from_secs(6), &input).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
-#[cfg(any(windows, test))]
 #[derive(serde::Deserialize)]
 struct Rollup {
     processes: usize,
@@ -128,7 +135,6 @@ struct Rollup {
     translated_overlap_kib: Option<u64>,
 }
 
-#[cfg(any(windows, test))]
 fn common_translation(rows: &[Option<Rollup>]) -> Option<f64> {
     let value = rows.first()?.as_ref()?.translated_overlap_kib?;
     (rows.len() >= 2
@@ -140,7 +146,6 @@ fn common_translation(rows: &[Option<Rollup>]) -> Option<f64> {
     .then_some(value as f64 / 1024.)
 }
 
-#[cfg(any(windows, test))]
 impl Rollup {
     fn valid(&self) -> bool {
         self.processes > 0
@@ -170,6 +175,68 @@ impl Rollup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_selection_gets_a_fresh_intersection() {
+        let phones = Phones::default();
+        let since = std::time::Instant::now();
+        let source = |name: &str| Source::Phone {
+            name: name.into(),
+            since,
+        };
+        let (a, b) = (source("Équipe"), source("東京"));
+        let load = || {
+            serde_json::from_value(serde_json::json!({"schema":1,"phones":[
+                {"name":"Équipe","path":"/lab/one","state":"running","processes":2,"memory_mb":12.0,"gpu_memory_mb":5.0},
+                {"name":"東京","path":"/lab/two","state":"running","processes":2,"memory_mb":14.0,"gpu_memory_mb":6.0}
+            ]})).ok()
+        };
+        let first = phones.sample("Équipe", since, load);
+        let mut pair = [first, phones.sample("東京", since, || unreachable!())];
+        let row = |overlap| {
+            Some(Rollup {
+                processes: 2,
+                private: 512,
+                shared: 1024,
+                pss: 1024,
+                ksm: None,
+                merge_any: None,
+                swap_pss: None,
+                translated_overlap_kib: Some(overlap),
+            })
+        };
+        phones.complete_with(&[&a, &b], &mut pair, |paths, compare| {
+            assert!(compare);
+            assert_eq!(paths, ["/lab/one", "/lab/two"]);
+            Some(vec![row(512), row(512)])
+        });
+        for reading in &pair {
+            assert_eq!(reading.translated_overlap_mib, Some(0.5));
+            assert_eq!(reading.memory_mib, Some(1.));
+        }
+        assert_eq!(pair[0].gpu_helper_mib, Some(5.));
+
+        let cached = |name| phones.sample(name, since, || unreachable!());
+        let mut one = [cached("Équipe")];
+        phones.complete_with(&[&a], &mut one, |_, _| unreachable!());
+        assert_eq!(one[0].translated_overlap_mib, None);
+        assert!(one[0].resident.is_some());
+
+        let mut again = [cached("東京"), cached("Équipe")];
+        phones.complete_with(&[&b, &a], &mut again, |paths, compare| {
+            assert!(compare);
+            assert_eq!(paths, ["/lab/two", "/lab/one"]);
+            Some(vec![row(0), row(0)])
+        });
+        assert!(again.iter().all(|r| r.translated_overlap_mib == Some(0.)));
+
+        for rows in [None, Some(vec![row(4)]), Some(vec![row(4), None])] {
+            let mut partial = [cached("Équipe"), cached("東京")];
+            phones.complete_with(&[&a, &b], &mut partial, |_, _| rows);
+            assert!(partial.iter().all(|r| r.translated_overlap_mib.is_none()));
+            assert!(partial.iter().all(|r| r.memory_mib == Some(1.)));
+        }
+    }
 
     #[test]
     fn translation_matches_every_valid_guest_and_is_not_summed() {

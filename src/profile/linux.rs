@@ -191,17 +191,21 @@ pub(super) fn phone_memory(path: &str, reading: &mut super::Reading) {
     let Some(server) = phone_server(root, path) else {
         return;
     };
-    let Some(sample) = measure(server) else {
-        return;
-    };
-    if phone_server(root, path) != Some(server) {
-        return;
+    // A group probe can already have supplied the PSS and process count.
+    // Only the separate graphics helper can still need a native lookup.
+    if reading.resident.is_none() {
+        let Some(sample) = measure(server) else {
+            return;
+        };
+        if phone_server(root, path) != Some(server) {
+            return;
+        }
+        reading.memory_mib = Some(sample.memory_mib);
+        reading.memory_kind = Some(sample.memory_kind);
+        reading.resident = sample.resident;
+        reading.pages = sample.pages;
+        reading.processes = Some(sample.processes);
     }
-    reading.memory_mib = Some(sample.memory_mib);
-    reading.memory_kind = Some(sample.memory_kind);
-    reading.resident = sample.resident;
-    reading.pages = sample.pages;
-    reading.processes = Some(sample.processes);
     if reading.gpu_helper_mib.is_none() {
         reading.gpu_helper_mib = helper_memory(root, server);
     }

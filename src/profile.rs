@@ -174,7 +174,7 @@ pub(crate) struct Reading {
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_overlap_mib: Option<f64>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     translated_overlap_mib: Option<f64>,
     gpu_helper_mib: Option<f64>,
@@ -196,7 +196,7 @@ impl Reading {
             pages: PageMetrics::default(),
             #[cfg(windows)]
             snapshot_overlap_mib: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             translated_overlap_mib: None,
             gpu_helper_mib: None,
             gpu_shared_by: None,

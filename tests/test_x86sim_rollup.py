@@ -74,6 +74,92 @@ class PhoneMemory(unittest.TestCase):
             self.assertEqual(values(), [None, None])
             self.assertEqual(sample()[0]["pss"], 160)
 
+    def test_exact_prelude_and_index_in_a_runtime_cache(self):
+        for pid in (40, 41, 42, 43, 50, 51):
+            (self.root / str(pid) / "maps").write_bytes(b"")
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            for suffix in ("", ".map", ".map.idx", ".0e6d1d70790d1601.map",
+                           ".0e6d1d70790d1601.map.idx", ".prelude.bbdf99c2d8a3e4fc"):
+                with self.subTest(suffix=suffix):
+                    path = "/data/Équipe 東京/jc-24C64/code.aot" + suffix
+                    self.mapped(43, path, [0xA0, 0xA1, 0x80, 0xA0])
+                    self.mapped(51, path, [0xA0] * 4)
+                    rows = probe.measure([self.path, "/other"], self.root)
+                    self.assertEqual([row["translated_overlap_kib"] for row in rows], [8, 8])
+        for suffix in ("x.map", ".map.tmp", ".prelude", ".prelude.zzzzzzzzzzzzzzzz",
+                       ".prelude.a1", ".prelude.1234567890abcdef (deleted)"):
+            with self.subTest(suffix=suffix):
+                self.mapped(43, "/data/jitcache/runtime.aot" + suffix, [0xA0])
+                self.assertEqual(probe.translated_regions(self.root / "43"), [])
+
+    def test_all_page_flags_and_unaligned_blocks_match_an_offset_set(self):
+        # A mapping can start midway through a file, cross blocks and
+        # overlap another reader. Large file offsets must stay sparse.
+        base = (1 << 30) - 7
+        cache = "/data/jc-build/host.aot.09876543210abcde.map"
+        readers = [
+            [(42, base, list(range(256)) * 37), (43, base + 497, [0xA0] * 4097)],
+            [(51, base + 5, [0xA0, 0x80, 0xA1] * 3166)],
+            [(61, base + 19, [0xA0, 0xE0] * 2235)],
+        ]
+        groups, identities, expected = [], {}, []
+        self.process(61, "App (λ)", 1)
+        for group in readers:
+            groups.append([])
+            pages = set()
+            for pid, start, flags in group:
+                groups[-1].append(pid)
+                self.mapped(pid, cache, flags, offset=start * 4096)
+                identities[pid] = probe.identity(self.root / str(pid))
+                pages.update(i + start for i, flag in enumerate(flags) if flag & 0xE1 == 0xA0)
+            expected.append(pages)
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            for count in (2, 3):
+                common = set.intersection(*expected[:count])
+                self.assertGreater(len(common), 0)
+                for order in (groups[:count], groups[:count][::-1]):
+                    self.assertEqual(probe.translated_overlap(self.root, identities, order), len(common) * 4)
+
+    def test_overlap_limits_do_not_return_partial_results(self):
+        cache = "/data/jitcache/code.aot.map"
+        ids = {pid: probe.identity(self.root / str(pid)) for pid in (42, 51)}
+        self.mapped(51, cache, [0xA0])
+        self.mapped(42, cache, [0xA0] * 131073)
+        groups = [[42], [51]]
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            self.assertIsNone(probe.translated_overlap(self.root, ids, groups))
+            self.mapped(42, cache, [0xA0] * 131072)
+            self.assertEqual(probe.translated_overlap(self.root, ids, groups), 4)
+            with patch.object(probe.time, "monotonic", side_effect=[0, 0, 0, 3]):
+                self.assertIsNone(probe.translated_overlap(self.root, ids, groups))
+            with patch.object(probe.os, "sysconf", return_value=16384):
+                self.assertIsNone(probe.translated_overlap(self.root, ids, groups))
+
+    def test_skip_comparison_and_omit_it_if_a_reader_restarts(self):
+        for pid in (40, 41, 42, 43, 50, 51):
+            (self.root / str(pid) / "maps").write_bytes(b"")
+        for pid in (42, 51):
+            self.mapped(pid, "/data/jitcache/runtime.aot", [0xA0])
+        paths = [self.path, "/other"]
+        with patch.object(probe, "translated_overlap", wraps=probe.translated_overlap) as compare:
+            rows = probe.measure(paths, self.root, compare=False)
+            self.assertEqual([row["pss"] for row in rows], [160, 80])
+            self.assertNotIn("translated_overlap_kib", rows[0])
+            compare.assert_not_called()
+
+        original = probe.resident_offsets
+
+        def restart(proc, *args):
+            original(proc, *args)
+            if proc.name == "51":
+                self.process(43, "App (λ)", 42, started=31)
+
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True), \
+                patch.object(probe, "resident_offsets", restart):
+            rows = probe.measure(paths, self.root)
+            self.assertEqual([row["pss"] for row in rows], [160, 80])
+            self.assertTrue(all("translated_overlap_kib" not in row for row in rows))
+
     def test_exact_unicode_marker_multiple_guests_no_helper_or_path_disclosure(self):
         self.assertEqual(probe.measure(["/other", self.path, "/cache"], self.root), [
             dict(processes=2, pss=80, private=48, shared=64),

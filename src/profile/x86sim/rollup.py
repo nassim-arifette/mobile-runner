@@ -1,10 +1,11 @@
-"""Read resident counters for selected x86Sim guests in one WSL invocation.
+"""Read resident counters for selected x86Sim guests on Linux or WSL.
 
 Profile paths arrive on stdin and are matched only against launchd markers.
 All filesystem reads stay under /proc. Missing details yield null per phone.
 """
 import json
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -117,6 +118,11 @@ def rollup(root, pid, identities, children, members):
     return total
 
 
+# Older caches use a bare image or .map. 0.21 can also map a relocated
+# image, its index and a content-addressed dispatcher (the prelude).
+TRANSLATION = re.compile(rb".+\.aot(?:\.(?:[0-9a-f]+\.)?map(?:\.idx)?|\.prelude\.[0-9a-f]{16})?")
+
+
 def translated_regions(proc):
     """Match only the runtime's mapped translations and indexes in /proc."""
     regions = []
@@ -130,7 +136,7 @@ def translated_regions(proc):
             names = fields[5].rsplit(b"/", 2)
             if len(names) != 3 or not (names[1] == b"jitcache" or names[1].startswith(b"jc-")):
                 continue
-            if b".aot" not in names[2] or not names[2].endswith((b".aot", b".map", b".map.idx")):
+            if not TRANSLATION.fullmatch(names[2]):
                 continue
             start, end = [int(x, 16) for x in fields[0].split(b"-")]
             offset, inode = int(fields[2], 16), int(fields[4])
@@ -142,9 +148,45 @@ def translated_regions(proc):
     return regions
 
 
+# Linux pagemap bits 63, 62, 61 and 56. Inspect only the high flag byte.
+# Present, file backed, neither swapped nor exclusive. Ignore frame numbers.
+RESIDENT = bytes(int(flags & 0xE1 == 0xA0) for flags in range(256))
+BLOCK = 4096  # pages per block, independent of the mapping address
+popcount = getattr(int, "bit_count", lambda bits: bin(bits).count("1"))
+
+
+class ResidentPages:
+    """One flag byte per file page, sparse across files and large offsets."""
+
+    def __init__(self):
+        self.blocks = {}
+        self.count = 0
+
+    def add(self, key, block, offset, entries):
+        # OR counts a page only once across readers in one phone. Each flag
+        # byte has one or zero bits set, so a population count totals pages.
+        flags = entries[7::8].translate(RESIDENT)
+        bits = int.from_bytes(flags, "little") << (offset * 8)
+        if not bits:
+            return
+        index = key, block
+        previous = self.blocks.get(index, 0)
+        self.count += popcount(bits & ~previous)
+        self.blocks[index] = previous | bits
+        if self.count > 131072 or len(self.blocks) > 1024:
+            raise ValueError()
+
+    def intersect(self, other):
+        for key in list(self.blocks):
+            common = self.blocks[key] & other.blocks.get(key, 0)
+            if common:
+                self.blocks[key] = common
+            else:
+                del self.blocks[key]
+        self.count = sum(map(popcount, self.blocks.values()))
+
+
 def resident_offsets(proc, areas, shared, offsets, deadline):
-    # Linux pagemap bits 63, 62, 61 and 56. Inspect only the high flag
-    # byte. Never decode frame numbers or read guest memory.
     with (proc / "pagemap").open("rb", buffering=0) as table:
         for key, address, count, file_page in areas:
             if key not in shared:
@@ -152,19 +194,17 @@ def resident_offsets(proc, areas, shared, offsets, deadline):
             if count > 1048576:
                 raise ValueError()
             table.seek((address // 4096) * 8)
-            for start in range(0, count, 8192):
+            while count:
                 if time.monotonic() >= deadline:
                     raise TimeoutError()
-                length = min(count - start, 8192) * 8
-                data = table.read(length)
-                if len(data) != length:
+                block, offset = divmod(file_page, BLOCK)
+                pages = min(count, BLOCK - offset)
+                data = table.read(pages * 8)
+                if len(data) != pages * 8:
                     raise ValueError()
-                # Present, file backed, neither swapped nor exclusive.
-                for i, flags in enumerate(data[7::8]):
-                    if flags & 0xE1 == 0xA0:
-                        offsets.add((key, file_page + start + i))
-                if len(offsets) > 131072:
-                    raise ValueError()
+                offsets.add(key, block, offset, data)
+                file_page += pages
+                count -= pages
 
 
 def translated_overlap(root, identities, members):
@@ -190,7 +230,7 @@ def translated_overlap(root, identities, members):
             groups.append(group)
         common = None
         for group in groups:
-            pages = set()
+            pages = ResidentPages()
             for pid, regions in group.items():
                 proc = root / str(pid)
                 if identity(proc) != identities[pid]:
@@ -198,13 +238,16 @@ def translated_overlap(root, identities, members):
                 resident_offsets(proc, regions, shared, pages, deadline)
                 if regions != translated_regions(proc) or identity(proc) != identities[pid]:
                     return None
-            common = pages if common is None else common.intersection(pages)
-        return len(common) * 4
+            if common is None:
+                common = pages
+            else:
+                common.intersect(pages)
+        return common.count * 4 if common is not None else None
     except (OSError, KeyError, ValueError, OverflowError, AttributeError):
         return None
 
 
-def measure(paths, root):
+def measure(paths, root, *, compare=True):
     identities, children, servers = guests(root)
     markers = [b"/Volumes/SystemRoot" + p.encode() + b"/data/var/run/launchd_bootstrap.plist" for p in paths]
     result, members = [], []
@@ -215,7 +258,7 @@ def measure(paths, root):
         else:
             result.append(None)
     overlap = None
-    if len(result) >= 2 and len(set(markers)) == len(result) and all(result):
+    if compare and len(result) >= 2 and len(set(markers)) == len(result) and all(result):
         overlap = translated_overlap(root, identities, members)
     # Reject a replacement, a reused PID or a phone that disappeared mid-sample.
     current, children_after, after = guests(root)
@@ -230,4 +273,5 @@ def measure(paths, root):
 
 
 if __name__ == "__main__":
-    json.dump(measure(json.load(sys.stdin.buffer), Path("/proc")), sys.stdout)
+    paths = json.load(sys.stdin.buffer)
+    json.dump(measure(paths, Path("/proc"), compare=sys.argv[1:] == ["--compare"]), sys.stdout)

@@ -10,7 +10,7 @@ use std::{
 };
 
 #[test]
-#[ignore = "requires an explicit local x86Sim M2 launcher on Linux"]
+#[ignore = "requires an explicit local x86Sim 0.21.0 or M2 launcher on Linux"]
 fn launcher_processes() -> Result<()> {
     let count = env::var("MOBILE_BENCH_CLIENTS")?.parse::<usize>()?;
     let shared = env::var("MOBILE_X86SIM_SHARED_MCP")?;
@@ -21,23 +21,34 @@ fn launcher_processes() -> Result<()> {
         .map(|_| Mcp::open_session(false))
         .collect::<Result<Vec<_>>>()?;
     let init_us = started.elapsed().as_micros();
-    ensure!(clients.iter().all(|c| c.single_status), "M2 is unavailable");
+    let version = clients[0].version.clone();
+    ensure!(
+        clients
+            .iter()
+            .all(|c| c.version == version && c.features.shareable()),
+        "incompatible launcher"
+    );
     let children = clients
         .iter()
         .map(|c| c.rpc.child_id())
         .collect::<Result<BTreeSet<_>>>()?;
     assert_eq!(children.len(), if shared == "1" { 1 } else { count });
     let mut samples = Vec::new();
+    let mut profiles = None;
     for _ in 0..5 {
         let now = Instant::now();
         thread::scope(|scope| {
             let calls = clients
                 .iter_mut()
-                .map(|c| scope.spawn(move || c.phones(Duration::from_secs(30), false)))
+                .map(|c| scope.spawn(move || c.boot_phones("", None, Duration::from_secs(30))))
                 .collect::<Vec<_>>();
             for call in calls {
                 let result = call.join().expect("inventory thread panicked")?;
-                ensure!(result["phones"].is_array());
+                let rows = result["phones"].as_array().context("missing inventory")?;
+                ensure!(
+                    *profiles.get_or_insert(rows.len()) == rows.len(),
+                    "inventory changed"
+                );
             }
             Ok::<_, anyhow::Error>(())
         })?;
@@ -71,6 +82,7 @@ fn launcher_processes() -> Result<()> {
     eprintln!(
         "M2_MEASUREMENT {}",
         json!({
+            "version":version, "profiles":profiles,
             "clients":count, "shared":shared=="1", "processes":children.len(),
             "init_us":init_us, "round_us":samples, "pss_kib":pss, "private_kib":private,
         })

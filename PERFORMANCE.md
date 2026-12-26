@@ -34,9 +34,18 @@ preference.
   Memory → 1.25 GiB** (`options.memory_mb` set to `1280` in MCP).
   Check that your app still starts and responds. Leave smaller allocations
   alone if they already work. API 37 and newer require at least 4 GiB.
-- **x86Sim** requests a 3 GiB soft memory threshold for the phone's Linux
-  cgroup and includes early prefetch in the same scope. The optimized
-  launcher and a working user systemd instance are required for the threshold.
+- **x86Sim** asks glibc to give large temporary buffers back after use.
+  This can slow down repeated screen captures. Explicit Linux allocator
+  settings take precedence. On a trusted Linux or WSL host with KSM already
+  scanning and system Python 3 available, a low-memory session also asks
+  the kernel to merge identical anonymous pages in that process and its
+  descendants. The request is best effort. Set `X86SIM_KSM=0` before
+  starting Mobile Runner to skip this request. The runner never enables
+  the host scanner. Avoid sharing across untrusted workloads. See
+  [the launcher tests](#sharing-the-official-0210-launcher) below.
+- **The optimized x86Sim fork** also requests a 3 GiB soft memory threshold
+  for the phone's Linux cgroup and includes early prefetch in the same scope.
+  The threshold requires a working user systemd instance.
   The kernel may exceed it, reclaim memory or slow the guest under pressure.
   The limit covers neither the entire WSL VM nor the graphics helper.
   Swap usage and the Windows working set of WSL can increase even when
@@ -782,6 +791,93 @@ or a wrapper that replaces itself with the executable.
 ```sh
 MOBILE_BENCH_CLIENTS=8 MOBILE_X86SIM_SHARED_MCP=1 \
   cargo test --locked launcher_processes -- --ignored --nocapture --test-threads=1
+```
+
+### Sharing the official 0.21.0 launcher
+
+On 26 December 2026 we ran the [Linux 0.21.0 release](https://github.com/x86sim/x86sim/releases/tag/v0.21.0)
+in WSL 2 with eight **powered-off** test profiles. Each client opened a
+session, then all clients requested the inventory together five times. We
+measured the combined proportional resident memory (PSS) of only the
+launcher processes. Neither iOS nor a test app was running. These numbers
+cannot predict the number of phones that fit in RAM.
+
+The repeatable test below used four runs per configuration after a warm-up,
+alternating separate (A) and shared (B) connections in ABBA and BAAB order.
+The table reports median totals per trial. Each trial's inventory latency
+is the median of its five concurrent rounds. Startup includes the handshake.
+
+| Clients | Processes | Combined PSS | Private resident | Startup | Inventory round |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 2 | 22.21 MiB | 7.63 MiB | 125 ms | 1,021 ms |
+| 2 | 1 | 18.48 MiB | 18.34 MiB | 91 ms | 1,025 ms |
+| 8 | 8 | 40.94 MiB | 23.63 MiB | 220 ms | 1,037 ms |
+| 8 | 1 | 18.45 MiB | 18.31 MiB | 91 ms | 1,025 ms |
+
+At eight clients, one shared process saved 22.49 MiB (55%). An earlier
+independent series on the same host measured 39.60 to 16.09 MiB (59%).
+At two clients the savings were 3.72 and 3.45 MiB. Pages that only one
+process still maps can be counted as private. Compare PSS across runs.
+
+Stock 0.21.0 samples CPU for about a second during a full inventory.
+On one unmodified MCP connection, four simultaneous direct requests
+completed after 1.04, 2.02, 3.02 and 4.02 seconds. Mobile Runner gathers
+concurrent boot checks for up to 5 ms, then sends one request. A new
+check that arrives after dispatch always gets a later sample, including
+after a start or stop. Separate sessions can opt out of sharing with
+`MOBILE_X86SIM_SHARED_MCP=0`. The M2 fork keeps its single-device status
+query. No application data or guest state is shared by the connection.
+
+#### Capture buffers and page merging
+
+The capture trial used a synthetic 1206 × 2622 BGRA pattern in a
+[SIMFB ring](https://github.com/x86sim/x86sim/blob/v0.21.0/docs/protocols/SIMFB.md).
+It called the real MCP PNG encoder 20 times per process, with
+`settle=false` and KSM opt-in disabled on both sides. Timings include
+the local client decoding the response and base64. We sampled PSS after
+200 ms of inactivity. All 160 PNGs at each size had the same SHA-256.
+Each number is the median of four trial medians or end measurements.
+
+| Output | Default PSS | Low RAM PSS | Default capture | Low RAM capture |
+| --- | ---: | ---: | ---: | ---: |
+| 402 × 874 | 31.70 MiB | 17.82 MiB | 9.06 ms | 14.27 ms |
+| 1206 × 2622 | 19.38 MiB | 17.61 MiB | 37.62 ms | 38.83 ms |
+
+We used the 256 KiB threshold from [upstream's allocator change](https://github.com/x86sim/x86sim/pull/968).
+This is an opt-in tradeoff. Repeated small previews can take longer. The
+test measures one MCP process, so a shared process only saves this cost once.
+
+A separate check inspired by [upstream's KSM change](https://github.com/x86sim/x86sim/pull/976)
+compared four low-memory launchers with and without process-wide opt-in.
+The host scanner was already running. Two enabled trials each reported
+47 merged pages per process, or 188 mappings in all. Linux reported 141
+extra mappings of the same pages, equivalent to 564 KiB on this 4 KiB
+page host before accounting for scanner overhead. Neither disabled trial
+had any merged mappings in the measured processes. This experiment used
+launcher processes only. In a live group, compare the process-wide opt-in
+count and the merged mappings in **Performance**. A process can share
+individual regions even if it did not opt in across its entire address space.
+
+To repeat the launcher and capture measurements on Linux, supply the
+extracted official AppRun and a disk-backed scratch directory. The script
+creates a private temporary profile and uses no Apple runtime. Omit
+`--probe` for captures only. Add `--smoke` for a short functional check.
+
+```sh
+mkdir -p target "$HOME/scratch"
+cargo test --locked --no-run --message-format=json > target/runner-build.jsonl
+probe=$(python3 - target/runner-build.jsonl <<'PY'
+import json, sys
+with open(sys.argv[1]) as log:
+    binary, = [r["executable"] for r in map(json.loads, log)
+               if r.get("executable") and r["target"]["name"] == "mobile-runner"
+               and r["profile"]["test"]]
+print(binary)
+PY
+)
+python3 -I tests/benchmark_x86sim_launcher.py \
+  "$HOME/.local/lib/x86sim/0.21.0/AppRun" "$HOME/scratch" \
+  --probe "$probe" > launcher.json
 ```
 
 ### Two iPhone 17 Pro profiles on iOS 27.3

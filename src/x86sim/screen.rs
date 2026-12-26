@@ -82,11 +82,11 @@ impl X86Sim {
 
     pub fn tap_label(&mut self, label: &str) -> Result<()> {
         ensure!(!label.trim().is_empty(), "empty x86Sim label");
-        if self.client.exact_tap && self.ios_input() {
+        if self.client.features.exact_tap && self.ios_input() {
             // Resolve and tap on one native tree. Never replay a lost reply.
-            let hold_ms = if self.client.wave2 { 35 } else { 40 };
+            let hold_ms = if self.client.features.wave2 { 35 } else { 40 };
             self.action("tap", json!({"exact_label":label, "hold_ms":hold_ms}))?;
-            if self.client.wave2 {
+            if self.client.features.wave2 {
                 // The async HID launcher can acknowledge before finger-up.
                 self.tap_release = Some(Instant::now() + Duration::from_millis(hold_ms));
             }
@@ -108,7 +108,7 @@ impl X86Sim {
         ensure!(!label.trim().is_empty(), "empty x86Sim label");
         // Wave 2 can poll in the launcher, avoiding repeated WSL round trips.
         // Verify its final frame with the same exact, visible match rule.
-        if self.client.wave2 && self.ios_input() && !timeout.is_zero() {
+        if self.client.features.wave2 && self.ios_input() && !timeout.is_zero() {
             let mut remaining = timeout;
             if let Some(release) = self
                 .tap_release
@@ -159,9 +159,8 @@ impl X86Sim {
         max_width: Option<u32>,
         previous: Option<&str>,
     ) -> Result<Frame> {
-        if self.client.wave2 {
+        if let Some(support) = self.client.preview_support() {
             let mut args = json!({"format":"png","settle":false});
-            let support = self.client.preview_support();
             if let Some(width) = max_width.filter(|_| support.max_width) {
                 args["max_width"] = json!(width);
             }

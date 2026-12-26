@@ -1,6 +1,6 @@
 //! Native x86Sim operations requested by a person in the local Studio panel.
 //! Keep MCP leases, capture sessions and debug handles across panel actions.
-use super::{launcher, mcp::ReadClient, Mcp, RPC_TIMEOUT};
+use super::{firmware, launcher, mcp::ReadClient, Mcp, RPC_TIMEOUT};
 use crate::proc::{self, OwnedChild};
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
@@ -34,19 +34,28 @@ enum Request {
     Hub {},
     Runtimes {},
     Fetch { build: String },
+    FetchFirmware { id: String },
 }
 
 impl Bridge {
+    fn begin_download(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.download
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("A download is already running"))
+    }
+
     pub fn request(&self, bytes: &[u8]) -> Result<Value> {
         let request = serde_json::from_slice(bytes).context("invalid x86Sim request")?;
         match request {
             Request::Hub {} => self.hub(),
             Request::Runtimes {} => runtimes(),
+            Request::FetchFirmware { id } => {
+                let _guard = self.begin_download()?;
+                firmware::fetch(&id)?;
+                Ok(json!({"id":id}))
+            }
             Request::Fetch { build } => {
-                let _guard = self
-                    .download
-                    .try_lock()
-                    .map_err(|_| anyhow::anyhow!("A download is already running"))?;
+                let _guard = self.begin_download()?;
                 ensure!(
                     build.len() <= 64
                         && !build.is_empty()

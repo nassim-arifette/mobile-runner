@@ -9,6 +9,7 @@ import {
 } from "./studio/harness.mjs";
 import "./studio/device-card.mjs";
 import "./studio/farm.mjs";
+import "./studio/apple-firmware.mjs";
 
 test("Studio includes every script, view and stylesheet exactly once", checkStudioTemplate);
 if (process.env.MOBILE_STUDIO_PAGE) {
@@ -5209,7 +5210,14 @@ test("Performance shows pending, busy, unavailable and failed reads as they are,
   const r = ui.perfReading({ target: "Équipe 東京", session: -1, state: "melting", snapshot_overlap_mib: -1, sampled_at_ms: 1.5, cpu_pct: "50",
     memory_mib: -1, memory_kind: "vram", ksm_mapped_mib: NaN, swap_pss_mib: -1, gpu_helper_mib: Infinity, gpu_shared_by: 2.5, processes: "3" });
   assert.deepEqual(plain(r), { target: "Équipe 東京", session: null, state: "unavailable", at: null, cpu: null, mem: null,
-    kind: null, private: null, shared: null, proportional: null, commit: null, overlap: null, translated: null, ksm: null, swap: null, gpu: null, sharedBy: null, processes: null });
+    kind: null, private: null, shared: null, proportional: null, commit: null, overlap: null, translated: null, ksm: null, swap: null, gpu: null, sharedBy: null, processes: null, mergeAny: null });
+  const merge = (n, processes) => ui.perfReading({ target: "x", ksm_merge_any_processes: n, processes }).mergeAny;
+  assert.equal(merge(0, 3), 0);
+  assert.equal(merge(1, 3), 1);
+  assert.equal(merge(4, 3), null);
+  assert.equal(merge(0, 0), null);
+  assert.equal(merge(1.5, 2), null);
+  assert.equal(merge(1), null);
   assert.equal(ui.perfReading({ cpu_pct: 1 }), null);
   assert.equal(ui.perfReading([]), null);
 });

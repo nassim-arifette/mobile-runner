@@ -2,7 +2,7 @@
 """Exercise mobile-runner mcp against a local x86Sim stdio fixture on Linux.
 
 python3 tests/x86sim.py PATH_TO_BINARY
-Wire format from x86sim/x86sim v0.13.2 and v0.18.0, docs/JSON.md and mcp_parts/mod.rs.
+Wire format from x86sim/x86sim v0.13.2, v0.18.0 and v0.21.0, docs/JSON.md and mcp_parts/mod.rs.
 """
 import json
 import os
@@ -26,7 +26,13 @@ def phone(name, state):
                 state=state, home=ready, responsive=True if ready else None, hung=False)
 
 
+FIRMWARE = "iPhone14-7_27.3.1_24C101"
+
+
 def serve():
+    stock = (Path.home() / "stock-021").exists()
+    installed = Path.home() / "firmware-installed"
+    retail = Path.home() / "firmware-device"
     if sys.argv[1:2] == ["example"]:
         print(json.dumps(sys.argv[2:]))
         sys.stdout.flush()
@@ -36,6 +42,24 @@ def serve():
     if sys.argv[1:] == ["device", "models"]:
         print("Apple Watch Ultra 3 (49mm)      Watch7,12    422x514 @2x  watchOS")
         print("Apple Vision Pro (at 1080p)     RealityDevice14,1  1920x1080 @1x  visionOS")
+        if stock:
+            print("iPhone 14 (retail)    iPhone14,7   1170x2532 @3x  retail (experimental)")
+        return
+    if sys.argv[1:] == ["firmware", "list", "--json"]:
+        assert stock
+        row = dict(id=FIRMWARE, model_id="iPhone14,7", model="iPhone 14", os="iOS 27.3.1", build="24C101",
+                   installed=installed.exists(), devices=["private"], url="private", offered=True,
+                   download_bytes=10947959290, disk_gb=22)
+        print(json.dumps({"schema": 1, "firmwares": [row, dict(row, id="hidden", offered=False)]}))
+        return
+    if sys.argv[1:3] == ["firmware", "fetch"]:
+        assert stock and sys.argv[3:] == [FIRMWARE] and not installed.exists()
+        installed.touch()
+        return
+    if sys.argv[1:3] == ["device", "create"]:
+        assert stock and installed.exists() and not retail.exists()
+        assert sys.argv[3:-1] == ["--retail", "--model", FIRMWARE, "--"]
+        retail.write_text(sys.argv[-1])
         return
     if sys.argv[1:] == ["serve", "status"]:
         print("x86sim serve: not running")
@@ -69,6 +93,9 @@ def serve():
         if method == "initialize":
             result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                       "serverInfo": {"name": "x86sim", "version": "0.13.2"}}
+            if stock:
+                result["serverInfo"]["version"] = "0.21.0"
+                result["capabilities"].update(prompts={}, resources={})
             if exact_tap:
                 result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
             if wave2:
@@ -84,7 +111,7 @@ def serve():
                      "delta": {"type": "number"}}
             result = {"tools": [{"name": "sim_crown", "inputSchema": {"properties": props, "required": ["phone", "delta"]}},
                                 {"name": "future_tool", "inputSchema": {"properties": {}}}]}
-            if (Path.home() / "linked-boot").exists():
+            if stock or (Path.home() / "linked-boot").exists():
                 result["tools"].append({"name": "sim_pairs", "inputSchema": {"properties": {}}})
             if wave2:
                 props = {"settle": {"type": "boolean"}, "format": {"type": "string"}}
@@ -118,6 +145,10 @@ def serve():
                         "models": ["iPhone 16", "iPad mini", "Apple TV 4K", "Apple Vision Pro (at 1080p)",
                                    "Apple Watch Ultra 3 (49mm)"],
                         "runtimes": ["watchOS 27.1 (24R99)"]}
+                if retail.exists():
+                    saved = retail.read_text()
+                    data["devices"].append(dict(name=saved, label="iPhone 14 (retail) · " + saved,
+                                                installed=True, id="device-a64-retail", os="iOS 27.3.1"))
             elif name == "aot_status":
                 assert args == {"phone": "qa"}
                 data = {"phone": "qa", "image": "/private/code.img", "image_mb": 216, "image_current": True,
@@ -128,7 +159,9 @@ def serve():
                 data = {"device": "/private/path"}
             elif name == "sim_pairs":
                 data = {"pairs": [dict(active=True, together=True, phone={"name": "qa"},
-                                       watch={"name": "Watch λ"})]}
+                                       watch={"name": "Watch λ"})] if (Path.home() / "linked-boot").exists() else []}
+                if (Path.home() / "bad-pairs").exists():
+                    data = {}
             elif name == "phone_status":
                 assert m2.exists() and args == {"phone": "qa", "sample_cpu": False}
                 if m2.read_text() == "unsupported":
@@ -146,6 +179,13 @@ def serve():
                     return  # Drop a status reply after acknowledging sim_start.
                 # The first running device is deliberately not the requested phone.
                 data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                if stock:
+                    for device in data["phones"]:
+                        device["kind"] = "simulator"
+                    if (Path.home() / "retail").exists():
+                        data["phones"][1]["kind"] = "retail"
+                    if (Path.home() / "unknown-kind").exists():
+                        del data["phones"][1]["kind"]
                 if active.exists() and interrupted.read_text() == "replacement":
                     data["phones"][1]["id"] = "replacement-id"
                 for device in data["phones"]:
@@ -304,6 +344,7 @@ class X86SimTest(unittest.TestCase):
             MOBILE_ANDROID_UI_APK="0", MOBILE_ANDROID_UI_TAP="0",
             MOBILE_ANDROID_ADB_DIRECT="0", MOBILE_ANDROID_CONSOLE="1"))
         self.addCleanup(self.client.close)
+        self.native_url = None
 
     def calls(self):
         return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
@@ -495,6 +536,16 @@ class X86SimTest(unittest.TestCase):
 
     def test_m2_routes_reversed_installs_through_one_bridge_and_releases_it(self):
         (self.root / "single-phone-status").touch()
+        self.check_shared_installs()
+
+    def test_stock_routes_reversed_installs_without_fork_extensions(self):
+        (self.root / "stock-021").touch()
+        self.check_shared_installs()
+        calls = self.calls()
+        self.assertNotIn("phone_status", [name for _, name, _ in calls])
+        self.assertTrue(all(not args for _, name, args in calls if name == "phones_list"))
+
+    def check_shared_installs(self):
         (self.root / "reverse-installs").touch()
         self.ok("start_ios", target="left", x86sim="busy")
         self.ok("start_ios", target="right", x86sim="qa")
@@ -566,13 +617,56 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop", target="right")
         self.ok("stop", target="left")
 
+    def native_post(self, data, **headers):
+        if self.native_url is None:
+            self.native_url = self.client.studio_url()
+        base, token = self.native_url.split("/#")
+        req = urllib.request.Request(base + "/x86sim", json.dumps(data).encode(), headers={
+            "X-Mobile-Token": token, "Content-Type":"application/json","Origin":base, **headers})
+        with urllib.request.urlopen(req, timeout=10) as res:
+            return json.load(res)
+
+    def test_stock_firmware_uses_only_an_explicit_offered_installed_id(self):
+        (self.root / "stock-021").touch()
+        initial = self.value("list_x86sim")
+        self.assertTrue(initial["supports_firmware"])
+        self.assertNotIn("firmwares", initial)
+        catalog = self.value("list_x86sim", include_firmware=True)
+        self.assertEqual([r["id"] for r in catalog["firmwares"]], [FIRMWARE])
+        self.assertNotIn("private", json.dumps(catalog))
+        self.assertFalse(catalog["firmwares"][0]["installed"])
+        def create(**change):
+            args = dict(name="Retail λ", model="iPhone 14", firmware=FIRMWARE)
+            return self.client.request("tools/call", {"name": "create_x86sim", "arguments": {**args, **change}})
+
+        self.assertTrue(create()["isError"])
+        self.assertFalse((self.root / "firmware-installed").exists())
+        for invalid in ("--help", "hidden", "24C101", "../test"):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.native_post({"op": "fetch_firmware", "id": invalid})
+        fetch = {"op": "fetch_firmware", "id": FIRMWARE}
+        self.assertEqual(self.native_post(fetch), {"id": FIRMWARE})
+        with self.assertRaises(urllib.error.HTTPError):
+            self.native_post(fetch)
+        self.assertTrue(self.value("list_x86sim", include_firmware=True)["firmwares"][0]["installed"])
+        for change in (dict(runtime="24C64"), dict(firmware="hidden"), dict(model="Other"), dict(name="qa")):
+            self.assertTrue(create(**change)["isError"])
+        self.assertFalse((self.root / "firmware-device").exists())
+        reply = create()
+        self.assertNotIn("isError", reply, reply)
+        row = json.loads(reply["content"][0]["text"])
+        self.assertEqual((row["kind"], row["name"]), ("retail", "Retail λ"))
+        self.assertFalse(any(n in ("sim_add_device", "sim_start") for _, n, _ in self.calls()))
+
+    def test_legacy_firmware_requests_are_rejected_without_fetching(self):
+        self.assertFalse(self.value("list_x86sim").get("supports_firmware"))
+        self.assertTrue(self.client.tool("list_x86sim", include_firmware=True)["isError"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.native_post({"op": "fetch_firmware", "id": FIRMWARE})
+        self.assertFalse((self.root / "firmware-installed").exists())
+
     def test_native_studio_api_checks_origin_and_keeps_one_connection(self):
-        base, token = self.client.studio_url().split("/#")
-        def post(data, **headers):
-            req = urllib.request.Request(base + "/x86sim", json.dumps(data).encode(), headers={
-                "X-Mobile-Token": token, "Content-Type":"application/json","Origin":base, **headers})
-            with urllib.request.urlopen(req, timeout=10) as res:
-                return json.load(res)
+        post = self.native_post
         for headers in [{"Origin":"https://example.test"}, {"X-Mobile-Token":"wrong"},
                         {"X-Mobile-Actor":"mcp:guest"}, {"Content-Type":"text/plain"}]:
             with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -849,6 +943,24 @@ class X86SimTest(unittest.TestCase):
         self.ok("list_x86sim")
         self.assertEqual(len({pid for pid, _, _ in self.calls()}), 1)
 
+    def test_stock_preview_skips_settling_but_explicit_screenshots_keep_defaults(self):
+        (self.root / "stock-021").touch()
+        self.ok("start_ios", x86sim="busy")
+        base, token = self.client.studio_url().split("/#")
+        payload = dict(target="main", live=True, max_width=256, previous="x86-7-256")
+        req = urllib.request.Request(base + "/preview", json.dumps(payload).encode(),
+                                     headers={"X-Mobile-Token": token, "Content-Type": "application/json",
+                                              "Origin": base})
+        with urllib.request.urlopen(req, timeout=10) as res:
+            self.assertEqual(res.status, 200)
+            self.assertTrue(res.read().startswith(b"\x89PNG"))
+        self.ok("screenshot")
+        self.ok("stop")
+        self.assertEqual([args for _, n, args in self.calls() if n == "screenshot"],
+                         [{"phone": "busy", "format": "png", "settle": False},
+                          {"phone": "busy", "format": "png"}])
+        self.assertNotIn("tools/list", [name for _, name, _ in self.calls()])
+
     def test_wave2_preview_negotiates_resize_and_conditional_capture_separately(self):
         base, token = self.client.studio_url().split("/#")
         (self.root / "wave2").touch()
@@ -943,6 +1055,36 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_")],
                          ["sim_start", "sim_stop"])
         self.assertEqual(self.value("sessions"), [])
+
+    def test_stock_farm_rechecks_kind_under_lock_before_boot(self):
+        (self.root / "stock-021").touch()
+        self.assertEqual(self.value("list_x86sim", live=True)["phones"][0]["kind"], "simulator")
+        (self.root / "retail").touch()
+        self.assertEqual(self.value("list_x86sim", live=True)["phones"][0]["kind"], "retail")
+        devices = {"one": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        report = self.farm(devices, [], keep_running=True)
+        self.assertFalse(report["ok"])
+        self.assertIn("retail firmware", report["results"][0]["error"])
+        (self.root / "unknown-kind").touch()
+        self.assertIsNone(self.value("list_x86sim", live=True)["phones"][0]["kind"])
+        report = self.farm(devices, [], keep_running=True)
+        self.assertFalse(report["ok"])
+        self.assertIn("simulator profile", report["results"][0]["error"])
+        calls = [name for _, name, _ in self.calls()]
+        self.assertEqual(calls.count("sim_pairs"), 5)
+        self.assertNotIn("tools/list", calls)
+        self.assertNotIn("sim_start", calls)
+        self.assertNotIn("sim_stop", calls)
+
+    def test_stock_requires_pair_information_each_time(self):
+        (self.root / "stock-021").touch()
+        self.assertNotIn("paired_boot", self.value("list_x86sim", live=True)["phones"][0])
+        (self.root / "linked-boot").touch()
+        self.assertTrue(self.value("list_x86sim", live=True)["phones"][0]["paired_boot"])
+        (self.root / "bad-pairs").touch()
+        self.assertTrue(self.client.tool("list_x86sim", live=True)["isError"])
 
     def test_farm_never_auto_starts_or_stops_a_companion(self):
         (self.root / "linked-boot").touch()

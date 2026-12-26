@@ -13,6 +13,8 @@ const inventory = { phones: [
   { name: "Test phone λ", model: "iPhone", installed: true, state: "off" },
   { name: "Busy", installed: true, state: "running" },
   { name: "Paired Watch", installed: true, state: "off", paired_boot: true },
+  { name: "Retail test", installed: true, state: "off", kind: "retail" },
+  { name: "Unconfirmed type", installed: true, state: "off", kind: null },
   { name: "Unavailable", installed: true, state: "off", unavailable: true },
 ] };
 
@@ -70,6 +72,7 @@ test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only fail
   await $("farmLoadPhones").onclick();
   const inputs = $("farmPhones").querySelectorAll("input");
   assert.equal(inputs.length, 1);
+  assert.match($("farmPhoneHint").textContent, /Retail firmware/);
   assert.equal(inputs[0].checked, false);
   inputs[0].checked = true;
   inputs[0].onchange();
@@ -355,7 +358,8 @@ test("GPU helpers are apportioned across all users, including unselected phones"
     ...row, performance: {
       state: "ready", memory_kind: "pss", memory_mib: 250,
       gpu_helper_mib: 120, gpu_shared_by: i < 2 ? 3 : null,
-      ksm_mapped_mib: i === 0 ? 48 : null, swap_pss_mib: i === 0 ? 0 : null,
+      ksm_mapped_mib: [48, null, 0.125][i], swap_pss_mib: i === 0 ? 0 : null,
+      processes: 3, ksm_merge_any_processes: [2, null, 0][i],
     },
   }))), devices, members);
   const $ = ui.document.getElementById;
@@ -365,7 +369,9 @@ test("GPU helpers are apportioned across all users, including unselected phones"
   assert.match(text, /750 MiB estimated for 3 of 3/);
   assert.match(text, /80 MiB attributed to 2 devices/);
   assert.match(text, /iPhone A · 250 MiB proportional · 48 MiB KSM mappings .* · 0 MiB proportional swap/);
+  assert.match(text, /iPhone A .*Process-wide KSM enabled for 2 of 3 processes/);
   assert.doesNotMatch(text, /iPhone B .*KSM/);
+  assert.match(text, /iPhone C .*128 KiB KSM mappings .*Process-wide KSM enabled for 0 of 3 processes/);
   assert.doesNotMatch(text, /private commit/);
   assert.match(text, /GPU helper sharing unknown for one device\./);
 });

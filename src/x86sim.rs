@@ -1,10 +1,11 @@
-//! x86Sim, over a single local MCP stdio connection per session.
+//! x86Sim over local MCP stdio, scoped to each session's device.
 //! See tools/launcher/core/src/bin/mcp_parts/mod.rs and docs/JSON.md upstream.
 
 mod apps;
 mod boot;
 mod build;
 mod catalog;
+mod firmware;
 mod host;
 mod mcp;
 mod screen;
@@ -158,7 +159,8 @@ impl X86Sim {
             tools.retain(|t| {
                 t["name"].as_str().is_some_and(|s| {
                     SESSION.contains(&s)
-                        && (s != "exact_tap_and_wait" || (self.client.wave2 && self.ios_input()))
+                        && (s != "exact_tap_and_wait"
+                            || (self.client.features.wave2 && self.ios_input()))
                 })
             });
             for entry in &mut tools {
@@ -186,7 +188,7 @@ impl X86Sim {
         }
         ensure!(SESSION.contains(&tool), "use tool=list for managed session tools or mobile-runner x86sim mcp for the native server");
         ensure!(
-            tool != "exact_tap_and_wait" || (self.client.wave2 && self.ios_input()),
+            tool != "exact_tap_and_wait" || (self.client.features.wave2 && self.ios_input()),
             "exact_tap_and_wait requires a supported iOS launcher"
         );
         ensure!(

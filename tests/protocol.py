@@ -216,6 +216,16 @@ class ProtocolTest(unittest.TestCase):
                 item = out["results"]["items"]["properties"]
                 self.assertEqual(item["trimmed_after_boot"]["type"], "boolean")
                 self.assertIn("live", tools["list_x86sim"]["inputSchema"]["properties"])
+                self.assertIn("include_firmware", tools["list_x86sim"]["inputSchema"]["properties"])
+                self.assertIn("firmware", tools["create_x86sim"]["inputSchema"]["properties"])
+                inventory = tools["list_x86sim"]["outputSchema"]["properties"]
+                self.assertEqual(inventory["supports_firmware"]["type"], "boolean")
+                row = inventory["firmwares"]["items"]["properties"]
+                self.assertEqual(row["download_bytes"]["type"], "integer")
+                self.assertNotIn("url", row)
+                sessions = tools["sessions"]["outputSchema"]["properties"]["sessions"]
+                perf = sessions["items"]["properties"]["performance"]["properties"]
+                self.assertEqual(perf["ksm_merge_any_processes"]["type"], "integer")
 
     def test_invalid_call_envelopes_return_protocol_errors_before_dispatch(self):
         agent = Agent("--studio", {})

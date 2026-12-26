@@ -31,6 +31,8 @@ function perfReading(data) {
   if (!isRecord(data) || typeof data.target !== "string") return null;
   const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
   const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+  const processes = count(data.processes);
+  const mergeAny = count(data.ksm_merge_any_processes);
   return {
     target: data.target,
     session: Number.isSafeInteger(data.session) && data.session >= 0 ? data.session : null,
@@ -49,7 +51,8 @@ function perfReading(data) {
     swap: num(data.swap_pss_mib),
     gpu: num(data.gpu_helper_mib),
     sharedBy: count(data.gpu_shared_by),
-    processes: count(data.processes),
+    processes,
+    mergeAny: processes > 0 && mergeAny !== null && mergeAny <= processes ? mergeAny : null,
   };
 }
 function perfCpuText(pct) {
@@ -65,7 +68,12 @@ function perfMibText(mib) {
 function perfPageText(s) {
   let text = "";
   if (s.commit !== null) text += " · " + perfMibText(s.commit) + " private commit";
-  if (s.ksm !== null) text += " · " + perfMibText(s.ksm) + " KSM mappings (counted in full)";
+  if (s.ksm !== null) {
+    const size = s.ksm > 0 && s.ksm < 1 ? Math.round(s.ksm * 1024) + " KiB" : perfMibText(s.ksm);
+    text += " · " + size + " KSM mappings (counted in full)";
+  }
+  if (s.mergeAny !== null)
+    text += " · Process-wide KSM enabled for " + s.mergeAny + " of " + s.processes + " processes";
   if (s.swap !== null) text += " · " + perfMibText(s.swap) + " proportional swap";
   return text;
 }

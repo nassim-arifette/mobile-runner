@@ -262,7 +262,12 @@ impl X86Sim {
                 "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in {}s",
                 timeout.as_secs()
             );
-            let id = self.started.as_ref().and_then(|owned| owned.id.as_deref());
+            // A failed shared inventory may leave our individual transport
+            // connected. Recheck ownership before cleanup on any failed read.
+            let id = self.started.as_mut().and_then(|owned| {
+                owned.verify_stop = true;
+                owned.id.as_deref()
+            });
             let list = self
                 .client
                 .boot_phones(phone, id, remaining.min(RPC_TIMEOUT))?;
@@ -273,6 +278,15 @@ impl X86Sim {
             // Check the state under the phone lock. Farm jobs must never
             // attach, resume or install an app into someone else's session.
             if exclusive && matches!(phase, BootPhase::Initial) {
+                // Older launchers expose simulator runtimes only. The farm's
+                // memory reservation cannot cover a retail firmware boot.
+                ensure!(
+                    match device.get("kind") {
+                        Some(kind) => kind == "simulator",
+                        None => !self.client.supports_firmware(),
+                    },
+                    "farm requires an x86Sim simulator profile. Start retail firmware separately"
+                );
                 ensure!(
                     device["state"] == "off",
                     "farm requires a powered-off x86Sim device"

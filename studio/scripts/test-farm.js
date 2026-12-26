@@ -73,7 +73,9 @@ function paintFarmPhones(selected) {
   const box = $("farmPhones");
   box.replaceChildren();
   const phones = x86.inventory?.phones || [];
-  const available = phones.filter((d) => xUsable(d) && d.state === "off" && !d.paired_boot && !xCard(d.name));
+  const simulator = (d) => d.kind === undefined || d.kind === "simulator";
+  const available = phones.filter((d) =>
+    simulator(d) && xUsable(d) && d.state === "off" && !d.paired_boot && !xCard(d.name));
   for (const phone of available) {
     const input = xNode("input");
     input.type = "checkbox";
@@ -89,7 +91,8 @@ function paintFarmPhones(selected) {
   $("farmPhoneHint").textContent = (phones.some((d) => Object.hasOwn(d, "state")) && !available.length
     ? "No powered-off profiles available. " : "Choose powered-off test profiles. ") +
     "Apps and data stay on each profile." +
-    (phones.some((d) => d.paired_boot) ? " Pairs configured to start together are excluded." : "");
+    (phones.some((d) => d.paired_boot) ? " Pairs configured to start together are excluded." : "") +
+    (phones.some((d) => d.kind === "retail") ? " Retail firmware needs more memory. Start it separately in Devices." : "");
 }
 
 function farmPhones() {

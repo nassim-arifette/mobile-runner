@@ -1,10 +1,15 @@
-//! Share only the fork's device-session transport. Never pool discovery,
-//! Studio native calls, download, or a reconnect for verified cleanup.
-use super::{Installation, Mcp};
+//! Share only device-session transports. Never pool discovery, Studio
+//! native calls, downloads, or a reconnect for verified cleanup.
+use super::{inventory, Features, Installation, Mcp};
 use crate::{local_rpc::WeakRpc, proc};
 use anyhow::Result;
 use serde_json::Value;
-use std::{env, ffi::OsString, process::Command, sync::Mutex};
+use std::{
+    env,
+    ffi::OsString,
+    process::Command,
+    sync::{Arc, Mutex},
+};
 
 #[derive(PartialEq, Eq)]
 struct Launch {
@@ -34,8 +39,8 @@ struct Entry {
     launch: Launch,
     rpc: WeakRpc,
     version: Value,
-    exact_tap: bool,
-    wave2: bool,
+    features: Features,
+    inventory: Option<Arc<inventory::Reads>>,
 }
 
 fn lookup(entries: &mut Vec<Entry>, launch: &Launch, install: &Installation) -> Option<Mcp> {
@@ -48,9 +53,8 @@ fn lookup(entries: &mut Vec<Entry>, launch: &Launch, install: &Installation) -> 
                 rpc: e.rpc.upgrade()?,
                 install: install.clone(),
                 version: e.version.clone(),
-                exact_tap: e.exact_tap,
-                wave2: e.wave2,
-                single_status: true,
+                features: e.features,
+                inventory: e.inventory.clone(),
                 preview: None,
             })
         })
@@ -73,8 +77,8 @@ pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Res
         return Ok(client);
     }
     // Never hold the pool lock during startup, shutdown or any RPC.
-    let fresh = Mcp::initialize(install, cmd)?;
-    if !fresh.single_status {
+    let mut fresh = Mcp::initialize(install, cmd)?;
+    if !fresh.features.shareable() {
         return Ok(fresh);
     }
     // Two simultaneous starts may both have initialized a process. Register
@@ -84,12 +88,15 @@ pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Res
         return Ok(client);
     }
     if let Some(rpc) = fresh.rpc.downgrade() {
+        if fresh.features.stock_021 {
+            fresh.inventory = Some(Arc::default());
+        }
         entries.push(Entry {
             launch,
             rpc,
             version: fresh.version.clone(),
-            exact_tap: fresh.exact_tap,
-            wave2: fresh.wave2,
+            features: fresh.features,
+            inventory: fresh.inventory.clone(),
         });
     }
     Ok(fresh)
@@ -98,6 +105,37 @@ pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_sharing_is_limited_to_reviewed_servers_and_grants_no_fork_tools() {
+        use serde_json::json;
+        let hello = json!({
+            "serverInfo":{"name":"x86sim","version":"0.21.0"},
+            "protocolVersion":"2025-06-18",
+            "capabilities":{"tools":{}, "prompts":{}, "resources":{}},
+        });
+        let official = Features::from_hello(&hello);
+        assert!(official.stock_021 && official.shareable());
+        assert!(!official.exact_tap && !official.wave2 && !official.single_status);
+        for (field, value) in [
+            ("/serverInfo/name", json!("other")),
+            ("/serverInfo/version", json!("0.21.1")),
+            ("/serverInfo/version", json!("0.18.0")),
+            ("/protocolVersion", Value::Null),
+            ("/capabilities/resources", Value::Null),
+        ] {
+            let mut other = hello.clone();
+            *other.pointer_mut(field).unwrap() = value;
+            assert!(!Features::from_hello(&other).shareable());
+        }
+        let mut fork = hello;
+        fork["capabilities"]["experimental"] = json!({"mobileRunnerWave2":true});
+        assert!(!Features::from_hello(&fork).shareable());
+        fork["capabilities"]["experimental"]["mobileRunnerM2"] = json!(true);
+        let extended = Features::from_hello(&fork);
+        assert!(extended.shareable() && extended.single_status && extended.wave2);
+        assert!(!extended.stock_021);
+    }
 
     #[test]
     fn pool_key_separates_settings_distros_and_launchers() {

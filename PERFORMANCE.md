@@ -330,6 +330,36 @@ their counters and the controls must still report no package. The results list
 `repeat` and, with both options, `restore_original`. These timings exclude
 the independent process, package and counter checks.
 
+### Adding recipients during a live test
+
+Four disposable Quick Boot devices stayed awake on the 16,017 MiB Windows
+host. Each round sent the same 33,575,309-byte APK once with the package
+check enabled. The devices joined in order 4, 1, 3, 2. Only the new device
+installed the file and received taps. ADB checked the package list and the
+original process IDs. MCP checked SHA-256, app status and each visible count.
+All counters remained independent. The last upload to just 2 and 4 left
+the app running on 1 and 3 as well.
+
+| Android | First four uploads, seconds | Unchanged pair, seconds | Private RAM before → after trim and reuse, MiB | Private commit before → after, MiB |
+|---|---|---:|---|---|
+| 11, 512 MiB | 3.128 / 3.709 / 2.413 / 2.953 | 0.331 | 1,510 → 737 | 3,748 → 3,748 |
+| 15, 640 MiB | 5.406 / 2.046 / 1.963 / 2.167 | 0.300 | 1,785 → 1,064 | 4,035 → 4,035 |
+
+For both systems, counters in device order went from 5, 9, 7, 3 to
+15, 19, 17, 13 after a group trim, a six-second pause and ten more taps
+per app. Private RAM and commit cover all four emulator process trees.
+These are individual runs. The drop in resident memory does not create
+the same amount of commit headroom. It cannot be attributed to APK sharing.
+
+A separate Edge test used the first 2, then 3, then 2 of four devices on
+each OS. The three clicks produced three uploads, with 2, 1 and 0 installs.
+Studio verified the three running builds and reported no app on device 4.
+Two initial Android 15 runs ended during independent ADB verification.
+The complete Android 15 run needed seven extra read attempts. The benchmark
+counts these in `adb_read_retries`. Only the package list and counter PID
+queries can wait for a transient loss of the same emulator. The guest
+selection, file uploads, launches and gestures never repeat for this reason.
+
 ### Restored devices under load
 
 All measurements below used disposable AOSP test images on the same

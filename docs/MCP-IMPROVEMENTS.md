@@ -102,6 +102,7 @@ For new devices, omit `sessions` and give one recipe per target in `farm.devices
 
 - A valid plan returns `ok` even if an individual `fits_now` is false or unknown. Each estimate is per job. It does not reserve RAM or check runtime availability. Discover Android templates with `devices` and power state with `list_x86sim` using `{"live":true}`. Live discovery can start WSL. The runner rechecks iOS power under the device lock.
 - `fits_now` checks each boot independently. `fits_live_group` estimates which jobs fit together in target order, allowing `retained_mib` for each already running guest. The runner rechecks the host before each actual start. A live group can be smaller if other applications need RAM.
+- In Studio, **Wait for RAM** lets a live group of two or more devices wait 4 s (default), 15 s, 30 s or 60 s in total between starts. Choose **Don’t wait** for an immediate admission decision. This setting leaves the memory reserve in place. It does not apply to a single device or a saved test.
 - A live group shares one `pressure_wait_ms` budget (0–60000 ms, default 4000). Between boots, a temporary shortfall can delay the next start only when the original group estimate fits. `pressure_holds` counts delayed targets and `pressure_waited_ms` reports scheduled delays. No boot is replayed. A separate reserve check before publishing a device can still release the new device.
 - Set `plan_only` to false to start. `keep_running` requires empty steps, width one, and no evidence or snapshot. Use `farm.started` and the successful rows with `session` and `kept_awake` as the live inventory. Stop each when finished. During startup, wait for the group reply before acting on rows with `farm_reserved`.
 - For temporary workers, omit both flags and provide steps. The runner validates all recipes and steps, starts workers one at a time, overlaps tests up to the requested width, then stops each guest. Read `boot_ms`, `stop_ms`, `farm.duration_ms` and `farm.peak_active`. Android always uses a disposable copy. x86Sim needs a unique powered-off profile and its writes persist.
@@ -158,7 +159,13 @@ For a selection of at least two x86Sim devices on Windows, `accounting.translate
 
 Linux and WSL may also report `performance.ksm_mapped_mib` and `performance.swap_pss_mib`. Each field requires coverage of the entire measured process tree. KSM counts merged mappings at their full size, including duplicates within a device. Swap PSS apportions swapped pages separately. Keep both out of the resident total. A missing field means unavailable.
 
+### Install on exactly the chosen copies
+
 For one local APK on two selected live devices, supply the path once. Leave the other targets out. Use an IPA compatible with the target engine for iOS.
+
+To select by count, choose the first N eligible rows in the intended order and keep the returned target and session pairs. Reuse those pairs for every check. If a target is replaced, stop and refresh the selection. Never substitute another device just to reach N. To verify the distribution, check `app_status` on all recipients and at least one unselected control before and after the install. An existing app on a control should remain unchanged.
+
+For a reproducible Android test, use the [farm benchmark](../PERFORMANCE.md) with `--copies 4 --recipients 3` or `--copies 4 --select 3 1 4`. These are benchmark options. The MCP request below uses explicit session pins.
 
 ```json
 {

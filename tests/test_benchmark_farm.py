@@ -1,4 +1,4 @@
-"""Exercise the repeat-install checks without an emulator."""
+"""Exercise farm selection, memory trims and repeat installs without an emulator."""
 import json
 from pathlib import Path
 import sys
@@ -6,11 +6,162 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 # protocol.py consumes the executable argument on import. Do not change
 # unittest's arguments or the binary used by other protocol tests.
 with patch.dict(sys.modules), patch.object(sys, "argv", ["test", __file__]):
     import benchmark_farm as bench
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.live = [
+            {"target": f"copy-{i}", "session": 70 + i, "can_trim_memory": True, "paused": False}
+            for i in range(1, 5)
+        ]
+        self.names = [row["target"] for row in self.live]
+
+    def test_live_wait_and_reserve_are_independent_and_checked_before_boot(self):
+        args = SimpleNamespace(quick_boot=True, trim_after_boot=True, avd="ATD λ",
+                               reserve=768, pressure_wait_ms=None)
+        recipe = bench.live_recipe(self.names, args)
+        self.assertNotIn("pressure_wait_ms", recipe)
+        self.assertTrue(recipe["trim_after_boot"])
+        for wait in (0, 15000, 60000):
+            args.pressure_wait_ms = wait
+            self.assertEqual(bench.live_recipe(self.names, args), {**recipe, "pressure_wait_ms": wait})
+        for reserve, wait in ((768, -1), (768, 60001), (-1, 0), (1048577, 0)):
+            args.reserve, args.pressure_wait_ms = reserve, wait
+            with self.assertRaisesRegex(RuntimeError, "Invalid"):
+                bench.live_recipe(self.names, args)
+
+    def test_validate_fixture_builds_before_starting_any_emulator(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            original = path / "A λ.apk"
+            changed = path / "B λ.apk"
+
+            def fixture(name, manifest, payload):
+                with ZipFile(name, "w") as archive:
+                    archive.writestr("AndroidManifest.xml", manifest)
+                    archive.writestr("classes.dex", payload)
+
+            fixture(original, b"counter", b"v1")
+            fixture(changed, b"another", b"v2")
+            args = SimpleNamespace(copies=3, recipients=2, select=None, apk=original, variant=changed)
+            with patch.object(bench, "Agent") as agent, self.assertRaisesRegex(RuntimeError, "manifests"):
+                bench.benchmark(args)
+            agent.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "must differ"):
+                bench.validate_builds(original, original)
+            fixture(changed, b"counter", b"v2")
+            self.assertEqual(bench.validate_builds(original, changed),
+                             (bench.file_digest(original), bench.file_digest(changed)))
+
+    def test_variant_goes_to_last_explicit_position_only(self):
+        chosen = [self.live[i] for i in (3, 0, 2)]
+        args = SimpleNamespace(variant=Path("v2.apk"), adb="adb")
+        receipt = {"apk_sha256": "b", "results": [{"target": "copy-3", "ok": True}]}
+
+        def status(agent, name, **request):
+            self.assertEqual(name, "app_status")
+            row = self.live[self.names.index(request["target"])]
+            self.assertEqual(row["session"], request["session"])
+            if row not in chosen:
+                return {"installed": False}
+            digest = "b" if row == chosen[-1] else "a"
+            return {"installed": True, "apk_matches": request["verify_apk_sha256"] == digest}
+
+        with patch.object(bench, "tool", status), patch.object(bench, "send_apk", return_value=receipt) as send, \
+                patch.object(bench, "installed", lambda adb, row: row in chosen):
+            builds = bench.verify_variant(None, "local", self.live, args, selected=chosen, digests=("a", "b"))
+        send.assert_called_once_with("local", args.variant, [self.live[2]])
+        self.assertEqual(list(builds.values()), ["A", "absent", "B", "A"])
+
+    def test_one_recipient_uses_no_empty_step_filters(self):
+        chosen = self.live[2:3]
+
+        def run(agent, name, **request):
+            self.assertEqual(name, "run_matrix")
+            self.assertEqual(request["sessions"], {"copy-3": 73})
+            for step in request["steps"]:
+                self.assertNotEqual(step.get("only"), [])
+            return {"results": [{"target": "copy-3", "ok": True,
+                                 "snapshot": {"elements": [{"label": "Count 11"}]}}]}
+
+        with patch.object(bench, "tool", run):
+            checks = bench.exercise(None, self.live, 1, selected=chosen)
+        self.assertEqual(checks["isolated_counts"], [1])
+        self.assertEqual(checks["verified_per_selection"], 11)
+
+    def test_choice_before_boot_preserves_order_and_never_promotes_a_control(self):
+        self.assertEqual(bench.recipients(self.live), [self.live[0], self.live[-1]])
+        for count in (1, len(self.names)):
+            all_requested = bench.requested_recipients(self.names[:count], first=count)
+            self.assertEqual(bench.recipients(self.live[:count], all_requested), self.live[:count])
+        requested = bench.requested_recipients(self.names, first=3)
+        self.assertEqual(bench.recipients(self.live, requested), self.live[:3])
+        requested = bench.requested_recipients(self.names, positions=[3, 1, 4])
+        self.assertEqual(bench.recipients(self.live, requested), [self.live[i] for i in (2, 0, 3)])
+        with self.assertRaisesRegex(RuntimeError, "No APK was sent"):
+            bench.recipients([self.live[i] for i in (0, 1, 3)], requested)
+
+    def test_invalid_requests_are_rejected_before_launch(self):
+        for first, positions in ((0, None), (5, None), (1, [1]), (None, []),
+                                 (None, [1, 1]), (None, [0]), (None, [5])):
+            with self.subTest(first=first, positions=positions), self.assertRaises(RuntimeError):
+                bench.requested_recipients(self.names, first, positions)
+
+    def test_trim_requires_an_active_job_and_complete_memory_readings(self):
+        group = self.live[:2]
+        with patch.object(bench, "tool") as call, patch.object(bench, "measure_group") as measure:
+            group[-1]["paused"] = True
+            with self.assertRaisesRegex(RuntimeError, "active Windows"):
+                bench.trim_selected(None, group)
+            measure.assert_not_called()
+            group[-1]["paused"] = False
+            measure.return_value = {"copy-1": {"state": "ready", "private_commit_mib": 100},
+                                    "copy-2": {"state": "ready"}}
+            with self.assertRaisesRegex(RuntimeError, "Missing Windows"):
+                bench.trim_selected(None, group)
+            call.assert_not_called()
+
+    def test_trim_follows_one_warm_round_and_skips_the_control(self):
+        selected = [self.live[i] for i in (1, 3, 0)]
+        pins = {row["target"]: row["session"] for row in selected}
+        counters = dict.fromkeys(pins, 0)
+        trimmed = []
+
+        def simulate(agent, name, **args):
+            if name == "android_action":
+                target = args["target"]
+                self.assertEqual(args, {"target": target, "session": pins[target], "action": "trim_memory"})
+                self.assertEqual(counters, dict.fromkeys(pins, 11))
+                trimmed.append(target)
+                return {"action": "trim_memory"}
+            self.assertEqual(name, "run_matrix")
+            self.assertEqual(args["sessions"], pins)
+            self.assertEqual(args["targets"], list(pins))
+            for step in args["steps"]:
+                for target in step.get("only", pins):
+                    if step["name"] == "launch":
+                        continue
+                    self.assertEqual(step["arguments"]["label"], f"Count {counters[target]}")
+                    if step["name"] == "tap_element":
+                        counters[target] += 1
+            return {"results": [
+                {"target": target, "ok": True, "snapshot": {"elements": [{"label": f"Count {n}"}]}}
+                for target, n in counters.items()
+            ]}
+
+        baseline = {t: {"state": "ready", "private_commit_mib": 700} for t in pins}
+        with patch.object(bench, "tool", simulate), patch.object(bench, "measure_group", return_value=baseline):
+            result = bench.exercise(None, self.live, 2, selected=selected, trim_after_warmup=True)
+        self.assertEqual(result["isolated_counts"], [1, 0, 0])
+        self.assertEqual(trimmed, list(pins))
+        self.assertEqual(counters, dict.fromkeys(pins, 21))
+        self.assertEqual(result["trim_after_warmup"]["before"], baseline)
 
 
 class RepeatInstallTests(unittest.TestCase):

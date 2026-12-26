@@ -14,6 +14,61 @@ with patch.dict(sys.modules), patch.object(sys, "argv", ["test", __file__]):
     import benchmark_farm as bench
 
 
+class AdbObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.row = {"serial": "emulator-5554", "target": "client λ"}
+
+    @staticmethod
+    def failure(error, stdout=""):
+        return bench.subprocess.CalledProcessError(1, ["adb"], output=stdout, stderr=error)
+
+    def test_only_the_two_read_only_commands_can_wait_for_the_same_device(self):
+        absent = self.failure("adb.exe: device 'emulator-5554' not found\r\n")
+        offline = self.failure("error: device offline")
+        with patch.object(bench.subprocess, "check_output", side_effect=[
+                absent, "package:" + bench.PACKAGE, offline, "713\n"]) as adb, \
+                patch.object(bench.time, "sleep") as pause:
+            self.assertTrue(bench.installed("adb", self.row))
+            self.assertEqual(bench.counter_pid("adb", self.row), "713")
+            self.assertEqual(pause.call_count, 2)
+            self.assertEqual(self.row["adb_read_retries"], 2)
+            for i in [0, 2]:
+                first, second = adb.call_args_list[i:i+2]
+                self.assertEqual(first.args, second.args)
+                self.assertEqual(first.args[0][:4], ["adb", "-s", self.row["serial"], "shell"])
+                self.assertLessEqual(second.kwargs["timeout"], first.kwargs["timeout"])
+                self.assertLessEqual(first.kwargs["timeout"], 35)
+            with self.assertRaisesRegex(RuntimeError, "observations"):
+                bench.emulator_query("adb", self.row, "input", "tap", "4", "5")
+            for serial in ("USB-λ", "emulator-", "emulator-工", "emulator-0", "emulator-65536"):
+                with self.assertRaisesRegex(RuntimeError, "physical device"):
+                    bench.installed("adb", {"serial": serial})
+            self.assertEqual(adb.call_count, 4)
+
+    def test_do_not_retry_another_serial_partial_output_or_missing_counter(self):
+        for exc in (self.failure("adb: device 'emulator-5556' not found"),
+                    self.failure("adb: device offline", "partial"),
+                    self.failure("permission denied"), self.failure("")):
+            with patch.object(bench.subprocess, "check_output", side_effect=exc) as adb:
+                with self.assertRaisesRegex(RuntimeError, "No counter process"):
+                    bench.counter_pid("adb", self.row)
+                self.assertEqual(adb.call_count, 1)
+
+    def test_ongoing_adb_loss_has_an_attempt_and_a_time_limit(self):
+        problem = self.failure("adb: error: device offline")
+        with patch.object(bench.subprocess, "check_output", side_effect=problem) as adb, \
+                patch.object(bench.time, "sleep") as pause:
+            with self.assertRaises(bench.subprocess.CalledProcessError):
+                bench.installed("adb", self.row)
+            self.assertEqual(adb.call_count, 6)
+            self.assertEqual(pause.call_count, 5)
+            with patch.object(bench.time, "monotonic", side_effect=[100, 100, 134.9]):
+                with self.assertRaises(bench.subprocess.CalledProcessError):
+                    bench.installed("adb", self.row)
+            self.assertEqual(adb.call_count, 7)
+            self.assertEqual(pause.call_count, 5)
+
+
 class SelectionTests(unittest.TestCase):
     def setUp(self):
         self.live = [

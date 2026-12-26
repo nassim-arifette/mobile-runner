@@ -1,5 +1,6 @@
 //! Local ADB smart sockets and the SDK fallback for unsupported transports.
 
+mod observation;
 mod reader;
 
 use super::{valid_name, Android};

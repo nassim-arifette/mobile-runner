@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 import json
 import math
+import re
 import statistics
 import subprocess
 import time
@@ -154,9 +155,29 @@ def checked_group(report, requested):
 
 
 def emulator_query(adb, session, *command):
+    """Retry only the two independent read-only checks on a disappearing transport."""
     serial = session["serial"]
-    require(serial and serial.startswith("emulator-"), "Refusing to query a physical device")
-    return subprocess.check_output([adb, "-s", serial, "shell", *command], text=True, timeout=35)
+    require(isinstance(serial, str) and re.fullmatch(r"emulator-[0-9]{1,5}", serial)
+            and 0 < int(serial[9:]) < 65536, "Refusing to query a physical device")
+    require(command in (("pidof", PACKAGE), ("pm", "list", "packages", "--user", "0", PACKAGE)),
+            "Only counter package and process observations are allowed")
+    args = [adb, "-s", serial, "shell", *command]
+    deadline = time.monotonic() + 35
+    delays = iter((0.15, 0.3, 0.6, 1, 1))
+    transient = re.compile(r"(?:adb(?:\.exe)?: )?(?:error: )?device (?:offline|'" + serial + r"' not found)")
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(args, 35)
+        try:
+            return subprocess.check_output(args, stderr=subprocess.PIPE, text=True, timeout=remaining)
+        except subprocess.CalledProcessError as exc:
+            delay = next(delays, None)
+            if (delay is None or time.monotonic() + delay >= deadline
+                    or exc.stdout or not transient.fullmatch((exc.stderr or "").strip())):
+                raise
+            session["adb_read_retries"] = session.get("adb_read_retries", 0) + 1
+            time.sleep(delay)
 
 
 def installed(adb, session):
@@ -466,6 +487,7 @@ def benchmark(args):
                 if args.check_reinstall:
                     result["restore_original"] = verify_repeat(
                         agent, url, live, args, final, selected=selected, changed=True)
+            result["adb_read_retries"] = sum(row.get("adb_read_retries", 0) for row in live)
         finally:
             for name, session in reversed(owned.items()):
                 tool(agent, "stop", target=name, session=session)

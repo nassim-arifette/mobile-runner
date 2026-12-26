@@ -8,7 +8,7 @@ use std::time::Duration;
 const SEPARATOR: &str = "==MR_END_LIST==";
 
 impl Android {
-    pub fn app_status(&self, id: &str, expected: Option<&str>) -> Result<Value> {
+    pub fn app_status(&mut self, id: &str, expected: Option<&str>) -> Result<Value> {
         // Both commands accept filters. Require one literal package name,
         // with no shell syntax, option prefixes, numeric PID or empty filters.
         if !valid_package(id) {
@@ -26,10 +26,10 @@ impl Android {
         }
         // --local asks the system for memory without calling into the app.
         let cmd = format!("cmd package list packages --user current {id} && echo {SEPARATOR} && dumpsys meminfo -s --local {id}");
-        let bytes = self.execute(
-            &["shell", &cmd],
-            self.adb_timeout().min(Duration::from_secs(12)),
-        )?;
+        let timeout = self.adb_timeout().min(Duration::from_secs(12));
+        let bytes = self.observe_adb(timeout, |device, left| {
+            device.execute(&["shell", &cmd], left)
+        })?;
         let mut out = status(std::str::from_utf8(&bytes)?, id)?;
         if let Some(expected) = expected.filter(|_| out["installed"] == true) {
             if let Some(matches) = self.compare_apk(id, expected) {
@@ -39,7 +39,7 @@ impl Android {
         Ok(out)
     }
 
-    pub(crate) fn compare_apk(&self, id: &str, expected: &str) -> Option<bool> {
+    pub(crate) fn compare_apk(&mut self, id: &str, expected: &str) -> Option<bool> {
         if !valid_package(id) || !valid_digest(expected) || self.paused {
             return None;
         }
@@ -58,11 +58,11 @@ d=$(sha256sum < "${{p#package:}}") || exit 1
 q=$(cmd package path --user current {id}) || exit 1
 [ "$p" = "$q" ] && printf '%s\n' "$d""#
         );
+        let timeout = self.adb_timeout().min(Duration::from_secs(30));
         let bytes = self
-            .execute(
-                &["shell", &script],
-                self.adb_timeout().min(Duration::from_secs(30)),
-            )
+            .observe_adb(timeout, |device, left| {
+                device.execute(&["shell", &script], left)
+            })
             .ok()?;
         compare_output(std::str::from_utf8(&bytes).ok()?, expected)
     }

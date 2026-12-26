@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, Weak,
     },
     time::{Duration, Instant},
 };
@@ -55,7 +55,9 @@ struct Batch {
 #[derive(Default)]
 struct State {
     active: bool,
-    pending: Option<Arc<Batch>>,
+    // Only waiting readers keep a batch alive. If the last one times out,
+    // the next caller must open its own gathering window.
+    pending: Weak<Batch>,
 }
 
 #[derive(Default)]
@@ -73,15 +75,14 @@ impl Reads {
         let start = Instant::now();
         let deadline = start + timeout;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let batch = state
-            .pending
-            .get_or_insert_with(|| {
-                Arc::new(Batch {
-                    dispatch: start + GATHER.min(timeout / 4),
-                    reply: OnceLock::new(),
-                })
-            })
-            .clone();
+        let batch = state.pending.upgrade().unwrap_or_else(|| {
+            let new = Arc::new(Batch {
+                dispatch: start + GATHER.min(timeout / 4),
+                reply: OnceLock::new(),
+            });
+            state.pending = Arc::downgrade(&new);
+            new
+        });
         loop {
             let now = Instant::now();
             ensure!(now < deadline, "x86Sim status deadline exceeded");
@@ -91,7 +92,7 @@ impl Reads {
             if !state.active && now >= batch.dispatch {
                 // Seal this batch before releasing the lock. The RPC runs
                 // without the lock, so the next group can form while we wait.
-                state.pending = None;
+                state.pending = Weak::new();
                 state.active = true;
                 drop(state);
                 let result = send(deadline - now).map(Snapshot::new);
@@ -186,19 +187,19 @@ mod tests {
                     // pending batch, independent of host scheduling speed.
                     let start = Instant::now();
                     loop {
-                        let joined = reads
-                            .state
-                            .lock()
-                            .unwrap()
-                            .pending
-                            .as_ref()
-                            .is_some_and(|p| Arc::strong_count(p) == next.len() + 1);
+                        let joined =
+                            reads.state.lock().unwrap().pending.strong_count() == next.len();
                         if joined {
                             break;
                         }
                         assert!(start.elapsed() < LIMIT);
                         thread::yield_now();
                     }
+                    // A shorter deadline must not detach the four live readers.
+                    let batch = reads.state.lock().unwrap().pending.clone();
+                    let impatient = reads.read(Duration::from_millis(1), |_| unreachable!());
+                    assert!(impatient.unwrap_err().to_string().contains("deadline"));
+                    assert!(batch.ptr_eq(&reads.state.lock().unwrap().pending));
                     Ok(json!("off"))
                 })
                 .unwrap();
@@ -211,7 +212,7 @@ mod tests {
             assert!(replies.iter().all(|r| Arc::ptr_eq(r, &replies[0])));
         });
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(reads.state.lock().unwrap().pending.is_none());
+        assert!(reads.state.lock().unwrap().pending.upgrade().is_none());
     }
 
     #[test]
@@ -220,6 +221,7 @@ mod tests {
         let failure = reads.read(LIMIT, |_| {
             let waiting = reads.read(Duration::from_millis(1), |_| unreachable!());
             assert!(waiting.unwrap_err().to_string().contains("deadline"));
+            assert!(reads.state.lock().unwrap().pending.upgrade().is_none());
             anyhow::bail!("inventory refused")
         });
         assert!(failure
@@ -228,7 +230,7 @@ mod tests {
             .contains("inventory refused"));
         let fresh = reads
             .read(LIMIT, |left| {
-                assert!(left > Duration::ZERO && left < LIMIT);
+                assert!(left > Duration::ZERO && left <= LIMIT - GATHER);
                 Ok(json!("fresh"))
             })
             .unwrap();

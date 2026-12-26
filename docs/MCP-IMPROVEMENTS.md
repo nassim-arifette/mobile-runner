@@ -111,6 +111,31 @@ To check the cost of selected live sessions, pass their current session numbers 
 {"name":"sessions","arguments":{"measure":{"pixel-a":1,"pixel-b":2}}}
 ```
 
+**Optional startup trim for a live Windows group.** Use `farm.trim_after_boot` with `keep_running` on a prepared Android 11 or Android 15 AOSP ATD. Every copy must use the same template, the preset RAM (512 or 640 MiB), software graphics, two cores, a 30% display and Vulkan off. The compact settings below supply these defaults. Use this for small, known apps. The first actions can take longer and heavier workloads can grow beyond the estimate.
+
+```json
+{
+  "name": "run_matrix",
+  "arguments": {
+    "targets": ["copy-a", "copy-b"],
+    "steps": [],
+    "parallelism": 1,
+    "farm": {
+      "keep_running": true,
+      "plan_only": true,
+      "trim_after_boot": true,
+      "reserve_mib": 768,
+      "devices": {
+        "copy-a": {"avd": "MobileRunnerShared30", "options": {"compact": true, "quick_boot": true}},
+        "copy-b": {"avd": "MobileRunnerShared30", "options": {"compact": true, "quick_boot": true}}
+      }
+    }
+  }
+}
+```
+
+Check `fits_live_group`, `farm.commit_available_mib` and `farm.commit_per_copy_mib`. The preview assumes the snapshot will restore. Set `plan_only` to false to start. Successful rows report `trimmed_after_boot` and the actual allowance in `retained_mib`. A copy that cannot be verified or trimmed keeps the normal allowance. `farm.trimmed` counts successful trims. The runner keeps the full startup estimate against Windows commit for every live guest. Verify the app under load before increasing the group size.
+
 For a live Android emulator with `can_trim_memory: true`, use one Windows working set trim after the app has warmed up. Pin the session and check its `android_action` list first. This operation accepts no value, PID or nested arguments. It rejects paused devices without waking them.
 
 ```json

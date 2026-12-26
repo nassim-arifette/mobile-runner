@@ -318,6 +318,51 @@ result is a tested high point for this counter workload. Leave additional
 headroom for browsers, heavier apps and repeat runs. A queued matrix row
 does not count as another live device.
 
+### A prepared app and opt-in startup trims
+
+We ran two Android 11 tests per delivery method on the same host with
+five live 512 MiB AOSP ATDs, two setup workers and 110 verified taps each.
+The same APK was either installed once in a dedicated writable template
+before the trials or sent in one group upload after each clean restore.
+The test verified every installed APK and compared the SHA-256 digests of
+the source RAM image and userdata overlay before and after the group.
+The SDK rewrote snapshot metadata on restore. The payloads stayed identical.
+
+| Median for five live copies | Delivery and first ten taps each | Private MiB after reuse | Final commit MiB |
+| --- | ---: | ---: | ---: |
+| Clean template and one upload | 17.226 s | 875.4 | 4,698.0 |
+| Template with the app installed | 5.578 s | 777.3 | 4,385.9 |
+
+These timings exclude preparing the template, booting, hashing and
+instrumentation. They include launching the app. Each group received one
+explicit working set trim after the first ten taps. Different templates
+can keep different system pages resident. The gap cannot be attributed
+solely to the installed APK. The result applies to this small test app.
+
+The following separate pilot requested eleven copies of the prepared
+template from the same runner build, with a 768 MiB reserve, one serial
+boot at a time and no additional trim after launching the app. Each
+admitted device completed 100 actions, stayed live for 30 idle seconds
+and passed ten more actions. The last batch used up to eight workers.
+
+| Android 11 pilot | Initial free MiB | Live | Final private MiB | Final commit MiB | Final ten taps per device |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary live group | 5,357 | 6 | 2,788.1 | 5,261.9 | 1.156 s |
+| Trim after each restore | 5,483 | 10 | 2,493.7 | 8,781.3 | 2.267 s |
+
+These are single observations from the initial implementation. The
+subsequent version checks the exact process handle that maps the file
+throughout the trim. Trimming a launcher alone cannot lower the estimate.
+The setting defaults to off. Windows can fault pages back in and the
+larger group uses more commit. A heavier workload may need fewer copies.
+
+The live preview still requires the regular boot estimate before each
+start. Only a verified restore and successful trim reduce the retained
+physical estimate to 320 MiB for Android 11 or 384 MiB for Android 15.
+Both are workload estimates. The initial Windows commit budget charges
+the full 1,152 or 1,280 MiB per live copy respectively. Current headroom
+is checked again between starts. See [the Studio steps](docs/GUIDE.md#trim-windows-copies-at-startup).
+
 ### What the copies actually share
 
 Three Android 11 copies restored one 512 MiB image. Studio sent the APK

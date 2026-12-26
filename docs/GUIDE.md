@@ -123,6 +123,14 @@ For repeated tests of one build, you can install the test APK on a separate writ
 
 When restoring several disposable copies, ADB can disconnect an earlier copy’s instrumentation reader. On Quick Boot, Mobile Runner can reconnect it once per request. A later interruption can be handled on a later request. The runner checks that it owns the emulator and the installed reader still matches the original APK. A lost connection during a snapshot or an exact-label wait can trigger one new read within the remaining time. It never resends an input after a lost reply. If delivery is uncertain, check the current screen before acting again.
 
+### Trim Windows copies at startup
+
+In **Device farm**, select one prepared Android 11 or 15 AOSP ATD, **Compact · Quick Boot** and the preset settings. With no x86Sim devices selected, Windows shows **Trim each copy after boot**. Use it for small, measured workloads. The option starts unchecked and applies only to **Check capacity** and **Start live group**. Changing to an incompatible configuration clears the check.
+
+The live preview allows 320 MiB of resident RAM for each earlier Android 11 copy or 384 MiB for Android 15. Every boot still needs its full startup allowance and the requested host reserve. The group also budgets 1,152 or 1,280 MiB of Windows commit per copy, respectively. If the runner cannot verify that the expected RAM file is mapped and trim the owned job, that copy keeps the usual 640 or 768 MiB resident allowance. Studio reports how many copies were trimmed. A trim can slow down the next actions and the working sets can grow again.
+
+Verify your own app before increasing the group size. Use **Measure selected devices** after opening it and after repeating representative actions. Reduce the count or increase **RAM to keep free** if interactions slow down or commit headroom gets tight.
+
 ### Trim memory on running Windows emulators
 
 Use **Run test → Live sessions** and check only the managed Android emulators you want to keep active. Open the app and exercise its main screen first.

@@ -6,6 +6,7 @@ pub(super) mod snapshot;
 use super::{ProcessSample, Resident};
 pub(super) use snapshot::Snapshot;
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     mem::size_of,
@@ -69,7 +70,7 @@ struct Counters {
     resident: Option<Resident>,
 }
 
-fn counters(pid: u32) -> Option<Counters> {
+fn counters(pid: u32, scratch: &mut Vec<usize>) -> Option<Counters> {
     let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
     // QueryWorkingSet requires VM_READ, even for page flags alone. Retain
     // the original counters on systems that only grant limited access.
@@ -116,28 +117,53 @@ fn counters(pid: u32) -> Option<Counters> {
         working_set: mem.WorkingSetSize,
         private_commit: mem.PrivateUsage,
         resident: if extended {
-            sharing::measure(h, mem.WorkingSetSize)
+            sharing::measure(h, mem.WorkingSetSize, scratch)
         } else {
             None
         },
     })
 }
 
-pub(super) fn measure(pid: u32) -> Option<ProcessSample> {
-    if pid == 0 {
-        return None;
+/// Use one process tree and one creation cutoff for a whole selection.
+/// A batch lives for one call. Cached samples and non-process devices do
+/// not need to enumerate any processes.
+#[derive(Default)]
+pub(super) struct Batch {
+    tree: OnceCell<Option<(Children, u64)>>,
+    scratch: Vec<usize>,
+}
+
+impl Batch {
+    pub(super) fn measure(&mut self, pid: u32) -> Option<ProcessSample> {
+        if pid == 0 {
+            return None;
+        }
+        let (tree, before) = self
+            .tree
+            .get_or_init(|| {
+                let mut cutoff = FILETIME::default();
+                // SAFETY: cutoff points to writable FILETIME storage.
+                unsafe { GetSystemTimeAsFileTime(&mut cutoff) };
+                Some((children()?, ticks(cutoff)))
+            })
+            .as_ref()?;
+        collect(pid, tree, *before, |id| counters(id, &mut self.scratch))
     }
-    let mut before = FILETIME::default();
-    // SAFETY: before points to writable FILETIME storage.
-    unsafe { GetSystemTimeAsFileTime(&mut before) };
-    collect(pid, &children()?, ticks(before), counters)
+
+    pub(super) fn complete(self, sources: &[&super::Source], readings: &mut [super::Reading]) {
+        snapshot::complete(sources, readings, self.scratch);
+    }
+}
+
+pub(super) fn measure(pid: u32) -> Option<ProcessSample> {
+    Batch::default().measure(pid)
 }
 
 fn collect(
     root: u32,
     children: &Children,
     before: u64,
-    read: impl Fn(u32) -> Option<Counters>,
+    mut read: impl FnMut(u32) -> Option<Counters>,
 ) -> Option<ProcessSample> {
     let mut pending = vec![(root, 0)];
     let mut members = BTreeMap::new();
@@ -203,8 +229,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sample_batch_uses_one_cutoff_and_does_not_cache_between_requests() {
+        let mut batch = Batch::default();
+        assert!(batch.measure(0).is_none());
+        assert!(batch.tree.get().is_none());
+        let pid = std::process::id();
+        assert!(batch.measure(pid).is_some());
+        let first = batch.tree.get().unwrap().as_ref().unwrap().1;
+        assert!(batch.measure(pid).is_some());
+        assert_eq!(batch.tree.get().unwrap().as_ref().unwrap().1, first);
+        assert!(Batch::default().tree.get().is_none());
+    }
+
+    #[test]
     fn reads_current_process_with_limited_rights() {
-        let current = counters(std::process::id()).unwrap();
+        let current = counters(std::process::id(), &mut Vec::new()).unwrap();
         assert!(current.created > 0);
         assert!(current.working_set > 0);
         assert!(current.private_commit > 0);

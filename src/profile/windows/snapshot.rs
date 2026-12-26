@@ -9,7 +9,8 @@ use std::{
     mem::size_of,
     os::windows::io::{AsRawHandle, OwnedHandle},
     path::{Path, PathBuf},
-    sync::Weak,
+    sync::{Mutex, Weak},
+    thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -43,20 +44,20 @@ impl Snapshot {
         }
     }
 
-    fn pages(&self, image: &Image, deadline: Instant) -> Option<Pages> {
+    fn scan(&self, image: &Image, deadline: Instant, group: &Mutex<Group>) -> Option<()> {
         // Release the job before walking mappings. A concurrent stop must
         // still be able to close its last handle and terminate the process.
         let processes = job_processes(
             self.job.upgrade()?.as_ref(),
             PROCESS_VM_READ | PROCESS_SYNCHRONIZE,
         )?;
-        let mut sample = None;
+        let mut found = false;
         for process in processes {
             let handle = process.as_raw_handle();
             let Some(start) = image.view(handle, deadline)? else {
                 continue;
             };
-            if sample.is_some() {
+            if found {
                 return None;
             }
             let mut counters = PROCESS_MEMORY_COUNTERS::default();
@@ -66,16 +67,18 @@ impl Snapshot {
             if unsafe { K32GetProcessMemoryInfo(handle, &mut counters, len) } == 0 {
                 return None;
             }
-            sample = Some(sharing::working_set(
-                handle,
-                counters.WorkingSetSize,
-                |flags, unit| Pages::capture(flags, start, image.size, unit),
-            )??);
+            // Scan the address ranges independently. Only the working set
+            // read and intersection need the shared scratch buffer.
+            group
+                .lock()
+                .ok()?
+                .capture(handle, counters.WorkingSetSize, start, image.size)?;
+            found = true;
             if image.view(handle, deadline)?? != start || !alive(handle) {
                 return None;
             }
         }
-        sample
+        found.then_some(())
     }
 }
 
@@ -109,18 +112,18 @@ fn alive(handle: HANDLE) -> bool {
     unsafe { WaitForSingleObject(handle, 0) == WAIT_TIMEOUT }
 }
 
-pub(in crate::profile) fn complete(sources: &[&Source], readings: &mut [Reading]) {
+pub(super) fn complete(sources: &[&Source], readings: &mut [Reading], scratch: Vec<usize>) {
     if sources.len() < 2 || !readings.iter().all(|r| r.state == "ready") {
         return;
     }
-    if let Some(value) = overlap(sources) {
+    if let Some(value) = overlap(sources, scratch) {
         for reading in readings {
             reading.snapshot_overlap_mib = Some(value);
         }
     }
 }
 
-fn overlap(sources: &[&Source]) -> Option<f64> {
+fn overlap(sources: &[&Source], scratch: Vec<usize>) -> Option<f64> {
     let guests: Vec<_> = sources
         .iter()
         .map(|s| Snapshot::from_source(s))
@@ -131,14 +134,58 @@ fn overlap(sources: &[&Source]) -> Option<f64> {
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     let image = Image::open(&first.path)?;
-    let mut common = first.pages(&image, deadline)?;
-    for guest in &guests[1..] {
-        let pages = guest.pages(&image, deadline)?;
-        common.intersect(&pages)?;
-    }
+    let group = Mutex::new(Group {
+        scratch,
+        common: None,
+    });
+    scan_all(&guests, |guest| guest.scan(&image, deadline, &group))?;
+    let common = group.into_inner().ok()?.common?;
     // A group with failed sampling, a changed source or a partial mapping
     // has unknown overlap. Never substitute zero or a subset of the guests.
     (Image::open(&first.path)? == image && Instant::now() < deadline).then(|| common.mib())
+}
+
+// VirtualQueryEx may need to walk many regions in a busy farm. Allow one
+// helper per runner, only for large selections. Keep the same deadline and
+// reject the whole sample if either half cannot verify every mapping.
+fn scan_all<T: Sync>(items: &[T], scan: impl Fn(&T) -> Option<()> + Sync) -> Option<()> {
+    static HELPER: Mutex<()> = Mutex::new(());
+    let run = |part: &[T]| part.iter().try_for_each(&scan);
+    if items.len() < 6 || thread::available_parallelism().map_or(1, usize::from) < 2 {
+        return run(items);
+    }
+    let Ok(_permit) = HELPER.try_lock() else {
+        return run(items);
+    };
+    thread::scope(|scope| {
+        let (left, right) = items.split_at(items.len() / 2);
+        let Ok(worker) = thread::Builder::new().spawn_scoped(scope, move || run(left)) else {
+            return run(items);
+        };
+        let local = run(right);
+        worker.join().ok()??;
+        local
+    })
+}
+
+// Per-request state only. The caller discards the entire group on failure,
+// including a failed mapping check after capture.
+struct Group {
+    scratch: Vec<usize>,
+    common: Option<Pages>,
+}
+
+impl Group {
+    fn capture(&mut self, process: HANDLE, bytes: usize, base: usize, size: usize) -> Option<()> {
+        let pages = sharing::working_set(process, bytes, &mut self.scratch, |flags, unit| {
+            Pages::capture(flags, base, size, unit)
+        })??;
+        match &mut self.common {
+            Some(common) => common.intersect(&pages)?,
+            None => self.common = Some(pages),
+        }
+        Some(())
+    }
 }
 
 // A bitmap indexed by offset in a single full-size view. Only two
@@ -186,6 +233,24 @@ impl Pages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_group_needs_one_complete_scan_per_guest() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for n in [2, 6, 13] {
+            let counts = (0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>();
+            scan_all(&counts, |seen| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                Some(())
+            })
+            .unwrap();
+            assert!(counts.iter().all(|v| v.load(Ordering::Relaxed) == 1));
+            let ids = (0..n).collect::<Vec<_>>();
+            for failed in [0, n / 2, n - 1] {
+                assert!(scan_all(&ids, |id| (*id != failed).then_some(())).is_none());
+            }
+        }
+    }
+
     #[test]
     fn intersect_offsets_once_across_different_bases_and_exclude_private_pages() {
         let shared = (1 << 8) | (2 << 5);

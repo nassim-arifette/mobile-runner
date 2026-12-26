@@ -68,21 +68,39 @@ impl Profiler {
     pub(crate) fn selected<'a>(&self, sources: impl Iterator<Item = &'a Source>) -> Vec<Reading> {
         let sources: Vec<_> = sources.collect();
         let mut readings = Vec::with_capacity(sources.len());
-        readings.extend(sources.iter().map(|source| self.read(source)));
+        #[cfg(windows)]
+        let mut batch = windows::Batch::default();
+        #[cfg(windows)]
+        let mut sample = |pid| batch.measure(pid);
+        #[cfg(not(windows))]
+        let mut sample = measure;
+        readings.extend(
+            sources
+                .iter()
+                .map(|source| self.read_with(source, &mut sample)),
+        );
+        #[cfg(windows)]
+        batch.complete(&sources, &mut readings);
         #[cfg(any(windows, target_os = "linux"))]
         self.phones.complete(&sources, &mut readings);
-        #[cfg(windows)]
-        windows::snapshot::complete(&sources, &mut readings);
         readings
     }
 
     /// Called only on a bounded background worker. Contending clients skip
     /// a tick instead of queuing more measurements behind a slow device.
     pub(crate) fn read(&self, source: &Source) -> Reading {
+        self.read_with(source, &mut measure)
+    }
+
+    fn read_with(
+        &self,
+        source: &Source,
+        sample: &mut impl FnMut(u32) -> Option<ProcessSample>,
+    ) -> Reading {
         match source {
             Source::Pending => Reading::empty("pending"),
             Source::Unavailable => Reading::empty("unavailable"),
-            Source::Process(p) => p.read(measure),
+            Source::Process(p) => p.read(sample),
             Source::Phone { name, since } => self.phones.read(name, *since),
         }
     }

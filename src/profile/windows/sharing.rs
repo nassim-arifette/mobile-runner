@@ -10,13 +10,14 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) fn measure(process: HANDLE, bytes: usize) -> Option<Resident> {
-    working_set(process, bytes, split)
+pub(super) fn measure(process: HANDLE, bytes: usize, scratch: &mut Vec<usize>) -> Option<Resident> {
+    working_set(process, bytes, scratch, split)
 }
 
 pub(super) fn working_set<T>(
     process: HANDLE,
     bytes: usize,
+    scratch: &mut Vec<usize>,
     inspect: impl FnOnce(&[usize], usize) -> T,
 ) -> Option<T> {
     let mut system = SYSTEM_INFO::default();
@@ -30,13 +31,23 @@ pub(super) fn working_set<T>(
     if len > 16 * 1024 * 1024 {
         return None;
     }
-    let mut buf = vec![0usize; words];
+    let buf = sample_buffer(scratch, words)?;
     // SAFETY: the handle stays open. PSAPI_WORKING_SET_INFORMATION is a
     // pointer-sized count followed by that many ULONG_PTR page flags.
     if unsafe { K32QueryWorkingSet(process, buf.as_mut_ptr().cast(), len as u32) } == 0 {
         return None;
     }
     Some(inspect(buf[1..].get(..buf[0])?, page))
+}
+
+// Limit each read to the current request, even when a larger sample came
+// first. The OS supplies a fresh count and writes only the relevant prefix.
+fn sample_buffer(scratch: &mut Vec<usize>, words: usize) -> Option<&mut [usize]> {
+    if words > scratch.len() {
+        scratch.try_reserve_exact(words - scratch.len()).ok()?;
+        scratch.resize(words, 0);
+    }
+    Some(&mut scratch[..words])
 }
 
 pub(super) fn share_count(entry: usize) -> usize {
@@ -66,6 +77,19 @@ fn split(flags: &[usize], page: usize) -> Resident {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_smaller_sample_reuses_storage_and_excludes_the_previous_tail() {
+        let mut scratch = vec![7; 8];
+        let storage = scratch.as_ptr();
+        let short = sample_buffer(&mut scratch, 2).unwrap();
+        assert_eq!(short.as_ptr(), storage);
+        assert_eq!(short.len(), 2);
+        let same = sample_buffer(&mut scratch, 8).unwrap();
+        assert_eq!(same.as_ptr(), storage);
+        assert_eq!(sample_buffer(&mut scratch, 12).unwrap().len(), 12);
+        assert!(sample_buffer(&mut scratch, usize::MAX).is_none());
+    }
+
     #[test]
     fn shareable_pages_with_one_user_are_still_private() {
         let shared = 1 << 8;

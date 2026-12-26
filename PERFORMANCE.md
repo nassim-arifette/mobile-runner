@@ -330,6 +330,68 @@ their counters and the controls must still report no package. The results list
 `repeat` and, with both options, `restore_original`. These timings exclude
 the independent process, package and counter checks.
 
+Use `apk_sha256` in the output to confirm the same build across trials.
+Before a repeat upload or restore the benchmark compares the local file
+with the first verified upload receipt. It also checks preflighted builds
+before sending them. Keep both files unchanged for the whole test.
+
+### Follow two running copies over time
+
+On Windows, select two recipients and use `--compare-trim-ms` to trim
+only the first after warm-up. Both receive the APK. The second runs the
+same workload without that extra trim. Any unselected guests remain free
+of the package. Replace the paths and use a clean, prepared AVD.
+
+```powershell
+python -B tests/benchmark_farm.py target/release/mobile-runner.exe --avd MobileRunnerShared30 --apk C:/builds/counter.apk --reader artifacts/mobile-runner-ui.apk --copies 2 --select 1 2 --quick-boot --trim-after-boot --compare-trim-ms 30000 --rounds 22 --check-reinstall
+```
+
+Use `--select 2 1` on a fresh pair to swap roles. Use the Android 15
+template for a separate comparison. The first 11 taps establish a baseline.
+The next 21 batches each add ten taps per device. With 30 seconds between
+scheduled starts, the last batch starts ten minutes after the trim. An
+interval of zero runs the next batch as soon as verification is complete.
+Measurements and process checks can delay a batch. Read the actual times in
+`checks.paired_trim.samples`. The timer for each ten taps excludes the trim,
+the scheduled wait and the separate measurements.
+
+The probe checks both session identities, activity, fresh process timestamps
+and app process IDs. It checks available RAM and commit before measurements
+and during long waits. A reading below the requested reserve ends the test.
+These are periodic checks. Shorter dips can go undetected. The comparison
+keeps private resident RAM, proportional RAM, private commit and any measured
+Quick Boot overlap separate. `private_gap_mib` is the control's private RAM
+minus the first copy's. `gap_change_mib` subtracts their initial gap.
+
+The comparisons below used the 32 MiB fixture described later in this
+section. When copy 1 received the extra trim, a separate test resent the
+APK to alternating recipients after batches 1, 6, 11, 16 and 21. When
+copy 2 received it, the CLI used `--select 2 1` and `--check-reinstall`
+to resend once to both after the timed workload. Every repeat skipped
+installation. Both apps kept their original processes and reached 221.
+The table reports each protocol separately. The median change uses the
+21 batches after the trim. Positive changes favor the trimmed copy.
+
+| Android | Extra trim on | Control / trimmed RAM at 11 taps, MiB | At 21 taps | At 221 taps | Median gap change, MiB | Final gap change, MiB | Median s per ten taps |
+|---|---|---|---|---|---:|---:|---:|
+| 11, 512 MiB | Copy 1 | 353.7 / 361.7 | 363.6 / 224.1 | 214.2 / 198.7 | 50.8 | 23.5 | 1.171 |
+| 11, 512 MiB | Copy 2 | 363.3 / 369.0 | 364.4 / 102.3 | 176.1 / 171.3 | 57.8 | 10.5 | 1.169 |
+| 15, 640 MiB | Copy 1 | 440.8 / 452.7 | 442.3 / 170.7 | 448.8 / 421.2 | 49.2 | 39.5 | 0.641 |
+| 15, 640 MiB | Copy 2 | 452.9 / 436.9 | 453.6 / 263.1 | 335.3 / 214.0 | 53.6 | 105.3 | 0.547 |
+
+The initial advantage shrank in every trial. The controls also lost
+resident pages. On the second Android 15 pair, control RAM fell by
+176 MiB between 141 and 151 taps. The adjusted gap then favored the
+control by 137 MiB. The final private commit of each
+trimmed guest stayed within 3 MiB of its initial reading. Size the farm
+using the active workload and the commit budget.
+
+With the extra trim on copy 2, the median overlap across both devices
+was 37.3 MiB on Android 11 and 40.5 MiB on Android 15 over the 21 batches.
+This describes matching shared offsets in the startup image. We installed
+the test APK after restoring the copies. Its contents were absent from
+that image. See [the separate test with identifiable app pages](#identifying-the-test-apps-pages).
+
 ### Adding recipients during a live test
 
 Four disposable Quick Boot devices stayed awake on the 16,017 MiB Windows
@@ -359,6 +421,15 @@ The complete Android 15 run needed seven extra read attempts. The benchmark
 counts these in `adb_read_retries`. Only the package list and counter PID
 queries can wait for a transient loss of the same emulator. The guest
 selection, file uploads, launches and gestures never repeat for this reason.
+
+Two further trials kept two Android 11 and two Android 15 copies active
+in the same Studio, swapping the template order between trials. Selecting
+4 and 1 together added the app to 1, kept the process on 4, and left 2
+and 3 empty. After all four had joined, resending to 2 and 4 took 0.318
+and 0.532 seconds with no installations. Both trials ended at 15, 19, 17,
+13 taps. To measure matching Quick Boot offsets, select each pair from
+one template separately. The two versions used different backing files.
+The combined private RAM and commit readings still cover all four guests.
 
 ### Restored devices under load
 
@@ -1506,7 +1577,7 @@ On an iOS 17+ simulator, set `MOBILE_WDA_INSTALL=1` together with `MOBILE_WDA_PR
 
 For a combined test on a small Mac, run `tests/ios_simulator.py` with `--pair-android` and `IOS_TEST_PREBOOT=1`. With the two settings above, the script installs WebDriverAgent during simulator preparation, then shuts down that simulator before Android's first boot. It sets `MOBILE_WDA_INSTALLED_UDID` for the MCP child to skip reinstalling the same runner on that specific simulator. A different or implicit simulator still gets a fresh installation. The Android emulator can pause while Appium connects and resumes for the parallel scenario.
 
-If Android leaves too little memory for WebDriverAgent to launch, set `IOS_TEST_FIRST=1` for this test. It keeps the prepared simulator running and opens the Xcode session before starting the read-only Android instance. The Intel CI job first installs and verifies the APK in a disposable Quick Boot template. With `IOS_TEST_ANDROID_PREINSTALLED=1`, the test launches the iOS app before restoring the Android copy with one vCPU. It then launches the Android app and requires both sessions to run the same `Count 0` check, single tap and `Count 1` check together in one `run_matrix`.
+If Android leaves too little memory for WebDriverAgent to launch, set `IOS_TEST_FIRST=1` for this test. It keeps the prepared simulator running and opens the Xcode session before starting the read-only Android instance. The Intel CI job first installs and verifies the APK in a disposable Quick Boot template. With `IOS_TEST_ANDROID_PREINSTALLED=1`, the test launches the iOS app before restoring the Android copy with two vCPUs and a single software-rendering worker. It then launches the Android app and requires both sessions to run the same `Count 0` check, single tap and `Count 1` check together in one `run_matrix`.
 
 Managed Android emulators allow 15 seconds for normal ADB commands and 45 seconds for the `am start -W` activity launch report. A newly installed app can draw its first screen while Android is still preparing that report. A longer deadline does not delay a fast reply. An explicit `MOBILE_ANDROID_ADB_TIMEOUT_SECS` overrides both defaults (15–120 seconds). The Intel CI job uses 120. Attached devices keep their existing 15-second ADB command timeout.
 

@@ -179,6 +179,8 @@ pub(crate) struct Reading {
     translated_overlap_mib: Option<f64>,
     gpu_helper_mib: Option<f64>,
     gpu_shared_by: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu_buffers: Option<&'static str>,
     processes: Option<usize>,
 }
 
@@ -198,6 +200,7 @@ impl Reading {
             translated_overlap_mib: None,
             gpu_helper_mib: None,
             gpu_shared_by: None,
+            gpu_buffers: None,
             processes: None,
         }
     }

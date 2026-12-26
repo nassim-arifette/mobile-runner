@@ -29,8 +29,29 @@ struct Phone {
     memory_mb: Option<f64>,
     gpu_memory_mb: Option<f64>,
     gpu_shared_by: Option<usize>,
+    home: Option<bool>,
+    #[serde(default)]
+    gpu_buffers: serde_json::Value,
     #[cfg(any(windows, target_os = "linux"))]
     path: Option<String>,
+}
+
+impl Phone {
+    /// Before the first frame, x86Sim can report "Shared" simply because
+    /// no buffer has been copied yet. Keep driver messages and paths local.
+    fn buffer_mode(&self) -> Option<&'static str> {
+        if self.home != Some(true) || self.state != "running" {
+            return None;
+        }
+        let raw = self.gpu_buffers.as_str()?;
+        let label = raw.split_once(" (").map_or(raw, |(label, _)| label);
+        match label {
+            "Shared" if matches!(raw, "Shared" | "Shared (udmabuf)") => Some("shared"),
+            "Partly copied" => Some("mixed"),
+            "Copied" => Some("copied"),
+            _ => None,
+        }
+    }
 }
 
 fn read_report() -> Option<Report> {
@@ -112,6 +133,7 @@ impl Phones {
             memory_mib: p.memory_mb.filter(|v| *v > 0.),
             gpu_helper_mib: p.gpu_memory_mb.filter(|v| *v > 0.),
             gpu_shared_by: p.gpu_shared_by.filter(|n| *n > 0),
+            gpu_buffers: p.buffer_mode(),
             processes: Some(p.processes),
             ..Reading::empty("ready")
         };
@@ -134,7 +156,8 @@ mod tests {
 
     fn fixture() -> Report {
         let phone = json!({"name":"qa λ","state":"running","processes":51,"memory_mb":1536.5,
-            "cpu_pct":188.0,"gpu_memory_mb":126.3,"gpu_shared_by":2,"path":"/private/path"});
+            "cpu_pct":188.0,"gpu_memory_mb":126.3,"gpu_shared_by":2,"path":"/private/path",
+            "home":true,"gpu_buffers":"Copied (reason from /private/device)"});
         serde_json::from_value(json!({"schema":1,"phones":[phone]})).unwrap()
     }
 
@@ -147,6 +170,7 @@ mod tests {
         assert_eq!(result.cpu_pct, Some(188.0));
         assert_eq!(result.gpu_helper_mib, Some(126.3));
         assert_eq!(result.gpu_shared_by, Some(2));
+        assert_eq!(result.gpu_buffers, Some("copied"));
         assert!(!serde_json::to_string(&result).unwrap().contains("/private"));
         let cached = phones.sample("qa λ", since, || unreachable!());
         assert_eq!(cached.sampled_at_ms, result.sampled_at_ms);
@@ -155,6 +179,28 @@ mod tests {
             phones.sample("qa", since, || unreachable!()).state,
             "unavailable"
         );
+    }
+
+    #[test]
+    fn report_only_recognized_buffer_modes_after_the_home_screen() {
+        for (raw, expected) in [
+            (json!("Shared"), Some("shared")),
+            (json!("Shared (udmabuf)"), Some("shared")),
+            (json!("Partly copied (driver)"), Some("mixed")),
+            (json!("Copied (udmabuf unavailable)"), Some("copied")),
+            (json!("New driver mode"), None),
+            (json!("Shared (unrecognized mode)"), None),
+            (json!({"copied": true}), None),
+            (json!(null), None),
+        ] {
+            let mut phone = fixture().phones.remove(0);
+            phone.gpu_buffers = raw;
+            assert_eq!(phone.buffer_mode(), expected);
+            phone.home = Some(false);
+            assert_eq!(phone.buffer_mode(), None);
+            phone.home = None;
+            assert_eq!(phone.buffer_mode(), None);
+        }
     }
 
     #[test]

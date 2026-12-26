@@ -226,6 +226,8 @@ class ProtocolTest(unittest.TestCase):
                 sessions = tools["sessions"]["outputSchema"]["properties"]["sessions"]
                 perf = sessions["items"]["properties"]["performance"]["properties"]
                 self.assertEqual(perf["ksm_merge_any_processes"]["type"], "integer")
+                self.assertEqual(perf["gpu_buffers"]["enum"], ["shared", "mixed", "copied"])
+                self.assertEqual(perf["gpu_shared_by"]["minimum"], 1)
 
     def test_invalid_call_envelopes_return_protocol_errors_before_dispatch(self):
         agent = Agent("--studio", {})

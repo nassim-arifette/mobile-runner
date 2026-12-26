@@ -253,6 +253,7 @@ impl X86Sim {
             );
         }
         let mut phase = BootPhase::Initial;
+        let mut deferred_for_gpu = false;
         let began = Instant::now();
         let deadline = began + timeout;
         loop {
@@ -268,12 +269,12 @@ impl X86Sim {
                 owned.verify_stop = true;
                 owned.id.as_deref()
             });
-            let list = self
+            let sample = self
                 .client
                 .boot_phones(phone, id, remaining.min(RPC_TIMEOUT))?;
             let device = match &mut self.started {
-                Some(owned) => owned.observe(&list, phone, &mut phase)?,
-                None => select_phone(&list, phone)?,
+                Some(owned) => owned.observe(&sample.list, phone, &mut phase)?,
+                None => select_phone(&sample.list, phone)?,
             };
             // Check the state under the phone lock. Farm jobs must never
             // attach, resume or install an app into someone else's session.
@@ -293,6 +294,12 @@ impl X86Sim {
                 );
             }
             match phase.observe(device, phone, Instant::now())? {
+                // Give a simultaneous stock launcher start one fresh status
+                // round to register its helper. Recheck ownership and state
+                // before acting. Metal can be disabled, so wait at most once.
+                Next::Start if !deferred_for_gpu && sample.defer_for_gpu(device) => {
+                    deferred_for_gpu = true;
+                }
                 Next::Start => {
                     let r = self.call("sim_start", json!({}), RPC_TIMEOUT)?;
                     ensure!(

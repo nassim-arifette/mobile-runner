@@ -243,12 +243,12 @@ impl Mcp {
         phone: &str,
         profile: Option<&str>,
         timeout: Duration,
-    ) -> Result<Arc<Value>> {
+    ) -> Result<Arc<inventory::Snapshot>> {
         if let Some(inventory) = self.inventory.clone() {
             return inventory.read(timeout, |left| self.phones(left, false));
         }
         let Some(id) = profile.filter(|id| self.features.single_status && !id.is_empty()) else {
-            return self.phones(timeout, false).map(Arc::new);
+            return self.phones(timeout, false).map(inventory::Snapshot::new);
         };
         let started = Instant::now();
         match self.call(
@@ -260,7 +260,7 @@ impl Mcp {
                 let data = result["structuredContent"].take();
                 if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
                     if row["name"] == phone && row["id"] == id {
-                        return Ok(Arc::new(data));
+                        return Ok(inventory::Snapshot::new(data));
                     }
                 }
             }
@@ -270,7 +270,7 @@ impl Mcp {
         self.features.single_status = false;
         let left = timeout.saturating_sub(started.elapsed());
         ensure!(!left.is_zero(), "x86Sim status deadline exceeded");
-        self.phones(left, false).map(Arc::new)
+        self.phones(left, false).map(inventory::Snapshot::new)
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {

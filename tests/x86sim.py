@@ -39,6 +39,12 @@ def serve():
         sys.stdout.buffer.write(sys.stdin.buffer.read())
         sys.stderr.write("Example diagnostic\n")
         sys.exit(7)
+    if sys.argv[1:] == ["device", "list", "--json"]:
+        assert stock
+        row = dict(phone("busy", "running"), processes=13, gpu_shared_by=2,
+                   memory_mb=520, gpu_memory_mb=120, gpu_buffers="Copied (driver at /private/λ)")
+        print(json.dumps({"schema": 1, "phones": [row]}))
+        return
     if sys.argv[1:] == ["device", "models"]:
         print("Apple Watch Ultra 3 (49mm)      Watch7,12    422x514 @2x  watchOS")
         print("Apple Vision Pro (at 1080p)     RealityDevice14,1  1920x1080 @1x  visionOS")
@@ -537,6 +543,21 @@ class X86SimTest(unittest.TestCase):
     def test_m2_routes_reversed_installs_through_one_bridge_and_releases_it(self):
         (self.root / "single-phone-status").touch()
         self.check_shared_installs()
+
+    def test_stock_session_separates_shared_gpu_cost_and_buffer_copies(self):
+        (self.root / "stock-021").touch()
+        self.ok("start_ios", target="left", x86sim="busy")
+        row, = self.value("sessions")
+        reply = self.client.tool("sessions", measure={"left": row["session"]})
+        self.assertNotIn("isError", reply, reply)
+        data = reply["structuredContent"]
+        perf = data["sessions"][0]["performance"]
+        self.assertEqual(perf["gpu_buffers"], "copied")
+        self.assertEqual(perf["gpu_shared_by"], 2)
+        self.assertEqual(perf["gpu_helper_mib"], 120)
+        self.assertEqual(data["accounting"]["gpu_helper_share_mib"], 60)
+        self.assertNotIn("/private/", json.dumps(reply))
+        self.ok("stop", target="left")
 
     def test_stock_routes_reversed_installs_without_fork_extensions(self):
         (self.root / "stock-021").touch()

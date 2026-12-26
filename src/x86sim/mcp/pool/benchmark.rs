@@ -44,7 +44,9 @@ fn launcher_processes() -> Result<()> {
                 .collect::<Vec<_>>();
             for call in calls {
                 let result = call.join().expect("inventory thread panicked")?;
-                let rows = result["phones"].as_array().context("missing inventory")?;
+                let rows = result.list["phones"]
+                    .as_array()
+                    .context("missing inventory")?;
                 ensure!(
                     *profiles.get_or_insert(rows.len()) == rows.len(),
                     "inventory changed"

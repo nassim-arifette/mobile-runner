@@ -5150,6 +5150,26 @@ test("Performance polls POST /profile every 2 s while open, one request at a tim
   assert.equal(ui.profileRequests.length, count);
 });
 
+test("Performance keeps GPU helper sharing separate from the driver's buffer mode", async () => {
+  let buffers = "copied", time = 0;
+  const ui = await studio(0, () => Response.json({}), {}, oneAndroid(), {}, {
+    profile: (body) => perfReply(body, { sampled_at_ms: ++time, gpu_buffers: buffers }),
+  });
+  const $ = ui.document.getElementById;
+  ui.openPerf("pixel-1");
+  await settle(ui);
+  const base = "Host memory · shared by 2 devices";
+  assert.equal($("perfGpuSub").textContent, base + " · buffers copied");
+  for (const [mode, suffix] of [["mixed", " · buffers partly copied"], ["shared", " · buffers shared"],
+    ["unknown (/private/path)", ""], [null, ""]]) {
+    buffers = mode;
+    await ui.tick(2000);
+    await settle(ui);
+    assert.equal($("perfGpuSub").textContent, base + suffix);
+  }
+  closePerf(ui);
+});
+
 test("Performance shows pending, busy, unavailable and failed reads as they are, and never invents a value", async () => {
   let next = (body) => perfReply(body);
   const ui = await studio(0, () => Response.json({}), {}, oneAndroid(), {}, { profile: (body) => next(body) });
@@ -5208,9 +5228,9 @@ test("Performance shows pending, busy, unavailable and failed reads as they are,
   assert.equal(ui.profileRequests.length, 7);
   // Wrong types, negative numbers and unknown words are dropped, not guessed.
   const r = ui.perfReading({ target: "Équipe 東京", session: -1, state: "melting", snapshot_overlap_mib: -1, sampled_at_ms: 1.5, cpu_pct: "50",
-    memory_mib: -1, memory_kind: "vram", ksm_mapped_mib: NaN, swap_pss_mib: -1, gpu_helper_mib: Infinity, gpu_shared_by: 2.5, processes: "3" });
+    memory_mib: -1, memory_kind: "vram", ksm_mapped_mib: NaN, swap_pss_mib: -1, gpu_helper_mib: Infinity, gpu_shared_by: 2.5, gpu_buffers: 1, processes: "3" });
   assert.deepEqual(plain(r), { target: "Équipe 東京", session: null, state: "unavailable", at: null, cpu: null, mem: null,
-    kind: null, private: null, shared: null, proportional: null, commit: null, overlap: null, translated: null, ksm: null, swap: null, gpu: null, sharedBy: null, processes: null, mergeAny: null });
+    kind: null, private: null, shared: null, proportional: null, commit: null, overlap: null, translated: null, ksm: null, swap: null, gpu: null, sharedBy: null, buffers: null, processes: null, mergeAny: null });
   const merge = (n, processes) => ui.perfReading({ target: "x", ksm_merge_any_processes: n, processes }).mergeAny;
   assert.equal(merge(0, 3), 0);
   assert.equal(merge(1, 3), 1);

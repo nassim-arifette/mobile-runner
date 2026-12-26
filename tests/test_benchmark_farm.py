@@ -148,7 +148,8 @@ class SelectionTests(unittest.TestCase):
 
             fixture(original, b"counter", b"v1")
             fixture(changed, b"another", b"v2")
-            args = SimpleNamespace(copies=3, recipients=2, select=None, apk=original, variant=changed)
+            args = SimpleNamespace(copies=3, recipients=2, select=None, apk=original,
+                                   variant=changed, compare_trim_ms=None)
             with patch.object(bench, "Agent") as agent, self.assertRaisesRegex(RuntimeError, "manifests"):
                 bench.benchmark(args)
             agent.assert_not_called()
@@ -173,6 +174,7 @@ class SelectionTests(unittest.TestCase):
             return {"installed": True, "apk_matches": request["verify_apk_sha256"] == digest}
 
         with patch.object(bench, "tool", status), patch.object(bench, "send_apk", return_value=receipt) as send, \
+                patch.object(bench, "file_digest", return_value="b"), \
                 patch.object(bench, "installed", lambda adb, row: row in chosen):
             builds = bench.verify_variant(None, "local", self.live, args, selected=chosen, digests=("a", "b"))
         send.assert_called_once_with("local", args.variant, [self.live[2]])
@@ -212,6 +214,80 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(first=first, positions=positions), self.assertRaises(RuntimeError):
                 bench.requested_recipients(self.names, first, positions)
 
+    def test_paired_comparison_rejects_bad_options_before_launch(self):
+        for selected, rounds, interval in ((None, 2, 0), ([1], 2, 0), ([1, 2, 3], 2, 0),
+                                           ([1, 2], 1, 0), ([1, 2], 2, -1), ([1, 2], 2, 60001)):
+            args = SimpleNamespace(copies=3, recipients=None, select=selected, rounds=rounds,
+                                   compare_trim_ms=interval)
+            with self.subTest(args=args), patch.object(bench, "Agent") as agent, self.assertRaises(RuntimeError):
+                bench.benchmark(args)
+            agent.assert_not_called()
+
+    def test_pair_on_unsupported_host_fails_before_launch(self):
+        args = SimpleNamespace(copies=2, recipients=2, select=None, rounds=2, compare_trim_ms=0)
+        with patch.object(bench.sys, "platform", "linux"), patch.object(bench, "Agent") as agent, \
+                self.assertRaisesRegex(RuntimeError, "Windows"):
+            bench.benchmark(args)
+        agent.assert_not_called()
+
+    def run_counter_steps(self, name, args, pins, counts):
+        self.assertEqual(name, "run_matrix")
+        self.assertEqual(args["sessions"], pins)
+        self.assertEqual(args["targets"], list(pins))
+        for step in args["steps"]:
+            for target in step.get("only", pins):
+                if step["name"] != "launch":
+                    self.assertEqual(step["arguments"]["label"], f"Count {counts[target]}")
+                if step["name"] == "tap_element":
+                    counts[target] += 1
+        return {"results": [{"target": t, "ok": True,
+                             "snapshot": {"elements": [{"label": f"Count {counts[t]}"}]}} for t in pins]}
+
+    def test_pair_keeps_exact_placement_and_excludes_unselected_devices(self):
+        selected = self.live[1::-1]
+        pins = {r["target"]: r["session"] for r in selected}
+        counts = dict.fromkeys(pins, 0)
+        trim = []
+
+        def simulate(agent, name, **args):
+            if name == "sessions":
+                self.assertEqual(args["measure"], pins)
+                reply = self.reading(counts["copy-2"])
+                for row in reply["sessions"]:
+                    row["keep_awake"] = True
+                    row["performance"].update(private_commit_mib=25,
+                                              resident={"private_mib": 10, "proportional_mib": 12.5})
+                reply["accounting"]["private_commit_mib"] = 50
+                return reply
+            if name == "android_action":
+                self.assertEqual(counts, dict.fromkeys(pins, 11))
+                trim.append(args)
+                return {"action": "trim_memory"}
+            return self.run_counter_steps(name, args, pins, counts)
+
+        baseline = {"copy-2": {"state": "ready", "private_commit_mib": 25}}
+        with patch.object(bench, "tool", simulate), patch.object(bench, "measure_group", return_value=baseline), \
+                patch.object(bench, "counter_pid", side_effect=lambda adb, row: str(row["session"])), \
+                patch.object(bench.farm_pair, "headroom", return_value=(2000, 4000)), \
+                patch.object(bench.time, "sleep"), \
+                patch.object(bench.time, "perf_counter", side_effect=range(200)):
+            checks = bench.exercise(None, self.live, 3, selected=selected, compare_trim_ms=0)
+        self.assertEqual(trim, [{"target": "copy-2", "session": 72, "action": "trim_memory"}])
+        self.assertEqual(checks["verified_per_selection"], 31)
+        self.assertEqual(checks["paired_trim"]["control"], "copy-1")
+        self.assertEqual([s["count"] for s in checks["paired_trim"]["samples"]], [21, 31])
+        self.assertEqual(counts, dict.fromkeys(pins, 31))
+
+    def test_reject_paused_or_sleeping_comparison_member(self):
+        for flag, value in (("paused", True), ("keep_awake", False)):
+            report = self.reading(100)
+            for row in report["sessions"]:
+                row["keep_awake"] = True
+            report["sessions"][0][flag] = value
+            with self.subTest(flag=flag), patch.object(bench, "tool", return_value=report), \
+                    self.assertRaisesRegex(RuntimeError, "no longer active"):
+                bench.fresh_group(None, {"copy-1": 71, "copy-2": 72}, {}, active=True)
+
     def test_trim_requires_an_active_job_and_complete_memory_readings(self):
         group = self.live[:2]
         with patch.object(bench, "tool") as call, patch.object(bench, "measure_group") as measure:
@@ -239,20 +315,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(counters, dict.fromkeys(pins, 11))
                 trimmed.append(target)
                 return {"action": "trim_memory"}
-            self.assertEqual(name, "run_matrix")
-            self.assertEqual(args["sessions"], pins)
-            self.assertEqual(args["targets"], list(pins))
-            for step in args["steps"]:
-                for target in step.get("only", pins):
-                    if step["name"] == "launch":
-                        continue
-                    self.assertEqual(step["arguments"]["label"], f"Count {counters[target]}")
-                    if step["name"] == "tap_element":
-                        counters[target] += 1
-            return {"results": [
-                {"target": target, "ok": True, "snapshot": {"elements": [{"label": f"Count {n}"}]}}
-                for target, n in counters.items()
-            ]}
+            return self.run_counter_steps(name, args, pins, counters)
 
         baseline = {t: {"state": "ready", "private_commit_mib": 700} for t in pins}
         with patch.object(bench, "tool", simulate), patch.object(bench, "measure_group", return_value=baseline):
@@ -275,7 +338,8 @@ class RepeatInstallTests(unittest.TestCase):
         self.pins = {"first λ": 5, "last": 42}
         self.waited = []
         self.rows = [{"target": name, "ok": True, "unchanged_apk_steps": [1]} for name in self.pins]
-        self.reply = {"apk_sha256": bench.file_digest(self.build), "results": self.rows}
+        self.digest = bench.file_digest(self.build)
+        self.reply = {"apk_sha256": self.digest, "results": self.rows}
 
     def call(self, agent, name, **request):
         if name == "run_matrix":
@@ -309,7 +373,22 @@ class RepeatInstallTests(unittest.TestCase):
             return "" if row["target"] == "control" else "package:" + bench.PACKAGE
         with patch.object(bench, "tool", self.call), patch.object(bench, "post", self.upload), \
                 patch.object(bench, "emulator_query", query):
-            return bench.verify_repeat(None, "local", self.live, self.args, 51, changed=changed)
+            return bench.verify_repeat(None, "local", self.live, self.args, 51, digest=self.digest, changed=changed)
+
+    def test_reject_replaced_source_before_sending_to_a_device(self):
+        self.build.write_bytes(b"updated")
+        self.args.variant = self.build
+        with patch.object(bench, "tool") as call, patch.object(bench, "send_apk") as send, \
+                patch.object(bench, "emulator_query") as query:
+            for changed in (False, True):
+                with self.subTest(changed=changed), self.assertRaisesRegex(RuntimeError, "changed on disk"):
+                    bench.verify_repeat(None, "local", self.live, self.args, 51,
+                                        digest=self.digest, changed=changed)
+            with self.assertRaisesRegex(RuntimeError, "changed on disk"):
+                bench.verify_variant(None, "local", self.live, self.args, digests=("a", self.digest))
+            send.assert_not_called()
+            call.assert_not_called()
+            query.assert_not_called()
 
     def test_skip_both_then_only_the_first_when_the_last_build_changes(self):
         receipt = self.repeat()

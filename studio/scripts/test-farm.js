@@ -61,6 +61,8 @@ function setFarmMode(enabled, saved = null) {
       ["normal", "Launcher default"]], "");
     farmSelect("farmReserve", [512, 768, 1024, 2048, 4096].map((mib) => [String(mib),
       mib < 1024 ? mib + " MiB" : mib / 1024 + " GiB"]), String(saved?.farm?.reserve_mib ?? 768));
+    farmSelect("farmWait", [["", "4 s (default)"], ["0", "Don’t wait"], ["15000", "15 s"],
+      ["30000", "30 s"], ["60000", "60 s"]], "");
     $("farmApple").hidden = !discovered.x86sim;
     paintFarmPhones(devices.map((d) => d.x86sim).filter(Boolean));
   }
@@ -216,6 +218,8 @@ function farmLaunch(choices, preview = false) {
   if (!preview || args.farm.trim_after_boot) {
     args.parallelism = 1;
     args.farm.keep_running = true;
+    const wait = $("farmWait").value;
+    if (choices.length > 1 && wait !== "") args.farm.pressure_wait_ms = Number(wait);
   }
   if (preview) args.farm.plan_only = true;
   return args;
@@ -229,6 +233,9 @@ function refreshFarm() {
   const large = discovered.avdDetails?.[avd]?.api >= 37;
   $("farmAndroid").hidden = $("farmBootField").hidden = $("farmRendering").hidden = !avd;
   const phones = farmPhones();
+  const members = phones.length + (avd ? Number($("farmCopies").value) : 0);
+  $("farmWaitField").hidden = !farmState.enabled || !Number.isInteger(members) || members < 2;
+  if ($("farmWaitField").hidden) $("farmWait").value = "";
   $("farmTrimField").hidden = !farmState.enabled || !canTrimFarmCopies(avd, phones);
   if ($("farmTrimField").hidden) $("farmTrim").checked = false;
   $("farmIosMemoryField").hidden = $("farmCode").hidden = !phones.length;
@@ -264,7 +271,7 @@ $("farmAvd").onchange = () => {
   $("farmMemory").value = farmGuestRam($("farmAvd").value);
   refreshFarm();
 };
-for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmTrim", "farmIosMemory", "farmReserve", "matrixParallelism"])
+for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmTrim", "farmIosMemory", "farmReserve", "farmWait", "matrixParallelism"])
   $(id).onchange = refreshFarm;
 $("farmCopies").oninput = refreshFarm;
 $("matrixFarm").onclick = () => setFarmMode(true);

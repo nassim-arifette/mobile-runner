@@ -281,6 +281,21 @@ asset. The benchmark checks both file digests on all guests and confirms that
 control devices still lack the package. Reading an APK can affect the guest
 file cache. Run the optional comparison after the measurements of interest.
 
+Use `--quick-boot --trim-after-boot` with a prepared compact Android 11
+or 15 AOSP ATD on Windows to require a verified trim on every admitted
+copy. Check the actual number started in `farm.started`. The test needs two
+recipients and at least one control. It fails if the selected mode falls
+back to a cold boot.
+
+To verify a repeat deployment, add `--check-reinstall`. After the timed
+work, Studio receives the same file once more. Both original recipients
+must keep their process and final counter. With `--variant`, the last
+recipient then receives a different APK. A pinned MCP install of the
+original must update just that recipient. The first must keep its counter
+and the controls must still report no package. The results list
+`repeat` and, with both options, `restore_original`. These timings exclude
+the independent process, package and counter checks.
+
 ### Restored devices under load
 
 All measurements below used disposable AOSP test images on the same
@@ -403,6 +418,65 @@ only the first produced 1, 0, 0. Installing a different APK with the
 same package name on the third produced A, A, B by checksum. A fresh
 fourth copy still inherited A at zero. A template includes app data, so
 use a clean test profile with no personal accounts.
+
+### Identifying the test app's pages
+
+A second fixture used a 32.02 MiB APK with a 32 MiB read-only file and an
+8 MiB mutable buffer. Every 4 KiB block contained distinct synthetic data.
+For each Android version we compared three clean Quick Boot copies receiving
+one group upload against three copies with the app already open in the
+saved image. Each condition ran twice in reverse order on the second pass,
+using the same executable and APK. Every device checked the data on each
+tap and verified its own counter after 100 taps, 30 seconds idle and ten
+more taps. No manual or automatic trim ran in this comparison.
+
+| Three active copies | Method | Start to app ready | Final private MiB | Final commit MiB | Last ten taps per copy |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Android 11 | One upload | 28.41 s | 1,663.7 | 2,827.6 | 1.205 s |
+| Android 11 | Preloaded | 15.99 s | 1,422.9 | 2,636.0 | 1.192 s |
+| Android 15 | One upload | 38.40 s | 1,662.8 | 3,048.4 | 0.684 s |
+| Android 15 | Preloaded | 16.54 s | 1,665.4 | 2,927.7 | 0.647 s |
+
+These are medians for the group. Startup covers boot, any installation
+and launch, and the initial screen checks. Preparing the templates is a
+one-time cost outside this interval. Preloading reduced the delay on both
+versions. On Android 15 the difference in private memory reversed between
+runs. There was no consistent saving in resident RAM.
+
+The lab matched complete synthetic blocks in a dedicated stopped test
+image. While the copies ran it checked only Windows working set metadata
+at those offsets. It counted each distinct block at most once across
+all three copies. There was a separate tap to read every page before
+the first write. Each device then changed one byte per buffer page in
+sequence and checked that it still had the expected private state.
+
+- On Android 11, 2,047 buffer locations were resident in all three views
+  after the read. None were marked shared across the full group.
+- On Android 15, after the read, Windows reported common offsets for
+  1,619 and 1,633 distinct file blocks (6.32 and 6.38 MiB). By the last
+  check these counts were zero and nine. Only eight and ten buffer blocks
+  overlapped after the read.
+
+A block can appear in the Android file cache or at multiple locations in
+the saved state. Pages can move or be reclaimed between observations.
+Treat these results as overlap at specific times, never as guaranteed
+savings per install. Keep a working allowance for each active copy.
+
+A separate run of `tests/benchmark_farm.py` selected the first and last of
+three compact copies and enabled both new checks with `--rounds 5` and
+`--variant`. Each copy received a verified startup trim. Both recipients
+had to keep the same process and counter at 51 on the repeat. A changed
+build with the same manifest then went to the last device. The final MCP
+step restored the original there, preserving the first counter. The middle
+device remained empty.
+
+| Single 32.02 MiB submission | Initial group install | Check both again | Replace just the changed build |
+| --- | ---: | ---: | ---: |
+| Android 11 | 3.066 s | 0.358 s | 1.844 s |
+| Android 15 | 5.700 s | 0.490 s | 1.170 s |
+
+These are single observations per OS. The repeat still uploads and hashes
+the entire file once. Only confirmed byte matches skip installation.
 
 ### Sharing the M2 launcher connection
 

@@ -519,13 +519,14 @@
                   <div class="farm-row" id="matrixLimits">
                     <label class="field">Parallel tests<select id="matrixParallelism"></select></label>
                     <label class="field" id="farmReserveField" hidden>RAM to keep free<select id="farmReserve"></select></label>
+                    <label class="field" id="farmWaitField" hidden>Wait for RAM<select id="farmWait" aria-describedby="farmWaitNote"></select></label>
                   </div>
                   <div id="farmEstimate" hidden>
                     <div class="farm-actions">
                       <button type="button" class="btn sm" id="farmCheck">Check capacity</button>
                       <button type="button" class="btn sm primary" id="farmStart">Start live group</button>
                     </div>
-                    <p class="t-hint">Live groups start one device at a time while memory allows. Stop devices from their cards.</p>
+                    <p class="t-hint" id="farmWaitNote">Live groups start one device at a time. The wait limit covers all pauses for free RAM between starts. Stop devices from their cards.</p>
                     <p class="t-hint" id="farmSummary" role="status" aria-live="polite"></p>
                   </div>
                 </section>

@@ -122,6 +122,33 @@ test("Switching to live sessions drops the farm recipe and keeps an explicit con
   assert.equal(args.farm, undefined);
 });
 
+test("Only a live group can change the total time spent waiting for RAM", async () => {
+  for (const wait of ["0", "15000", "30000", "60000"]) {
+    const ui = await studio(0, ({ arguments: args }) => Response.json({
+      ok: false, farm: { started: 0, keep_running: true },
+      results: args.targets.map((target) => ({ target, ok: false, error: "Memory unavailable" })),
+    }), devices);
+    const $ = ui.document.getElementById;
+    $("emptyFarm").onclick();
+    assert.equal($("farmWaitField").hidden, false);
+    assert.equal($("farmWait").value, "");
+    $("farmWait").value = wait;
+    $("farmWait").onchange();
+    $("matrixAndroidId").value = "com.test.android";
+    await $("copyScenario").onclick();
+    const saved = JSON.parse(ui.clipboard.text)[0].arguments;
+    assert.equal(saved.farm.pressure_wait_ms, undefined);
+    await $("farmStart").onclick();
+    assert.equal(ui.requests[0].arguments.farm.pressure_wait_ms, Number(wait));
+    $("farmCopies").value = "1";
+    $("farmCopies").oninput();
+    assert.equal($("farmWaitField").hidden, true);
+    assert.equal($("farmWait").value, "");
+    await $("farmStart").onclick();
+    assert.equal(ui.requests[1].arguments.farm.pressure_wait_ms, undefined);
+  }
+});
+
 test("A live group uses ATD defaults, keeps existing sessions and sends no application inputs", async () => {
   const ui = await studio(0, () => Response.json({
     ok: false, farm: { started: 1, keep_running: true, pressure_waited_ms: 750 }, results: [
@@ -147,6 +174,7 @@ test("A live group uses ATD defaults, keeps existing sessions and sends no appli
   assert.deepEqual(args.steps, []);
   assert.equal(args.evidence, undefined);
   assert.equal(args.farm.keep_running, true);
+  assert.equal(args.farm.pressure_wait_ms, undefined);
   assert.deepEqual(args.farm.devices["farm-android-3"].options, {
     memory_mb: 640, compact: true, low_ram: false, quick_boot: true,
   });
@@ -884,6 +912,8 @@ test("Only a prepared compact ATD can opt into live Windows trims", async () => 
   assert.equal($("farmTrim").checked, false);
   $("farmTrim").checked = true;
   $("farmTrim").onchange();
+  $("farmWait").value = "15000";
+  $("farmWait").onchange();
   $("farmCopies").value = "3";
   $("matrixParallelism").value = "8";
   await $("farmCheck").onclick();
@@ -896,6 +926,7 @@ test("Only a prepared compact ATD can opt into live Windows trims", async () => 
   for (const args of [preview, start]) {
     assert.equal(args.parallelism, 1);
     assert.equal(args.farm.trim_after_boot, true);
+    assert.equal(args.farm.pressure_wait_ms, 15000);
     assert.equal(args.farm.keep_running, true);
   }
   $("farmGpu").value = "host";

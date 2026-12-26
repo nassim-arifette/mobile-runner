@@ -1,12 +1,14 @@
 //! Emulator configuration, boot admission and startup deadlines.
 
+mod report;
+use report::reported_port;
+
 use super::{
     adb, avd::avd_has_quickboot, avd_info, emulator, reserve_emulator, Android, BootOptions,
 };
 use crate::proc::OwnedChild;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    io::{ErrorKind, Read},
     net::TcpListener,
     path::Path,
     process::Command,
@@ -341,28 +343,6 @@ fn prepare_emulator(
         guest_mb,
         timeout,
     })
-}
-
-fn reported_port(listener: TcpListener, child: &mut OwnedChild, until: Instant) -> Result<u16> {
-    loop {
-        child.alive()?;
-        let remaining = until.saturating_duration_since(Instant::now());
-        ensure!(!remaining.is_zero(), "emulator did not report its port");
-        match listener.accept() {
-            Ok((sock, _)) => {
-                sock.set_read_timeout(Some(remaining.min(Duration::from_secs(3))))?;
-                let mut value = String::new();
-                sock.take(16).read_to_string(&mut value)?;
-                return value
-                    .trim()
-                    .parse::<u16>()
-                    .context("invalid emulator console port");
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e.into()),
-        }
-        thread::sleep(remaining.min(Duration::from_millis(100)));
-    }
 }
 
 impl Android {

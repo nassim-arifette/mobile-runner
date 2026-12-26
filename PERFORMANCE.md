@@ -900,6 +900,68 @@ python3 -I tests/benchmark_x86sim_launcher.py \
   --probe "$probe" > launcher.json
 ```
 
+### A smaller translation cache for a test runtime
+
+A phone can reuse translated code from other devices on the same runtime.
+x86Sim 0.21.0 includes training from the release alongside local recordings.
+Even its `hot` scope can translate a whole untrained system app. See
+[the planner](https://github.com/x86sim/x86sim/blob/v0.21.0/tools/launcher/core/src/aot.rs#L607-L674)
+and [the component filter](https://github.com/x86sim/x86sim/blob/v0.21.0/tools/launcher/core/src/aot.rs#L1438-L1447).
+
+On iOS 27.3 (24C64) the same 43 local recordings produced these builds.
+Each used the same placement and translator. The last build resumed after
+a host reserve stop.
+
+| Training and selection | Linked components | Main file length | Allocated on ext4 |
+| --- | ---: | ---: | ---: |
+| Release and local, default selection | 1,338 | 1,111.2 MiB | ~807 MiB |
+| Local, including 17 untrained apps | 350 | 754.6 MiB | ~402 MiB |
+| Local, only components with recorded blocks | 333 | 115.0 MiB | ~67 MiB |
+
+These are sparse files. The first build finished its main image but the
+disk reserve guard interrupted creation of the relocated copy. The last
+build used **137.6 MiB** including its relocated map, index and prelude.
+With two more recordings from a longer boot, the selection grew to 458
+components and the files used 244.6 MiB. Both totals exclude recordings
+and compiler intermediates. A smaller file can push translation work back
+to the running processes. Measure interactive readiness, app latency and
+PSS on the same workload before choosing a cache.
+
+#### Repeat with a private catalog
+
+Use the official Linux 0.21.0 AppRun with a dedicated test catalog. First
+exercise the apps and system services of interest and stop every device.
+Collect recordings from a single runtime. The cache can contain code seen
+by any phone using that build. Keep its contents private. The following
+example uses an existing 24C64 test profile. Set the phone name, paths and
+build to match your catalog.
+
+```sh
+launcher="$HOME/.local/lib/x86sim/0.21.0/AppRun"
+phone='Test iPhone'
+export X86SIM_DATA="$HOME/test-phones" X86SIM_CACHE="$HOME/test-code"
+mkdir -p "$HOME/scratch"
+work=$(mktemp -d "$HOME/scratch/translation.XXXXXX")
+python3 -I tests/benchmark_x86sim_cache.py "$launcher" "$phone" \
+  "$X86SIM_CACHE/jc-24C64" "$work/trial" --build
+```
+
+Omit `--build` for the plan alone. Use a new destination for every run.
+The command copies placement and stub metadata, reads local training
+directly and passes the selected names to one worker. It rejects ambiguous
+substring matches. It checks the completed build against the full selection
+before naming the cache directory. It leaves the original cache in place.
+
+To test this result with a separate run of the same offline catalog,
+set `X86SIM_CACHE="$work/trial"`, `X86SIM_AOT_AUTOUPDATE=0` and
+`X86SIM_APP_AOT=0` in the launcher's environment for that run only.
+The [MCP start path](https://github.com/x86sim/x86sim/blob/v0.21.0/tools/launcher/core/src/instance.rs#L1524-L1537)
+discards `X86SIM_A64_JITCACHE_DIR` and chooses the directory by runtime build.
+Changing the cache root can also create a fresh compatibility prefix.
+Expect a partial image and a recommendation to rebuild missing components
+when comparing it with the release's default plan. Check the mapped files
+in running processes before attributing any change to the new image.
+
 ### Two iPhone 17 Pro profiles on iOS 27.3
 
 We compared the same counter on private WSL profiles with the same

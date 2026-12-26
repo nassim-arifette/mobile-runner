@@ -17,6 +17,11 @@ pub(super) struct Memory {
 }
 
 impl Memory {
+    /// A smaller resident budget is safe only when both Windows counters are present.
+    pub(crate) fn checked_commit_mib(&self) -> Option<u64> {
+        self.available_mib.and(self.commit_available_mib)
+    }
+
     /// Either exhausted physical memory or exhausted Windows commit can
     /// prevent a guest from starting. Never substitute total machine RAM.
     pub(crate) fn headroom_mib(&self) -> Option<u64> {

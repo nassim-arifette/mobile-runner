@@ -45,7 +45,7 @@ pub(super) struct Matrix {
     /// Maximum concurrent targets, 1 to 8. Defaults to 8 on live sessions and 1 for a farm.
     #[schemars(range(min = 1, max = 8))]
     parallelism: Option<usize>,
-    /// Boot, test and stop temporary workers instead of using existing sessions.
+    /// Preview capacity, start a live group, or run tests on temporary workers.
     farm: Option<farm::Farm>,
     /// One to 100 steps. Use [] for a farm capacity check or a live group start.
     #[schemars(length(max = 100))]

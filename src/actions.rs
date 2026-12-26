@@ -124,6 +124,19 @@ impl Runner {
         matches!(&self.device, Some(Device::Android(d)) if d.can_trim_memory())
     }
 
+    /// A failed verification keeps the full resident allowance for this copy.
+    pub(crate) fn trim_restored_copy(&self, ram_mib: u32) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(&self.device, Some(Device::Android(d)) if d.trim_restored_copy(ram_mib))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ram_mib;
+            false
+        }
+    }
+
     pub fn is_disposable_vphone(&self) -> bool {
         matches!(&self.device, Some(Device::Vphone(v)) if v.is_disposable())
     }

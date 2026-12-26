@@ -1,4 +1,4 @@
-//! Compare Windows Quick Boot copies only on explicit group measurements.
+//! Check mapped Quick Boot images for explicit measurements and opt-in farm trims.
 //! No addresses, file paths or page contents leave this module.
 use super::{
     super::{Reading, Source},
@@ -77,6 +77,31 @@ impl Snapshot {
         }
         sample
     }
+}
+
+/// Verify a complete, stable RAM image in the owned job before reducing
+/// the retained estimate. A snapshot on disk alone is insufficient.
+pub(crate) fn mapped_owner(path: &Path, ram_mib: u32, processes: &[OwnedHandle]) -> Option<usize> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let image = Image::open(path)?;
+    if image.size / (1024 * 1024) != ram_mib as usize {
+        return None;
+    }
+    let mut owner = None;
+    for (index, process) in processes.iter().enumerate() {
+        if let Some(base) = image.view(process.as_raw_handle(), deadline)? {
+            if owner.is_some() {
+                return None;
+            }
+            owner = Some((index, base));
+        }
+    }
+    let (index, base) = owner?;
+    let handle = processes[index].as_raw_handle();
+    if image.view(handle, deadline)?? != base || Image::open(path)? != image || !alive(handle) {
+        return None;
+    }
+    Some(index)
 }
 
 fn alive(handle: HANDLE) -> bool {

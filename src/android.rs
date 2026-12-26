@@ -12,6 +12,7 @@ mod readiness;
 mod ui;
 
 use adb::UiReader;
+pub(crate) use avd::snapshot_ram_mib;
 pub use avd::{
     avd_info, catalog, create_avd, create_template, delete_avd, discover_avds, images, run_native,
     running_avds, BootOptions, DeviceInfo,

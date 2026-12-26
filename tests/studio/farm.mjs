@@ -862,3 +862,60 @@ test("A lost Windows trim response is reported once and never retried", async ()
   assert.deepEqual(calls, ["Live λ", "Control", "東京"]);
   assert.match($("groupReadings").textContent, /confirmed on 2 of 3.*\nUnconfirmed · Control/);
 });
+test("Only a prepared compact ATD can opt into live Windows trims", async () => {
+  const ui = await studio(0, ({ arguments: args }) => {
+    const plan = args.farm.plan_only;
+    return Response.json({
+      ok: !!plan, farm: { available_mib: 5730, reserve_mib: 768, parallelism: 1,
+        commit_per_copy_mib: 1152, trim_after_boot: true, trimmed: plan ? undefined : 1 },
+      results: args.targets.map((target, i) => plan
+        ? { target, ok: true, estimated_mib: 1152, retained_mib: 320, fits_live_group: true }
+        : { target, ok: i < 2, kept_awake: i < 2, error: i === 2 ? "No more commit" : undefined }),
+    });
+  }, { ...devices, avds: { ok: true, output: "Tiny" },
+    avd_details: [{ name: "Tiny", api: 30, image_tag: "aosp_atd", quick_boot: true, quick_boot_memory_mb: 512 }] });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  assert.equal($("farmTrimField").hidden, true);
+  $("farmBoot").value = "quick";
+  $("farmBoot").onchange();
+  assert.equal($("farmTrimField").hidden, false);
+  assert.equal($("farmTrim").checked, false);
+  $("farmTrim").checked = true;
+  $("farmTrim").onchange();
+  $("farmCopies").value = "3";
+  $("matrixParallelism").value = "8";
+  await $("farmCheck").onclick();
+  assert.match($("farmSummary").textContent, /3 of 3.*320 MiB.*1152 MiB of commit/);
+  await $("farmStart").onclick();
+  assert.match($("farmSummary").textContent, /Trimmed 1 of 2.*full RAM estimate.*No more commit/);
+  const [preview, start] = ui.requests.map((r) => r.arguments);
+  assert.equal(preview.farm.plan_only, true);
+  assert.equal(start.farm.plan_only, undefined);
+  for (const args of [preview, start]) {
+    assert.equal(args.parallelism, 1);
+    assert.equal(args.farm.trim_after_boot, true);
+    assert.equal(args.farm.keep_running, true);
+  }
+  $("farmGpu").value = "host";
+  $("farmGpu").onchange();
+  assert.equal($("farmTrimField").hidden, true);
+  assert.equal($("farmTrim").checked, false);
+  $("farmGpu").value = "";
+  $("farmGpu").onchange();
+  assert.equal($("farmTrimField").hidden, false);
+  assert.equal($("farmTrim").checked, false);
+});
+
+test("An unsupported host or mismatched saved RAM hides the live trim option", async () => {
+  for (const [os, ram] of [["linux", 640], ["macos", 640], ["windows", 512], ["windows", null]]) {
+    const ui = await studio(0, () => Response.json({}), { ...devices, host: { os },
+      avds: { ok: true, output: "Tiny" },
+      avd_details: [{ name: "Tiny", api: 35, image_tag: "aosp_atd", quick_boot: true, quick_boot_memory_mb: ram }] });
+    const $ = ui.document.getElementById;
+    $("emptyFarm").onclick();
+    $("farmBoot").value = "quick";
+    $("farmBoot").onchange();
+    assert.equal($("farmTrimField").hidden, true);
+  }
+});

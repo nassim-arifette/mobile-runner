@@ -30,6 +30,7 @@ function farmSelect(id, items, selected) {
 function setFarmMode(enabled, saved = null) {
   farmState.enabled = enabled;
   farmState.saved = saved;
+  $("farmTrim").checked = false;
   $("matrixLive").setAttribute("aria-pressed", String(!enabled));
   $("matrixFarm").setAttribute("aria-pressed", String(enabled));
   $("matrixTargets").hidden = enabled;
@@ -199,6 +200,27 @@ function matrixScheduling(choices) {
   return result;
 }
 
+function canTrimFarmCopies(avd, phones) {
+  const info = discovered.avdDetails?.[avd];
+  return discovered.os === "windows" && !phones.length && info?.image_tag === "aosp_atd" &&
+    [30, 35].includes(info.api) && info.quick_boot === true && $("farmBoot").value === "quick" &&
+    $("farmMemory").value === farmGuestRam(avd) && info.quick_boot_memory_mb === Number($("farmMemory").value) &&
+    ["", "software"].includes($("farmGpu").value) && ["", "0.3"].includes($("farmScale").value);
+}
+
+// Live group preparation is separate from tests and saved scenarios.
+function farmLaunch(choices, preview = false) {
+  const args = { targets: choices.map((i) => i.value), steps: [], ...matrixScheduling(choices) };
+  if ($("farmTrim").checked && canTrimFarmCopies($("farmAvd").value, farmPhones()))
+    args.farm.trim_after_boot = true;
+  if (!preview || args.farm.trim_after_boot) {
+    args.parallelism = 1;
+    args.farm.keep_running = true;
+  }
+  if (preview) args.farm.plan_only = true;
+  return args;
+}
+
 function refreshFarm() {
   farmState.revision++;
   $("farmSummary").textContent = "";
@@ -207,6 +229,8 @@ function refreshFarm() {
   const large = discovered.avdDetails?.[avd]?.api >= 37;
   $("farmAndroid").hidden = $("farmBootField").hidden = $("farmRendering").hidden = !avd;
   const phones = farmPhones();
+  $("farmTrimField").hidden = !farmState.enabled || !canTrimFarmCopies(avd, phones);
+  if ($("farmTrimField").hidden) $("farmTrim").checked = false;
   $("farmIosMemoryField").hidden = $("farmCode").hidden = !phones.length;
   $("farmCodeReport").textContent = "";
   $("farmIosMemoryNote").hidden = !phones.some(farmPhoneLowRam);
@@ -236,10 +260,11 @@ function refreshFarm() {
   updateMatrixFields();
 }
 $("farmAvd").onchange = () => {
+  $("farmTrim").checked = false;
   $("farmMemory").value = farmGuestRam($("farmAvd").value);
   refreshFarm();
 };
-for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmIosMemory", "farmReserve", "matrixParallelism"])
+for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmTrim", "farmIosMemory", "farmReserve", "matrixParallelism"])
   $(id).onchange = refreshFarm;
 $("farmCopies").oninput = refreshFarm;
 $("matrixFarm").onclick = () => setFarmMode(true);
@@ -253,8 +278,7 @@ $("farmCheck").onclick = async () => {
   $("farmCheck").disabled = true;
   try {
     const choices = farmChoices(true);
-    const args = { targets: choices.map((i) => i.value), steps: [], ...matrixScheduling(choices) };
-    args.farm.plan_only = true;
+    const args = farmLaunch(choices, true);
     const result = JSON.parse(await call("run_matrix", args));
     if (revision !== farmState.revision) return;
     const { available_mib: free, reserve_mib: reserve, parallelism: width } = result.farm;
@@ -273,6 +297,12 @@ $("farmCheck").onclick = async () => {
     label.dataset.warning = String(blocked > 0 || (planned !== null && planned < costs.length));
     const live = planned === null ? "" : planned + " of " + costs.length +
       " may fit in a live group. Memory is checked again before each start. ";
+    if (args.farm.trim_after_boot && planned !== null) {
+      label.textContent = live + gibText(free) + " GiB available. Each verified trim budgets " +
+        result.results[0].retained_mib + " MiB of RAM and " + result.farm.commit_per_copy_mib +
+        " MiB of commit per copy. A cold boot keeps the full RAM estimate.";
+      return;
+    }
     label.textContent = gibText(free) + " GiB available · " + gibText(largest) + " GiB estimated for the largest job. " + live +
       (blocked ? blocked + (blocked === 1 ? " job may need" : " jobs may need") + " more memory."
         : "Up to " + capacity + " at once at that size. " + concurrency);
@@ -310,18 +340,19 @@ async function startFarmGroup() {
   button.textContent = "Starting…";
   label.dataset.warning = "false";
   try {
-    const choices = farmChoices(true);
-    const targets = choices.map((i) => i.value);
-    const { farm } = matrixScheduling(choices);
+    const args = farmLaunch(farmChoices(true));
+    const { targets } = args;
     label.textContent = "Starting " + devicesText(targets.length) + " in order. Each will stay awake.";
     farmState.pending = new Set(targets);
-    const args = { targets, steps: [], parallelism: 1, farm: { ...farm, keep_running: true } };
     const result = JSON.parse(await call("run_matrix", args));
     farmState.pending = null;
     const failed = result.results.filter((r) => !r.ok);
     const started = result.results.filter((r) => r.ok && r.kept_awake).length;
     const waited = result.farm?.pressure_waited_ms;
+    const trims = result.farm?.trimmed;
     const message = started + " of " + targets.length + " started and kept awake." +
+      (Number.isInteger(trims) && started ? " Trimmed " + trims + " of " + started + " after boot." +
+        (trims < started ? " Other copies kept the full RAM estimate." : "") : "") +
       (waited > 0 ? " Waited " + (waited / 1000).toFixed(2) + " s for free memory between starts." : "") +
       (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
     await refresh(false);

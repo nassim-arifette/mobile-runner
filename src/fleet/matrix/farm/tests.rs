@@ -112,7 +112,7 @@ fn bad_recipes_and_invalid_late_steps_cannot_start_the_first_worker() {
 
 #[test]
 fn admission_rejection_has_no_side_effect_and_releases_every_name() -> Result<()> {
-    if !headroom().is_some_and(|available| available < 1_048_576) {
+    if !headroom(None).is_some_and(|available| available < 1_048_576) {
         return Ok(());
     }
     let fleet = Fleet::default();
@@ -253,5 +253,25 @@ fn a_control_gate_can_veto_the_first_and_last_boot_without_leaking_a_session() -
     assert!(fleet.slots.lock().unwrap().is_empty());
     let watch = fleet.watch();
     assert!(watch.devices.is_empty() && watch.farm.is_empty() && watch.sessions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn automatic_trim_rejects_unrelated_or_temporary_work_before_launch() -> Result<()> {
+    let fleet = Fleet::default();
+    let mut m = args(2);
+    m["farm"]["trim_after_boot"] = json!(true);
+    assert!(matrix(&fleet, m.clone()).is_err());
+    m["parallelism"] = json!(1);
+    m["farm"]["keep_running"] = json!(true);
+    assert!(matrix(&fleet, m.clone()).is_err());
+    m["farm"]["devices"]["worker-1"] = json!({"x86sim": "Test phone λ"});
+    assert!(matrix(&fleet, m.clone()).is_err());
+    assert!(fleet.slots.lock().unwrap().is_empty());
+    m["farm"]["trim_after_boot"] = json!(false);
+    let response = matrix(&fleet, m)?;
+    assert!(response["farm"].get("trim_after_boot").is_none());
+    assert!(response["farm"].get("trimmed").is_none());
+    assert!(fleet.slots.lock().unwrap().is_empty());
     Ok(())
 }

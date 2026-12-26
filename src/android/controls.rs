@@ -35,6 +35,26 @@ impl Android {
                 .is_some_and(|child| child.supports_live_trim())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn trim_restored_copy(&self, ram_mib: u32) -> bool {
+        let (Some(child), Some(path)) = (self.owned.as_ref(), self.snapshot_image.as_deref())
+        else {
+            return false;
+        };
+        !self.paused
+            && self.can_trim_memory()
+            && child.trim_mapped_job(|members| crate::profile::mapped_owner(path, ram_mib, members))
+    }
+
+    fn trim_live_working_set(&self) -> bool {
+        !self.paused
+            && self.can_trim_memory()
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|child| child.trim_live_working_set())
+    }
+
     pub fn control(
         &mut self,
         action: &str,
@@ -67,9 +87,7 @@ impl Android {
             }
             ensure!(!self.paused, "This emulator is already paused");
             ensure!(
-                self.owned
-                    .as_ref()
-                    .is_some_and(|child| child.trim_live_working_set()),
+                self.trim_live_working_set(),
                 "Windows could not trim the emulator working set"
             );
             return Ok(json!({

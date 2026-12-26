@@ -3,14 +3,21 @@ use crate::proc::{self, OwnedChild};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::BufReader,
     path::Path,
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, SyncSender},
+        Arc, Mutex, Weak,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wait_timeout::ChildExt;
+
+mod router;
+use router::{Packet, Router, MAX_IN_FLIGHT};
 
 const MAX_REQUEST: usize = 128 * 1024;
 #[cfg(windows)]
@@ -85,59 +92,6 @@ pub fn app_path(path: &Path, _distro: Option<&str>) -> Result<String> {
     Ok(path.to_owned())
 }
 
-// Each worker has at most one outstanding request. Both writing stdin and
-// reading stdout can block, so keep both on the same deadline-bound worker.
-struct Request {
-    bytes: Vec<u8>,
-    id: Option<u64>,
-}
-
-fn exchange(input: &mut impl Write, output: &mut impl BufRead, req: Request) -> Result<Value> {
-    input.write_all(&req.bytes)?;
-    input.flush()?;
-    let Some(id) = req.id else {
-        return Ok(Value::Null);
-    };
-    let mut bytes = Vec::new();
-    for _ in 0..64 {
-        bytes.clear();
-        output
-            .by_ref()
-            .take(proc::LIMIT as u64 + 1)
-            .read_until(b'\n', &mut bytes)?;
-        ensure!(
-            bytes.len() <= proc::LIMIT,
-            "local simulator response exceeds 32 MiB"
-        );
-        ensure!(
-            bytes.last() == Some(&b'\n'),
-            "local simulator disconnected during request {id}"
-        );
-        let mut frame: Value = serde_json::from_slice(&bytes).context("invalid local RPC frame")?;
-        ensure!(
-            frame["jsonrpc"] == "2.0",
-            "invalid local simulator JSON-RPC version"
-        );
-        if frame.get("id").is_none()
-            && frame["method"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("notifications/"))
-        {
-            continue;
-        }
-        ensure!(frame["id"] == id, "unexpected local simulator response id");
-        if let Some(err) = frame.get("error") {
-            bail!("local simulator RPC error: {}", diagnostic(&err["message"]));
-        }
-        ensure!(
-            frame["result"].is_object(),
-            "invalid local simulator response"
-        );
-        return Ok(frame["result"].take());
-    }
-    bail!("excessive local simulator notifications")
-}
-
 pub fn diagnostic(text: &Value) -> String {
     text.as_str()
         .unwrap_or("missing error details")
@@ -146,15 +100,42 @@ pub fn diagnostic(text: &Value) -> String {
         .collect()
 }
 
+/// A session only owns a handle. The last session closes stdin and reaps
+/// the process. A weak pool entry cannot keep a WSL process running.
 pub struct Rpc {
-    child: OwnedChild,
-    send: Option<SyncSender<Request>>,
-    receive: Receiver<Result<Value>>,
-    sequence: u64,
+    connection: Option<Arc<Connection>>,
 }
 
-impl Rpc {
-    pub fn spawn(mut command: Command) -> Result<Self> {
+pub(crate) struct WeakRpc(Weak<Connection>);
+
+impl WeakRpc {
+    pub fn upgrade(&self) -> Option<Rpc> {
+        let connection = self.0.upgrade()?;
+        (!connection.router.closed()).then_some(Rpc {
+            connection: Some(connection),
+        })
+    }
+
+    pub fn expired(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
+struct Connection {
+    child: Mutex<OwnedChild>,
+    send: Option<SyncSender<Packet>>,
+    router: Arc<Router>,
+    sequence: AtomicU64,
+}
+
+impl Connection {
+    fn abort(&self, reason: &str) {
+        self.router.close(reason);
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.child.kill();
+    }
+
+    fn spawn(mut command: Command) -> Result<Arc<Self>> {
         let mut child = OwnedChild::from_child(
             command
                 .stdin(Stdio::piped())
@@ -171,110 +152,160 @@ impl Rpc {
                 .take()
                 .context("local simulator stdout")?,
         );
-        let (send, requests) = mpsc::sync_channel(1);
-        let (replies, receive) = mpsc::sync_channel(1);
+        let (send, requests) = mpsc::sync_channel(MAX_IN_FLIGHT);
+        let router = Arc::new(Router::default());
+        let wire = Arc::new(Self {
+            child: Mutex::new(child),
+            send: Some(send),
+            router: router.clone(),
+            sequence: AtomicU64::new(0),
+        });
+        // Neither worker holds the connection while blocked on a pipe.
+        let writer = Arc::downgrade(&wire);
+        let writes = router.clone();
         thread::Builder::new()
-            .name("simulator-rpc".into())
+            .name("simulator-write".into())
             .spawn(move || {
-                for req in requests {
-                    let reply = exchange(&mut input, &mut output, req);
-                    let failed = reply.is_err();
-                    if replies.send(reply).is_err() || failed {
-                        break;
+                for packet in requests {
+                    if let Err(error) = writes.write(&mut input, packet) {
+                        if let Some(conn) = writer.upgrade() {
+                            conn.abort(&format!("local simulator write failed: {error:#}"));
+                        }
+                        return;
                     }
                 }
             })?;
-        Ok(Self {
-            child,
-            send: Some(send),
-            receive,
-            sequence: 0,
-        })
-    }
-    /// A failed exchange invalidates this channel. Only separate cleanup
-    /// operations may open a replacement. Never replay the original request.
-    pub(crate) fn disconnected(&self) -> bool {
-        self.send.is_none()
+        let reader = Arc::downgrade(&wire);
+        thread::Builder::new()
+            .name("simulator-read".into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                loop {
+                    if let Err(error) = router.read(&mut output, &mut buf) {
+                        if let Some(conn) = reader.upgrade() {
+                            conn.abort(&format!("{error:#}"));
+                        }
+                        return;
+                    }
+                    // Release an exceptional screenshot or tools listing while idle.
+                    if buf.capacity() > MAX_REQUEST {
+                        buf = Vec::new();
+                    }
+                }
+            })?;
+        Ok(wire)
     }
 
-    pub fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        let send = self
+    fn submit(&self, packet: Packet, timeout: Duration) -> Result<Value> {
+        let id = packet.id;
+        let reply = self.router.register(&packet)?;
+        if self
             .send
             .as_ref()
+            .expect("active connection")
+            .try_send(packet)
+            .is_err()
+        {
+            self.router.abandon(id);
+            bail!("local simulator write queue full or disconnected");
+        }
+        match reply.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(_) => {
+                if !self.router.abandon(id) {
+                    self.abort("local simulator pipe stalled or too many unanswered calls");
+                }
+                bail!("local RPC deadline exceeded or disconnected");
+            }
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // EOF lets the server release its leases. OwnedChild reaps it if stuck.
+        self.send.take();
+        let child = self.child.get_mut().unwrap_or_else(|e| e.into_inner());
+        let _ = child.child.wait_timeout(Duration::from_millis(750));
+    }
+}
+
+impl Rpc {
+    pub fn spawn(command: Command) -> Result<Self> {
+        Ok(Self {
+            connection: Some(Connection::spawn(command)?),
+        })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn child_id(&self) -> Result<u32> {
+        let wire = self
+            .connection
+            .as_ref()
+            .context("missing local simulator")?;
+        Ok(wire
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .child
+            .id())
+    }
+
+    pub(crate) fn downgrade(&self) -> Option<WeakRpc> {
+        self.connection
+            .as_ref()
+            .map(|conn| WeakRpc(Arc::downgrade(conn)))
+    }
+
+    pub(crate) fn disconnected(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_none_or(|conn| conn.router.closed())
+    }
+
+    /// A failed exchange invalidates this session. A late reply cannot be
+    /// delivered to another device. Only explicit cleanup may reconnect.
+    pub fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let conn = self
+            .connection
+            .as_ref()
             .context("local simulator disconnected, start a new session")?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .context("invalid local RPC deadline")?;
+        let id = conn
+            .sequence
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| anyhow::anyhow!("local RPC sequence exhausted"))?
+            + 1;
+        let notification = method.starts_with("notifications/");
         let mut frame = json!({"jsonrpc":"2.0","method":method,"params":params});
-        let id = if method.starts_with("notifications/") {
-            None
-        } else {
-            self.sequence += 1;
-            frame["id"] = json!(self.sequence);
-            Some(self.sequence)
-        };
+        if !notification {
+            frame["id"] = json!(id);
+        }
         let mut bytes = serde_json::to_vec(&frame)?;
         ensure!(
             bytes.len() < MAX_REQUEST,
             "local simulator request exceeds 128 KiB"
         );
         bytes.push(b'\n');
-        if send.try_send(Request { bytes, id }).is_err() {
-            self.send.take();
-            bail!("local RPC worker disconnected");
-        }
-        let result = self
-            .receive
-            .recv_timeout(timeout)
-            .context("local RPC deadline exceeded or disconnected")
-            .and_then(|r| r);
+        let packet = Packet {
+            id,
+            bytes,
+            notification,
+            deadline,
+        };
+        let result = conn.submit(packet, deadline.saturating_duration_since(Instant::now()));
         if result.is_err() {
-            // A gesture or install may already have run. Never re-send it, or
-            // let a late response belong to the next command on this session.
-            self.send.take();
-            let _ = self.child.child.kill();
+            self.connection.take();
         }
         result
     }
 }
-impl Drop for Rpc {
-    fn drop(&mut self) {
-        // EOF lets the server release its leases. OwnedChild reaps it if stuck.
-        self.send.take();
-        let _ = self.child.child.wait_timeout(Duration::from_millis(750));
-    }
-}
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    #[test]
-    fn one_write_per_exchange_even_with_unrelated_or_partial_frames() -> Result<()> {
-        let packet = || Request {
-            bytes: b"gesture\n".to_vec(),
-            id: Some(3),
-        };
-        let mut output = Vec::new();
-        let frames = concat!(
-            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"ok\":true}}\r\n",
-        );
-        assert_eq!(
-            exchange(&mut output, &mut frames.as_bytes(), packet())?["ok"],
-            true
-        );
-        assert_eq!(output, b"gesture\n");
-        for invalid in [
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"message\":\"failed\"}}\n",
-            "",
-        ] {
-            output.clear();
-            assert!(exchange(&mut output, &mut invalid.as_bytes(), packet()).is_err());
-            assert_eq!(output, b"gesture\n");
-        }
-        Ok(())
-    }
-
-    #[cfg(windows)]
     #[test]
     fn translate_windows_drive_path_fast() {
         assert_eq!(

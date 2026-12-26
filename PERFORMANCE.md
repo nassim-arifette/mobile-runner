@@ -363,6 +363,20 @@ Both are workload estimates. The initial Windows commit budget charges
 the full 1,152 or 1,280 MiB per live copy respectively. Current headroom
 is checked again between starts. See [the Studio steps](docs/GUIDE.md#trim-windows-copies-at-startup).
 
+The Android 15 check used the same preinstalled counter, a 640 MiB
+AOSP ATD, seven requested copies and a 768 MiB reserve. Each accepted
+copy again passed 110 taps including the idle check. A cold fallback
+or an unverified trim keeps the regular reservation.
+
+| Android 15 | Initial free MiB | Live | Final private MiB | Final commit MiB | Final ten taps per device |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary live group | 3,956 | 3 | 1,649 | 2,947 | 0.886 s |
+| Trim after verified restore | 3,883 | 5 | 1,997 | 4,894 | 0.667 s |
+
+This single pair measures capacity under the available headroom. There
+was no additional trim. Private resident RAM per active copy fell from
+550 to 399 MiB. The larger group still used more RAM and private commit.
+
 ### What the copies actually share
 
 Three Android 11 copies restored one 512 MiB image. Studio sent the APK
@@ -389,6 +403,37 @@ only the first produced 1, 0, 0. Installing a different APK with the
 same package name on the third produced A, A, B by checksum. A fresh
 fourth copy still inherited A at zero. A template includes app data, so
 use a clean test profile with no personal accounts.
+
+### Sharing the M2 launcher connection
+
+The Linux test opened either two or eight MCP clients using the local
+M2 launcher, queried the inventory in parallel five times, read each
+launcher process once from `smaps_rollup` and released every connection.
+No phone was started. Each row gives the medians of four runs. We used
+both run orders and excluded a warm-up. Startup includes the MCP handshake.
+
+| Clients | Processes | Combined PSS | Private resident | Startup | Inventory round |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 2 | 22.99 MiB | 10.11 MiB | 252 ms | 8.55 ms |
+| 2 | 1 | 17.96 MiB | 17.82 MiB | 157 ms | 9.15 ms |
+| 8 | 8 | 43.16 MiB | 24.53 MiB | 716 ms | 15.57 ms |
+| 8 | 1 | 19.36 MiB | 19.22 MiB | 165 ms | 16.88 ms |
+
+The proportional cost fell by 5.04 MiB for two clients and 23.80 MiB for
+eight. Fewer processes can increase the pages classified as private when
+only one process still maps a library. The inventory rounds were slightly
+slower. A shared connection affects only the launcher. Each running
+simulator still needs memory for its own services and apps.
+
+To repeat on Linux, select an isolated launcher using `MOBILE_X86SIM_BIN`
+and set `X86SIM_MOBILE_RUNNER=1`. Run the following in a shell once with
+`MOBILE_X86SIM_SHARED_MCP=0` and again with `1`. Use a direct executable
+or a wrapper that replaces itself with the executable.
+
+```sh
+MOBILE_BENCH_CLIENTS=8 MOBILE_X86SIM_SHARED_MCP=1 \
+  cargo test --locked launcher_processes -- --ignored --nocapture --test-threads=1
+```
 
 ### Two iPhone 17 Pro profiles on iOS 27.3
 

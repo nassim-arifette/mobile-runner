@@ -1,4 +1,4 @@
-//! One initialized x86Sim MCP connection per session.
+//! Independent x86Sim sessions can share a compatible M2 transport.
 use super::{build, RPC_TIMEOUT};
 use crate::{
     linux_engine::{Engine as LinuxEngine, Installation},
@@ -99,6 +99,13 @@ impl Mcp {
             None => install.x86sim_command()?,
         };
         cmd.arg("mcp");
+        match low_ram {
+            Some(low) => pool::session(install, cmd, low),
+            None => Self::initialize(install, cmd),
+        }
+    }
+
+    fn initialize(install: Installation, cmd: std::process::Command) -> Result<Self> {
         let mut client =
             Rpc::spawn(cmd).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;
         let hello = client.request(
@@ -225,4 +232,5 @@ impl Mcp {
 }
 
 mod idle;
+mod pool;
 pub(super) use idle::{query, ReadClient};

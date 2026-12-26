@@ -3,7 +3,7 @@
 Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
        [--quick-boot [--trim-after-boot]] [--check-reinstall] [--trim-after-warmup]
-       [--recipients N | --select 1 3 5] [--pressure-wait-ms 15000]
+       [--recipients N | --select 1 3 5] [--pressure-wait-ms 15000] [--profile-samples 3]
 
 The AVD must not already contain the counter. Only disposable copies are
 started. By default the first and last live members receive the APK. Explicit
@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-from protocol import Agent, redact
+from protocol import Agent, BINARY, redact
 
 PACKAGE = "org.example.mobilercounter"
 
@@ -75,8 +75,45 @@ def profile(url, session):
 
 def measure_group(agent, selected):
     requested = {row["target"]: row["session"] for row in selected}
-    report = tool(agent, "sessions", measure=requested)
+    return checked_group(tool(agent, "sessions", measure=requested), requested)
+
+
+def record_group(result, stage, agent, selected, samples):
+    """Time only the pinned MCP request and check every response independently."""
+    if samples == 1:
+        result[stage] = measure_group(agent, selected)
+        return
+    require(2 <= samples <= 9, "Invalid profile sample count")
+    requested = {row["target"]: row["session"] for row in selected}
+    seconds, overlaps, previous = [], [], {}
+    for _ in range(samples):
+        # The process profiler can reuse counters for one second. Wait outside
+        # the timer, including before the first request after a profile check.
+        time.sleep(1.1)
+        start = time.perf_counter()
+        report = tool(agent, "sessions", measure=requested)
+        seconds.append(round(time.perf_counter() - start, 6))
+        result[stage] = checked_group(report, requested)
+        stamps = {r["target"]: r["performance"].get("sampled_at_ms")
+                  for r in report["sessions"] if "performance" in r}
+        require(not report["accounting"]["missing"] and
+                all(isinstance(t, int) and t > previous.get(k, 0) for k, t in stamps.items()),
+                "Missing or stale process reading")
+        previous = stamps
+        overlaps.append(report["accounting"].get("snapshot_overlap_mib"))
+    result.setdefault("profile_timings", {})[stage] = {
+        "seconds": seconds, "median_seconds": statistics.median(seconds),
+        "snapshot_overlap_mib": overlaps, "complete_overlap": sum(v is not None for v in overlaps),
+        "gap_ms": 1100, "devices": len(requested),
+    }
+
+
+def checked_group(report, requested):
     measured = {row["target"]: row for row in report["sessions"] if "performance" in row}
+    require(len(measured) == sum("performance" in row for row in report["sessions"]),
+            "Duplicate measurements for one target")
+    require({t: r["session"] for t, r in measured.items()} == requested,
+            "Measured the wrong sessions")
     summary = report["accounting"]
     require(summary["selected"] == len(requested), "Wrong group size")
     require(summary["measured"] + len(summary["missing"]) == len(requested), "Incomplete coverage")
@@ -110,8 +147,6 @@ def measure_group(agent, selected):
                 "Quick Boot overlap must describe one complete selection")
     else:
         require("snapshot_overlap_mib" not in summary, "Missing snapshot evidence")
-    require({t: r["session"] for t, r in measured.items()} == requested,
-            "Measured the wrong sessions")
     fields = ("state", "memory_mib", "memory_kind", "resident", "gpu_helper_mib", "gpu_shared_by",
               "ksm_mapped_mib", "swap_pss_mib", "private_commit_mib", "snapshot_overlap_mib")
     return {t: {k: row["performance"][k] for k in fields if k in row["performance"]}
@@ -366,7 +401,8 @@ def benchmark(args):
     if args.reader:
         env["MOBILE_ANDROID_UI_APK"] = str(args.reader.resolve(strict=True))
     farm = live_recipe(targets, args)
-    result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot}
+    result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot,
+              "runner_sha256": file_digest(Path(BINARY))}
     with contextlib.closing(Agent("--studio", env)) as agent:
         url = agent.studio_url()
         agent.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
@@ -399,7 +435,7 @@ def benchmark(args):
             result["selected"] = [s["target"] for s in selected]
             result["before"] = before
             result["idle"] = [profile(url, s) for s in live]
-            result["before_install"] = measure_group(agent, selected)
+            record_group(result, "before_install", agent, selected, args.profile_samples)
             now = time.perf_counter()
             upload = send_apk(url, args.apk, selected)
             result["install_seconds"] = round(time.perf_counter() - now, 3)
@@ -407,8 +443,9 @@ def benchmark(args):
             result["upload_bytes"] = args.apk.stat().st_size
             # Keep the install timing independent of the profiler cache.
             # Sample before pm or a launch can affect the devices.
-            time.sleep(1.1)
-            result["after_install"] = measure_group(agent, selected)
+            if args.profile_samples == 1:
+                time.sleep(1.1)
+            record_group(result, "after_install", agent, selected, args.profile_samples)
             after = [installed(args.adb, s) for s in live]
             require(after == [s in selected for s in live], "Unexpected package distribution")
             result["after"] = after
@@ -418,7 +455,7 @@ def benchmark(args):
             result["checks"] = exercise(agent, live, args.rounds, selected=selected,
                                         trim_after_warmup=args.trim_after_warmup)
             result["active"] = [profile(url, s) for s in live]
-            result["measured"] = measure_group(agent, selected)
+            record_group(result, "measured", agent, selected, args.profile_samples)
             result["active_apps"] = check_apps(agent, live, after, True)
             final = result["checks"]["verified_per_selection"]
             if args.check_reinstall:
@@ -460,6 +497,8 @@ if __name__ == "__main__":
     parser.add_argument("--reserve", type=int, default=768)
     parser.add_argument("--pressure-wait-ms", type=int,
                         help="Wait up to this many milliseconds in total for free RAM between boots (0–60000)")
+    parser.add_argument("--profile-samples", type=int, choices=range(1, 10), default=1,
+                        help="Measure the selected group 1–9 times per stage, with fresh counters for repeats")
     parser.add_argument("--rounds", type=int, default=3)
     options = parser.parse_args()
     if options.trim_after_boot and not options.quick_boot:

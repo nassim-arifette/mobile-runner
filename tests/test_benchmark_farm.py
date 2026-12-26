@@ -22,6 +22,50 @@ class SelectionTests(unittest.TestCase):
         ]
         self.names = [row["target"] for row in self.live]
 
+    def reading(self, timestamp, overlap=None):
+        rows = [dict(row, performance={"state": "ready", "sampled_at_ms": timestamp,
+                                       "memory_kind": "pss", "memory_mib": 12.5})
+                for row in self.live[:2]]
+        summary = {"selected": 2, "measured": 2, "missing": [], "proportional_mib": 25}
+        if overlap is not None:
+            summary["snapshot_overlap_mib"] = overlap
+            for row in rows:
+                row["performance"]["snapshot_overlap_mib"] = overlap
+        return {"sessions": rows, "accounting": summary}
+
+    def test_separate_fresh_counter_timing_from_overlap_coverage(self):
+        output = {}
+        reads = [self.reading(100, 4), self.reading(1200), self.reading(2300, 0)]
+        with patch.object(bench, "tool", side_effect=reads) as call, \
+                patch.object(bench.time, "sleep") as pause, \
+                patch.object(bench.time, "perf_counter", side_effect=[0, .25, 3, 3.5, 6, 6.125]):
+            bench.record_group(output, "before_install", None, self.live[:2], 3)
+        self.assertEqual(call.call_count, 3)
+        for args in call.call_args_list:
+            self.assertEqual(args.args, (None, "sessions"))
+            self.assertEqual(args.kwargs, {"measure": {"copy-1": 71, "copy-2": 72}})
+        self.assertEqual([p.args for p in pause.call_args_list], [(1.1,)] * 3)
+        times = output["profile_timings"]["before_install"]
+        self.assertEqual(times["seconds"], [.25, .5, .125])
+        self.assertEqual(times["median_seconds"], .25)
+        self.assertEqual(times["snapshot_overlap_mib"], [4, None, 0])
+        self.assertEqual(times["complete_overlap"], 2)
+
+    def test_repeated_read_rejects_stale_replaced_or_duplicate_targets(self):
+        for fault in ("stale", "replaced", "duplicate"):
+            report = self.reading(1200)
+            last = report["sessions"][-1]
+            if fault == "stale":
+                last["performance"]["sampled_at_ms"] = 100
+            elif fault == "replaced":
+                last["session"] += 1
+            else:
+                report["sessions"].append(last.copy())
+            with self.subTest(fault=fault), patch.object(bench.time, "sleep"), \
+                    patch.object(bench, "tool", side_effect=[self.reading(100), report]), \
+                    self.assertRaises(RuntimeError):
+                bench.record_group({}, "measured", None, self.live[:2], 2)
+
     def test_live_wait_and_reserve_are_independent_and_checked_before_boot(self):
         args = SimpleNamespace(quick_boot=True, trim_after_boot=True, avd="ATD λ",
                                reserve=768, pressure_wait_ms=None)

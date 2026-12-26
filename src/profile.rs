@@ -5,6 +5,8 @@
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::snapshot::mapped_owner;
 mod x86sim;
 
 use serde::Serialize;

@@ -127,6 +127,8 @@ fn for_tool(name: &str) -> Definition {
             json!({"ok":boolean,"farm":{"type":"object","properties":{
                 "parallelism":integer,"plan_only":boolean,"peak_active":integer,
                 "keep_running":boolean,"started":integer,
+                "trim_after_boot":boolean,"trimmed":integer,
+                "commit_available_mib":integer,"commit_per_copy_mib":integer,
                 "reserve_mib":integer,"duration_ms":integer,
                 "pressure_wait_ms":integer,"pressure_waited_ms":integer,"pressure_holds":integer,
                 "available_mib":{"type":["integer","null"]}}},
@@ -135,7 +137,7 @@ fn for_tool(name: &str) -> Definition {
                     "target":string,"ok":boolean,"failed_step":integer,"completed":integer,
                     "code":string,"tool":string,"error":string,"snapshot":object,
                     "engine":string,"phase":string,"boot_ms":integer,"stop_ms":integer,
-                    "session":integer,"kept_awake":boolean,
+                    "session":integer,"kept_awake":boolean,"trimmed_after_boot":boolean,
                     "estimated_mib":integer,"retained_mib":integer,
                     "fits_now":{"type":["boolean","null"]},"fits_live_group":{"type":["boolean","null"]},
                     "stop_error":string}

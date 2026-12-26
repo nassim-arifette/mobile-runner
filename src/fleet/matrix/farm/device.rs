@@ -46,6 +46,7 @@ pub(super) enum Prepared<'a> {
         avd: &'a str,
         options: android::BootOptions,
         estimate: u64,
+        trim_candidate: bool,
     },
     X86Sim {
         phone: &'a str,
@@ -124,6 +125,7 @@ impl<'a> Inventory<'a> {
                 let ram = android::guest_mib(profile.api, options.memory_mb.unwrap_or(1024));
                 Ok(Prepared::Android {
                     avd,
+                    trim_candidate: super::density::candidate(profile, &options),
                     options,
                     estimate: u64::from(ram) + extra,
                 })

@@ -199,6 +199,16 @@ class ProtocolTest(unittest.TestCase):
                 for key in ("sessions", "farm", "parallelism"):
                     self.assertIn(key, schema)
                 self.assertEqual(schema["targets"]["maxItems"], 64)
+                matrix = tools["run_matrix"]
+                launch = matrix["inputSchema"]["definitions"]["Farm"]["properties"]
+                self.assertEqual(launch["trim_after_boot"]["type"], "boolean")
+                self.assertFalse(launch["trim_after_boot"]["default"])
+                out = matrix["outputSchema"]["properties"]
+                budget = out["farm"]["properties"]
+                for key in ("commit_available_mib", "commit_per_copy_mib", "trimmed"):
+                    self.assertEqual(budget[key]["type"], "integer")
+                item = out["results"]["items"]["properties"]
+                self.assertEqual(item["trimmed_after_boot"]["type"], "boolean")
                 self.assertIn("live", tools["list_x86sim"]["inputSchema"]["properties"])
 
     def test_invalid_call_envelopes_return_protocol_errors_before_dispatch(self):

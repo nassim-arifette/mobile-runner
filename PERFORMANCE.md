@@ -281,6 +281,111 @@ asset. The benchmark checks both file digests on all guests and confirms that
 control devices still lack the package. Reading an APK can affect the guest
 file cache. Run the optional comparison after the measurements of interest.
 
+### Restored devices under load
+
+All measurements below used disposable AOSP test images on the same
+16 GiB Windows PC. The same runner and APK performed 200 verified taps,
+waited 30 seconds, then verified ten more. We compared separate starts
+without a trim and with one explicit Windows working set trim after the
+first ten taps. These are individual runs. The final readings include the
+last ten taps, well after the immediate drop.
+
+| One Quick Boot copy | Private resident MiB | Private commit MiB | Median next 10 taps | Last 10 taps after idle |
+| --- | ---: | ---: | ---: | ---: |
+| Android 11, 512 MiB | 543.7 → 238.0 | 934.2 → 938.1 | 1.142 → 1.145 s | 1.152 → 1.150 s |
+| Android 15, 640 MiB | 579.6 → 360.2 | 998.1 → 963.3 | 0.508 → 0.517 s | 0.507 → 0.556 s |
+
+Private resident memory fell by 56.2% and 37.9% in these runs. Windows
+can still fault pages back in. These percentages do not predict how many
+guests can run. Both the available physical RAM and commit limit matter.
+
+For a separate concurrency test we kept every Android 11 session live.
+The launcher booted one copy at a time, prepared two apps at a time and
+ran at most eight matrix workers at once. We checked 100 taps per device
+plus ten after the same idle interval. Every device kept its session,
+reached 110 and shut down. Measurements include one explicit trim per
+guest after ten taps. The first and last samples here describe different
+points in that workload.
+
+| Live copies | Total verified taps | Private MiB after 10 each | Private MiB after 110 each | Final private commit MiB | Last group of ten per device |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 880 | 4,284.3 | 1,341.6 | 7,494.3 | 1.281 s |
+| 10 | 1,100 | 5,425.7 | 1,567.8 | 9,316.1 | 2.352 s |
+
+The ten-device run started with 7,761 MiB available and reached a sampled
+low of 1,271 MiB. The eight-device run reached 2,345 MiB. The ten-device
+result is a tested high point for this counter workload. Leave additional
+headroom for browsers, heavier apps and repeat runs. A queued matrix row
+does not count as another live device.
+
+### What the copies actually share
+
+Three Android 11 copies restored one 512 MiB image. Studio sent the APK
+to copies 1 and 3. The second stayed clean. Here are all three, including
+the unselected control. The standalone probe ran immediately after MCP.
+
+| Stage | MCP overlapping MiB | Independent Windows probe MiB |
+| --- | ---: | ---: |
+| Before upload | 59.65 | 59.53 |
+| Installed | 53.19 | 53.36 |
+| After 51 taps on each recipient | 49.40 | 49.25 |
+
+The Windows probe checks the file identity and compares full contiguous
+views using [VirtualQueryEx](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
+and [mapped file names](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getmappedfilenamew).
+It intersects resident offsets that Windows reports as shared, once per
+offset. The samples are sequential. They cannot establish identical
+physical frames or isolate the RAM saved by the APK.
+
+A separate clean template held build A at counter zero before saving.
+All three read-only copies inherited the same APK checksum and opened
+at zero. They had 60.32 MiB of matching shared startup offsets. Tapping
+only the first produced 1, 0, 0. Installing a different APK with the
+same package name on the third produced A, A, B by checksum. A fresh
+fourth copy still inherited A at zero. A template includes app data, so
+use a clean test profile with no personal accounts.
+
+### Two iPhone 17 Pro profiles on iOS 27.3
+
+We compared the same counter on private WSL profiles with the same
+runner and installed runtime. The launcher used separate device scopes.
+Startup includes an eight-second readiness probe per profile. Timing and
+RAM are sensitive to host load, background jobs and cache state. The slim
+configuration changes several settings at once, including the service list.
+Some notification or other background services may be absent.
+
+| Workload | Startup s | Next 10 taps s | Phone PSS MiB | Private MiB | Swap PSS MiB | Active WSL MiB | WSL peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| One phone, standard jobs, 3,072 MiB target | 82.02 | 3.045 | 1,307.4 | 943.3 | 373.6 | 5,333.7 | 5,525.3 |
+| One phone, slim jobs, 2,560 MiB target, no device swap | 46.97 | 2.534 | 1,012.2 | 698.9 | 0.0 | 4,314.1 | 4,392.7 |
+| Two phones, slim jobs, 2,560 MiB each, swap allowed | 208.76 | 2.511 | 1,790.9 | 1,289.9 | 1.2 | 6,409.5 | 7,064.0 |
+
+The memory columns show medians during work except for the peak column.
+Phone scope totals exclude the separate graphics service. They are
+already inside WSL. The paired test started both profiles sequentially
+with independent headroom checks, outside the standard group admission
+budget. One profile was starting for the first time. The Windows low
+point was 712 MiB available. Keep a larger reserve for normal work.
+
+One IPA upload took 16.44 s to install on both. Both reached 50 verified
+taps. One further tap affected only the first phone, confirmed at 51
+and 50 using fresh trees and screenshots. Both mapped the same translated
+code file and index. Across 17 samples, the WSL-wide median KSM profit
+was 278.26 MiB. This includes other processes and sharing within a phone.
+
+On Windows the selected x86Sim measurement can inspect Linux
+[page flags](https://docs.kernel.org/admin-guide/mm/pagemap.html)
+for those runtime translations. A separate two-process WSL test mapped
+a four-page file. The reader counted 16 KiB of common resident offsets,
+then 12 KiB after one private write. The original file was unchanged.
+No page frame numbers or guest memory contents are needed.
+
+With a 1,536 MiB target, 1,920 MiB device limit, slim jobs, Metal off
+and device swap disabled, the iPhone failed to reach an interactive home
+screen within 236 seconds. A separate 1,920 MiB target experiment was
+stopped by the Windows headroom guard. Neither trial counts as a working
+phone. All settings were temporary and confined to the lab profiles.
+
 ## Checking performance before merge
 
 The Linux job in [test.yml](.github/workflows/test.yml) compares the release

@@ -168,6 +168,31 @@ impl OwnedChild {
         }
     }
 
+    /// Keep the exact handles used to identify the RAM image owner through
+    /// the trim. Reopening the job could count only a small launcher process.
+    #[cfg(windows)]
+    pub(crate) fn trim_mapped_job(
+        &self,
+        identify: impl FnOnce(&[std::os::windows::io::OwnedHandle]) -> Option<usize>,
+    ) -> bool {
+        use windows_sys::Win32::System::Threading::{
+            PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_VM_READ,
+        };
+        let Some(job) = self.job.as_deref() else {
+            return false;
+        };
+        let Some(processes) = job_processes(
+            job,
+            PROCESS_SET_QUOTA | PROCESS_SYNCHRONIZE | PROCESS_VM_READ,
+        ) else {
+            return false;
+        };
+        let Some(owner) = identify(&processes) else {
+            return false;
+        };
+        trim_members(&processes, Some(owner), trim_process)
+    }
+
     pub(crate) fn trim_live_working_set(&self) -> bool {
         #[cfg(windows)]
         {
@@ -240,20 +265,55 @@ fn attach_windows_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle
 
 #[cfg(windows)]
 pub(crate) fn trim_windows_job(job: &std::os::windows::io::OwnedHandle) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::{
-        ProcessStatus::K32EmptyWorkingSet, Threading::PROCESS_SET_QUOTA,
-    };
-
+    use windows_sys::Win32::System::Threading::PROCESS_SET_QUOTA;
     let Some(processes) = job_processes(job, PROCESS_SET_QUOTA) else {
         return false;
     };
+    trim_members(&processes, None, trim_process)
+}
+
+#[cfg(windows)]
+fn trim_process(process: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    // SAFETY: both callers keep an owned job member handle with SET_QUOTA.
+    unsafe { K32EmptyWorkingSet(process.as_raw_handle()) != 0 }
+}
+
+#[cfg(any(windows, test))]
+fn trim_members<T>(
+    members: &[T],
+    required: Option<usize>,
+    mut trim: impl FnMut(&T) -> bool,
+) -> bool {
+    if required.is_some_and(|index| index >= members.len()) {
+        return false;
+    }
     let mut trimmed = false;
-    for process in processes {
-        // SAFETY: the live handle belongs to this job and has SET_QUOTA.
-        trimmed |= unsafe { K32EmptyWorkingSet(process.as_raw_handle()) } != 0;
+    for (index, process) in members.iter().enumerate() {
+        let success = trim(process);
+        if required.is_none_or(|owner| owner == index) {
+            trimmed |= success;
+        }
     }
     trimmed
+}
+
+#[test]
+fn a_launcher_trim_cannot_confirm_a_guest_trim() {
+    let members = [true, false, true];
+    let mut visited = Vec::new();
+    assert!(!trim_members(&members, Some(1), |p| {
+        visited.push(*p);
+        *p
+    }));
+    assert_eq!(visited, members);
+    assert!(trim_members(&members, Some(2), |p| *p));
+    assert!(trim_members(&members, None, |p| *p));
+    assert!(!trim_members(&members, Some(3), |_| panic!(
+        "Invalid owner"
+    )));
+    assert!(!trim_members::<bool>(&[], None, |_| true));
 }
 
 #[cfg(windows)]

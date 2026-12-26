@@ -240,6 +240,10 @@ pub(super) fn avd_has_quickboot(avd: &str) -> bool {
     snapshot_dir(avd).is_some()
 }
 
+pub(crate) fn snapshot_ram_mib(avd: &str) -> Option<u32> {
+    saved_ram_mib(&snapshot_dir(avd)?)
+}
+
 /// Report only the recorded hardware size. The SDK can still reject a
 /// snapshot because of other hardware, image or emulator version changes.
 fn saved_ram_mib(dir: &Path) -> Option<u32> {

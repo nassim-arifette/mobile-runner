@@ -272,6 +272,21 @@ python tests/benchmark_farm.py target/release/mobile-runner \
   --reader /builds/mobile-runner-ui.apk --copies 3 --rounds 5
 ```
 
+The default test requires at least three live copies. It sends the APK to
+the first and last and leaves the others empty. Choose explicit recipients
+before boot to test another arrangement, including a single copy or all
+copies. For example, add one of these options to the command above.
+
+- `--copies 4 --recipients 3` sends the file to copies 1 through 3.
+- `--copies 4 --select 3 1 4` sends it to those three copies, in that order.
+  Copy 2 stays empty. Copy 3 alone receives the first tap. Copy 4 receives
+  the optional variant.
+
+Positions are one-based indices in the original request. If a selected
+copy cannot start, the benchmark stops before sending the APK. It never
+promotes a control device to fill a gap. A single recipient can be used
+to check distribution. Choose at least two to measure shared offsets.
+
 The benchmark verifies that the uploaded APK matches the original file and
 the single APK installed on each selected Android. An intentionally different
 digest must fail without launching the app. Add `--variant /builds/counter-b.apk`
@@ -283,16 +298,35 @@ file cache. Run the optional comparison after the measurements of interest.
 
 Use `--quick-boot --trim-after-boot` with a prepared compact Android 11
 or 15 AOSP ATD on Windows to require a verified trim on every admitted
-copy. Check the actual number started in `farm.started`. The test needs two
-recipients and at least one control. It fails if the selected mode falls
-back to a cold boot.
+copy. Check the actual number started in `farm.started`. The test fails
+if the selected mode falls back to a cold boot.
+
+To test a second trim, pass `--trim-after-warmup` and at least two rounds.
+This step trims only the selected, active Windows guests after 11 verified
+taps each. Compare `checks.trim_after_warmup.before` with `measured`, the
+same group after the remaining taps. Inspect `checks.seconds_per_ten` for
+a delay during the first round after trimming. The trim itself is timed
+separately. The untouched controls keep running.
+
+Use `--pressure-wait-ms 15000` to allow a total of 15 seconds for
+temporary memory shortages between starts. The default is 4 seconds.
+Inspect `farm.pressure_waited_ms` and `farm.pressure_holds` to find out
+whether a run used this allowance. The reserve still applies.
+
+Add `--profile-samples 3` to time three pinned MCP reads per stage
+before installation, immediately after installation and after exercising
+the app. Repeated reads wait 1.1 seconds outside the timer and require
+a fresh timestamp from every selected process. The JSON includes the
+runner's SHA-256 and `profile_timings` with the individual calls, median
+and overlap coverage. A null overlap is unavailable. A verified zero
+counts as a complete reading.
 
 To verify a repeat deployment, add `--check-reinstall`. After the timed
-work, Studio receives the same file once more. Both original recipients
+work, Studio receives the same file once more. All original recipients
 must keep their process and final counter. With `--variant`, the last
 recipient then receives a different APK. A pinned MCP install of the
-original must update just that recipient. The first must keep its counter
-and the controls must still report no package. The results list
+original must update just that recipient. Other recipients must keep
+their counters and the controls must still report no package. The results list
 `repeat` and, with both options, `restore_original`. These timings exclude
 the independent process, package and counter checks.
 
@@ -392,6 +426,92 @@ This single pair measures capacity under the available headroom. There
 was no additional trim. Private resident RAM per active copy fell from
 550 to 399 MiB. The larger group still used more RAM and private commit.
 
+### Live capacity with a second trim
+
+A second test requested 12 Android 11 copies of one prepared template at
+512 MiB each. Both runs reserved 768 MiB of host memory and trimmed the
+active working sets after 10 inputs per device. The only configured
+difference was whether each successful restore also triggered a trim.
+All admitted guests completed 200 verified taps, 30 seconds idle and
+another ten taps. Up to eight workers dispatched input. Every guest
+remained live throughout the exercise.
+
+| Startup trim | Initially available MiB | Live | Boot time s | Total taps | Final private MiB | Final private commit MiB | Last ten s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Off | 6,810 | 8 | 38.17 | 1,680 | 1,155.4 | 7,041.3 | 1.154 |
+| On | 6,864 | 12 | 71.85 | 2,520 | 1,805.0 | 10,567.0 | 2.274 |
+
+This pair admitted 50% more devices. The larger group also took longer
+to start and to complete the last round. The extra private commit matters
+even when Windows reports substantial available RAM. A separate staged
+test kept 13 devices live in groups of 4, 4, 2, 1, 1 and 1. They completed
+2,730 taps, with 1,876.9 MiB private resident and 11,421.4 MiB private
+commit at the final check. The next group did not fit the budget.
+These counts apply to a small test app with its own clean template.
+
+On Android 15 we requested ten 640 MiB copies of the clean image,
+then sent one 8,527-byte APK to all admitted copies. Both runs used the
+second trim after ten inputs, the same idle interval and the same reserve.
+We verified every installed copy against the original APK after the idle
+check. There were no sessions left after either shutdown.
+
+| Startup trim | Initially available MiB | Live | Boot time s | Total taps | Final private MiB | Final private commit MiB | Last ten s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Off | 6,850 | 7 | 51.88 | 1,470 | 1,781.8 | 7,145.8 | 0.728 |
+| On | 7,015 | 10 | 113.30 | 2,100 | 2,572.2 | 10,086.1 | 1.883 |
+
+The second run kept 43% more devices active. Windows had as little
+as 1,006 MiB available. The ten-device group completed the first upload
+in 7.27 s. The independent probe observed 46.27 MiB of shared snapshot
+offsets across all ten after boot and 24.28 MiB after 200 taps. MCP
+returned an initial 44.11 MiB and omitted the later measurements. A
+missing sample is unknown, never a zero. Keep spare capacity for other
+apps and repeat tests with the intended workload.
+
+### Time to inspect memory on live devices
+
+Windows now collects one process tree per measurement request and
+reuses a buffer for working set metadata. For selections of at least
+six guests, one extra worker can scan virtual memory mappings when
+a second CPU is available. The overlap check keeps its three-second
+limit. It requires a full verified mapping on every selected guest.
+The entire MCP request includes other work outside that limit.
+
+We timed `sessions` calls with the same pinned set throughout each
+run. Each phase has three observations. Times in seconds are medians,
+including the combined median over all nine calls. Both versions ran
+210 verified taps per device with the same 30-second idle check. The
+Android 11 template already contained the counter. Android 15 received
+the counter by group upload after the first phase. Both versions used
+the startup trim, the trim after ten taps and a 768 MiB reserve.
+
+In the table we waited 1.1 seconds outside the timer before each call
+and checked that every process reading had a new timestamp. Each
+selection also required a new scan of the mapped files. We compared
+commit `61ebb16` to the build with the Windows profiler in `bd797b2`.
+
+| OS | Live | Profiler | Initially available MiB | Ready s | After 200 taps s | After idle and ten more s | All calls s | Complete overlap |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Android 11 | 8 | Before | 5,804 | 1.914 | 1.781 | 1.798 | 1.821 | 9/9 |
+| Android 11 | 8 | After | 5,593 | 0.932 | 0.881 | 0.883 | 0.883 | 9/9 |
+| Android 15 | 6 | Before | 5,358 | 1.205 | 1.053 | 1.176 | 1.176 | 9/9 |
+| Android 15 | 6 | After | 5,130 | 0.649 | 0.557 | 0.628 | 0.622 | 9/9 |
+
+All 36 calls returned a complete overlap for their selected devices.
+The median measurement took 52% less time on Android 11 and 47% less
+on Android 15. This is one pair of runs per platform on a shared host.
+
+We also ran the same workloads in the opposite order, calling
+`sessions` three times back to back at each stage. The median of
+the nine calls changed from 1.838 to 0.885 s on Android 11 and from
+1.120 to 0.634 s on Android 15. Consecutive requests can reuse recent
+process counters for one second. The overlap itself is never cached.
+
+Each pair used the same group size, APK, reader, emulator and boot
+settings. Other host workloads varied. The time savings apply to the
+measurement request. The input latency and the number of admitted
+guests are separate results.
+
 ### What the copies actually share
 
 Three Android 11 copies restored one 512 MiB image. Studio sent the APK
@@ -443,6 +563,24 @@ one-time cost outside this interval. Preloading reduced the delay on both
 versions. On Android 15 the difference in private memory reversed between
 runs. There was no consistent saving in resident RAM.
 
+We repeated the one-upload test with one working set trim after ten taps
+on each of the three active copies. Each cell below represents the median
+of two runs per setting. The final readings followed 110 taps per copy,
+including ten after a 30-second idle period.
+
+| OS | Trim after warmup | First ten after warmup s | Last ten s | Final private MiB | Final private commit MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Android 11 | Off | 1.185 | 1.205 | 1,663.7 | 2,827.6 |
+| Android 11 | On | 1.363 | 1.187 | 547.7 | 2,820.0 |
+| Android 15 | Off | 0.599 | 0.684 | 1,662.8 | 3,048.4 |
+| Android 15 | On | 0.979 | 0.645 | 654.1 | 2,999.7 |
+
+Resident private memory fell by 67% and 61% respectively. The first
+ten taps after trimming took longer. Private commit fell by less than
+2% on either OS. These trials used the same APK and group size but
+different amounts of available host RAM. Trimming evicts pages and
+does not demonstrate that devices share the APK.
+
 The lab matched complete synthetic blocks in a dedicated stopped test
 image. While the copies ran it checked only Windows working set metadata
 at those offsets. It counted each distinct block at most once across
@@ -477,6 +615,42 @@ device remained empty.
 
 These are single observations per OS. The repeat still uploads and hashes
 the entire file once. Only confirmed byte matches skip installation.
+
+We also exercised explicit recipient lists with four disposable copies and
+a separate trim after 11 taps. Each selected app reached 51 before the
+repeat. The first requested recipient alone received the first tap.
+We checked all four package inventories before and after each delivery.
+
+| OS | Positions in order | Empty control | First upload | Same file again | Restore build A on last recipient |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Android 11 | 1, 2, 3 | 4 | 5.097 s | 0.536 s | 1.624 s |
+| Android 15 | 3, 1, 4 | 2 | 7.757 s | 0.373 s | 1.228 s |
+
+For the three selected Android 15 copies, MCP measured 50.5 MiB
+of common Quick Boot offsets before the upload, 52.5 MiB after the
+upload and 18.2 MiB after 51 taps each. The corresponding app processes
+had 65.8, 65.1 and 59.1 MiB of guest PSS in device order. Copy 2 had
+no package or process. The guest readings are part of the emulator
+footprint. The overlap covers the entire image, so its change cannot
+be assigned to the APK.
+
+In another Android 11 run we selected positions 4, 2 and 3 out of four.
+The first upload took 6.032 s. A repeat took 0.606 s and all three
+processes kept Count 71. Restoring the original on copy 3 alone took
+2.112 s. Copy 1 stayed empty. With `--profile-samples 3`, all nine
+memory calls returned a complete overlap. Median times were 0.694 s
+before installation, 0.571 s after installation and 0.560 s after input.
+
+A separate three-copy test used `--select 2` on Android 15. The middle
+copy alone received the app in 3.243 s. The repeat took 0.227 s and kept
+Count 51. After the variant, restoring the original took 1.288 s. Both
+other copies remained empty.
+
+An earlier Android 15 attempt lost the original counter process before
+the repeat check. A new group completed the entire sequence shown above.
+When testing other apps, check that they stay in the foreground and
+that any variant has the same signer. A build from another signing
+key failed the replacement test even with a matching manifest.
 
 ### Sharing the M2 launcher connection
 
@@ -536,6 +710,39 @@ taps. One further tap affected only the first phone, confirmed at 51
 and 50 using fresh trees and screenshots. Both mapped the same translated
 code file and index. Across 17 samples, the WSL-wide median KSM profit
 was 278.26 MiB. This includes other processes and sharing within a phone.
+
+A further pair used two private iPhone 17 Pro profiles on iOS 27.3,
+slim jobs, a 2,048 MiB per-phone soft target, a 2,432 MiB limit, swap and
+Metal. We temporarily paused the first while the second booted. Both were
+active before installation. They reached 51 and 50 again. Delivery to
+both took 12.12 s. The median round of ten taps per phone took 2.21 s.
+The entire WSL VM reached 6,329 MiB and Windows had as little as 831 MiB
+available. These results include a warm cache and different start
+conditions. They do not isolate a gain from changing the memory target.
+
+The MCP readings for translated files in that pair went from 16.75 MiB
+before installation to 34.36 MiB after installation and 22.26 MiB after
+input. An independent mapping check later found 24.33 MiB. The overlap
+includes runtime translations and the index. It does not isolate code
+from the IPA. We also verified two separate installed executables with
+identical bytes. Their main code section matched the one in the archive.
+
+For a separate selection test we left the original app on both profiles
+and used a second test app with a distinct bundle identifier. It was
+initially absent from both. We selected just the first pinned session and
+sent one 7,458-byte IPA in 13.28 s. Fresh `app_status` calls confirmed it
+only on the first. One x86Sim MCP process served both profiles. Windows
+headroom fell below the test reserve after installation, so we stopped
+before input. Another repeat stopped during the input test. Treat two
+phones as an experimental peak on this PC. Use one for routine work.
+A single phone using slim services at the 2,048 MiB target completed
+100 taps with 5,227 MiB available before the WSL test harness started.
+Its peak WSL working set was 4,458 MiB. The same settings hit the
+reserve on a busier host. With the normal service list and the 2,048 MiB
+soft target alone, the phone reached readiness after 101 seconds. The
+IPA installed but the first exact tap could no longer find its target.
+The 3,072 MiB trial with normal services also had a failed boot. Neither
+of these attempts counts as a working device.
 
 On Windows the selected x86Sim measurement can inspect Linux
 [page flags](https://docs.kernel.org/admin-guide/mm/pagemap.html)

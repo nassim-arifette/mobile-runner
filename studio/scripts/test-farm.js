@@ -149,9 +149,9 @@ function matrixScheduling(choices) {
   return result;
 }
 
-function canTrimFarmCopies(avd, phones) {
+function canTrimFarmCopies(avd) {
   const info = discovered.avdDetails?.[avd];
-  return discovered.os === "windows" && !phones.length && info?.image_tag === "aosp_atd" &&
+  return discovered.os === "windows" && info?.image_tag === "aosp_atd" &&
     [30, 35].includes(info.api) && info.quick_boot === true && $("farmBoot").value === "quick" &&
     $("farmMemory").value === farmGuestRam(avd) && info.quick_boot_memory_mb === Number($("farmMemory").value) &&
     ["", "software"].includes($("farmGpu").value) && ["", "0.3"].includes($("farmScale").value);
@@ -160,7 +160,7 @@ function canTrimFarmCopies(avd, phones) {
 // Live group preparation is separate from tests and saved scenarios.
 function farmLaunch(choices, preview = false) {
   const args = { targets: choices.map((i) => i.value), steps: [], ...matrixScheduling(choices) };
-  if ($("farmTrim").checked && canTrimFarmCopies($("farmAvd").value, farmPhones()))
+  if ($("farmTrim").checked && canTrimFarmCopies($("farmAvd").value))
     args.farm.trim_after_boot = true;
   if (!preview || args.farm.trim_after_boot || incrementalFarmCost() && farmPhones().some(farmPhoneLowRam)) {
     args.parallelism = 1;
@@ -183,7 +183,7 @@ function refreshFarm() {
   const members = phones.length + (avd ? Number($("farmCopies").value) : 0);
   $("farmWaitField").hidden = !farmState.enabled || !Number.isInteger(members) || members < 2;
   if ($("farmWaitField").hidden) $("farmWait").value = "";
-  $("farmTrimField").hidden = !farmState.enabled || !canTrimFarmCopies(avd, phones);
+  $("farmTrimField").hidden = !farmState.enabled || !canTrimFarmCopies(avd);
   if ($("farmTrimField").hidden) $("farmTrim").checked = false;
   $("farmIosMemoryField").hidden = $("farmCode").hidden = !phones.length;
   $("farmCodeReport").textContent = "";
@@ -254,9 +254,12 @@ $("farmCheck").onclick = async () => {
     const live = planned === null ? "" : planned + " of " + costs.length +
       " may fit in a live group. Memory is checked again before each start. ";
     if (args.farm.trim_after_boot && planned !== null) {
+      const copy = result.results.find((r) => args.farm.devices[r.target]?.avd);
+      const mixed = choices.some((item) => item.device.x86sim);
       label.textContent = live + gibText(free) + " GiB available. Each verified trim budgets " +
-        result.results[0].retained_mib + " MiB of RAM and " + result.farm.commit_per_copy_mib +
-        " MiB of commit per copy. A cold boot keeps the full RAM estimate.";
+        copy.retained_mib + " MiB of RAM and " + result.farm.commit_per_copy_mib +
+        " MiB of commit per Android copy. A cold boot keeps the full RAM estimate." +
+        (mixed ? " x86Sim profiles keep their own budgets." : "");
       return;
     }
     label.textContent = gibText(free) + " GiB available · " + gibText(largest) + " GiB estimated for the largest job. " + live +
@@ -313,9 +316,11 @@ async function startFarmGroup() {
     const failed = result.results.filter((r) => !r.ok);
     const started = result.results.filter((r) => r.ok && r.kept_awake).length;
     const trims = result.farm?.trimmed;
+    const copies = result.results.filter((r) => r.ok && r.kept_awake && args.farm.devices[r.target]?.avd).length;
     const message = started + " of " + targets.length + " started and kept awake." +
-      (Number.isInteger(trims) && started ? " Trimmed " + trims + " of " + started + " after boot." +
-        (trims < started ? " Other copies kept the full RAM estimate." : "") : "") +
+      (Number.isInteger(trims) && copies ? " Trimmed " + trims + " of " + copies + " Android " +
+        (copies === 1 ? "copy" : "copies") + " after boot." +
+        (trims < copies ? " Other copies kept the full RAM estimate." : "") : "") +
       farmWaitSummary(result.farm) +
       (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
     await refresh(false);

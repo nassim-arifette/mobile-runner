@@ -1,14 +1,13 @@
 //! Only one farm boot at a time. A running test can overlap another boot.
 //! Count reservations until shutdown, including a guest still starting up.
+use super::group::Group;
 use std::sync::{Condvar, Mutex};
 
 #[derive(Default)]
 struct State {
     active: usize,
     peak: usize,
-    kept: usize,
-    retained: u64,
-    kept_low_ram_profile: bool,
+    group: Group,
     reserved: u64,
     booting: bool,
     shutdown_failed: bool,
@@ -23,6 +22,7 @@ pub(super) struct Admission {
     changed: Condvar,
     reserve_mib: u64,
     initial: Option<u64>,
+    commit_limit: Option<u64>,
     pressure_wait_ms: u64,
 }
 
@@ -40,8 +40,14 @@ impl Admission {
             changed: Condvar::new(),
             reserve_mib,
             initial,
+            commit_limit: None,
             pressure_wait_ms: 0,
         }
+    }
+
+    pub(super) fn with_commit_limit(mut self, mib: Option<u64>) -> Self {
+        self.commit_limit = mib;
+        self
     }
 
     pub(super) fn with_pressure_wait(mut self, ms: u64) -> Self {
@@ -63,11 +69,11 @@ impl Admission {
     }
 
     pub(super) fn kept(&self) -> usize {
-        self.state.lock().unwrap().kept
+        self.state.lock().unwrap().group.count
     }
 
     pub(super) fn kept_low_ram_profile(&self) -> bool {
-        self.state.lock().unwrap().kept_low_ram_profile
+        self.state.lock().unwrap().group.low_ram_profile
     }
 
     pub(super) fn enter(
@@ -101,16 +107,32 @@ impl Admission {
                 state = self.changed.wait(state).unwrap();
                 continue;
             }
+            // Commit is charged on keep. A failed boot leaves the full
+            // allowance available for the next job, whatever its platform.
+            if !state.group.fits_commit(estimate, self.commit_limit) {
+                return Err((
+                    "FARM_LOW_MEMORY",
+                    "The live group has reached its Windows commit budget. No device started."
+                        .into(),
+                ));
+            }
             let available = read();
+            if self.commit_limit.is_some() && available.is_none() {
+                return Err((
+                    "FARM_MEMORY_UNKNOWN",
+                    "The live group needs both Windows RAM and commit readings. No device started."
+                        .into(),
+                ));
+            }
             // An idle emulator can be paged out while later guests start.
             // Leave room for that emulator to become active again. Compare
             // independent bounds: never subtract a guest from live free RAM.
             if let (Some(initial), Some(free)) = (self.initial, available) {
                 let budget = initial.max(free);
-                if state.kept > 0 && state.retained + needed > budget {
+                if state.group.count > 0 && state.group.resident_mib + needed > budget {
                     return Err(("FARM_LOW_MEMORY", format!(
                         "The group needs {} MiB for existing devices, {estimate} MiB for startup and {} MiB in reserve. Group budget is {budget} MiB. No device started.",
-                        state.retained, self.reserve_mib
+                        state.group.resident_mib, self.reserve_mib
                     )));
                 }
             }
@@ -120,13 +142,13 @@ impl Admission {
                     free.min(initial.saturating_sub(state.reserved)) >= needed
                 }
                 // Without a reading, do not stack live guests indefinitely.
-                _ => state.active == 0 && state.kept == 0,
+                _ => state.active == 0 && state.group.count == 0,
             };
             if fits {
                 state.booting = true;
                 state.active += 1;
                 state.reserved += estimate;
-                state.peak = state.peak.max(state.active + state.kept);
+                state.peak = state.peak.max(state.active + state.group.count);
                 return Ok(Permit {
                     gate: self,
                     estimate,
@@ -145,11 +167,11 @@ impl Admission {
                 // allowance. Only wait if the original budget fits the group.
                 // All remaining targets share one finite delay budget.
                 let remaining = self.pressure_wait_ms - state.pressure_waited_ms;
-                if state.kept > 0
+                if state.group.count > 0
                     && remaining > 0
                     && self
                         .initial
-                        .is_some_and(|budget| state.retained + needed <= budget)
+                        .is_some_and(|budget| state.group.resident_mib + needed <= budget)
                 {
                     if delay_ms == 250 {
                         state.pressure_holds += 1;
@@ -187,11 +209,11 @@ impl Permit<'_> {
         let pause = timeout.min(std::time::Duration::from_millis(remaining.min(2000)));
         let ms = pause.as_millis() as u64;
         if ms == 0
-            || state.kept == 0
+            || state.group.count == 0
             || self
                 .gate
                 .initial
-                .is_none_or(|budget| state.retained + needed > budget)
+                .is_none_or(|budget| state.group.resident_mib + needed > budget)
         {
             return Ok(false);
         }
@@ -222,10 +244,16 @@ impl Permit<'_> {
         mut wait: impl FnMut(std::time::Duration),
     ) -> Result<(), String> {
         let reserve = self.gate.reserve_mib;
-        if reserve == 0 {
+        if reserve == 0 && self.gate.commit_limit.is_none() {
             return Ok(());
         }
         let Some(mut free) = read() else {
+            if self.gate.commit_limit.is_some() {
+                return Err(
+                    "Lost the Windows RAM or commit reading after boot. Releasing this new device."
+                        .into(),
+                );
+            }
             // On hosts without counters, enter() admits at most one live guest.
             return Ok(());
         };
@@ -261,9 +289,9 @@ impl Permit<'_> {
 
     pub(super) fn keep(self, retained_mib: u64, low_ram_profile: bool) {
         let mut state = self.gate.state.lock().unwrap();
-        state.kept += 1;
-        state.retained += retained_mib;
-        state.kept_low_ram_profile |= low_ram_profile;
+        state
+            .group
+            .keep(self.estimate, retained_mib, low_ram_profile);
     }
 
     pub(super) fn stop_failed(&self) {
@@ -288,6 +316,35 @@ impl Drop for Permit<'_> {
 mod tests {
     use super::*;
     use std::{sync::mpsc::channel, time::Duration};
+
+    #[test]
+    fn mixed_commit_is_charged_at_startup_cost_only_for_successful_jobs() {
+        let gate = Admission::new(768, Some(8192)).with_commit_limit(Some(1152 + 1792 + 384));
+        drop(gate.enter(1792, || Some(8192)).unwrap());
+        gate.enter(1152, || Some(8192)).unwrap().keep(320, false);
+        gate.enter(1792, || Some(8192)).unwrap().keep(1792, true);
+        let (code, message) = gate.enter(1152, || Some(8192)).err().unwrap();
+        assert_eq!(code, "FARM_LOW_MEMORY");
+        assert!(message.contains("commit"));
+        gate.enter(384, || Some(8192)).unwrap().keep(384, true);
+        assert!(gate.enter(384, || Some(8192)).is_err());
+        assert_eq!(gate.kept(), 3);
+    }
+
+    #[test]
+    fn trim_groups_require_both_counters_even_on_the_first_start_and_after_boot() {
+        for reserve in [0, 768] {
+            let gate = Admission::new(reserve, Some(8192)).with_commit_limit(Some(4096));
+            assert_eq!(
+                gate.enter(1152, || None).err().unwrap().0,
+                "FARM_MEMORY_UNKNOWN"
+            );
+            let permit = gate.enter(1152, || Some(8192)).unwrap();
+            assert!(permit.check_live(|| None, |_| unreachable!()).is_err());
+            drop(permit);
+            assert_eq!(gate.kept(), 0);
+        }
+    }
 
     #[test]
     fn memory_and_load_waits_share_time_and_count_one_target_once() {

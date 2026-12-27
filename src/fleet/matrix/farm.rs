@@ -3,6 +3,7 @@
 mod admission;
 mod density;
 mod device;
+mod group;
 mod lease;
 #[cfg(test)]
 mod tests;
@@ -35,8 +36,9 @@ pub(super) struct Farm {
     #[schemars(range(min = 0, max = 60000))]
     pressure_wait_ms: Option<u64>,
     /// Windows live groups only. Try one trim per restored compact Android 11
-    /// or 15 AOSP ATD. Keep the full commit allowance. The app can fault pages
-    /// back in, so use this only for small, tested workloads.
+    /// or 15 AOSP ATD from one template. x86Sim profiles in the same group
+    /// retain their own budgets. Every device keeps its full commit allowance.
+    /// Use only for small, tested workloads.
     #[serde(default)]
     trim_after_boot: bool,
     /// Validate recipes and report memory estimates without booting any device.
@@ -98,37 +100,15 @@ impl Farm {
             summary["commit_per_copy_mib"] = json!(policy.commit_per_copy_mib);
         }
         let Some(mut lease) = lease else {
-            let mut budget = free.map(|mib| mib.saturating_sub(reserve));
-            let mut first_profile_kept = false;
-            let rows = names
-                .iter()
-                .zip(jobs)
-                .enumerate()
-                .map(|(i, (name, job))| {
-                    let mib = job.estimate(self.keep_running && first_profile_kept);
-                    let retained =
-                        density.map_or_else(|| job.retained_mib(mib), Density::retained_mib);
-                    let fits_group = budget.as_mut().map(|left| {
-                        if *left < mib || density.is_some_and(|p| !p.fits(i)) {
-                            return false;
-                        }
-                        *left -= retained;
-                        first_profile_kept |= job.low_ram_profile();
-                        true
-                    });
-                    json!({
-                        "target": name, "ok": true, "engine": job.engine(),
-                        "estimated_mib": mib, "fits_now": free.map(|n| n >= reserve + mib),
-                        "fits_live_group": fits_group, "retained_mib": retained
-                    })
-                })
-                .collect::<Vec<_>>();
+            let rows = group::preview(names, &jobs, free, reserve, self.keep_running, density);
             let mut result = batch_result(rows);
             result["farm"] = summary;
             return Ok(result.into());
         };
 
-        let admission = Admission::new(reserve, free).with_pressure_wait(pressure_wait);
+        let admission = Admission::new(reserve, free)
+            .with_commit_limit(density.map(|d| d.commit_budget_mib))
+            .with_pressure_wait(pressure_wait);
         let trackers: Vec<_> = names
             .iter()
             .map(|name| {
@@ -150,17 +130,7 @@ impl Farm {
             .then(crate::x86sim::limits::shared_session)
             .flatten();
             let estimate = device.estimate(shared.is_some());
-            // Live groups are serial. Reuse a failed boot's slot, but never
-            // reuse the commit allowance for an earlier successful trim.
-            let permit = if density.is_some_and(|p| !p.fits(admission.kept())) {
-                Err((
-                    "FARM_LOW_MEMORY",
-                    "The live group has reached its Windows commit budget. No device started."
-                        .into(),
-                ))
-            } else {
-                admission.enter(estimate, || headroom(density))
-            };
+            let permit = admission.enter(estimate, || headroom(density));
             let mut row = match permit {
                 Ok(permit) => {
                     let job = Job {
@@ -179,7 +149,7 @@ impl Farm {
             row["engine"] = json!(device.engine());
             row["estimated_mib"] = json!(estimate);
             if row["retained_mib"].is_null() {
-                row["retained_mib"] = json!(device.retained_mib(estimate));
+                row["retained_mib"] = json!(device.retained_mib(estimate, None));
             }
             tracker.finish(row["ok"] == true);
             row
@@ -273,6 +243,7 @@ impl Job<'_> {
         self.tracker.phase("boot");
         let mut runner = slot.lock().unwrap();
         let started = Instant::now();
+        let trim_policy = self.device.trim_policy(self.density);
         let mut trimmed = false;
         let ready = self.boot(&mut runner, &mut permit).and_then(|()| {
             if self.keep_running {
@@ -280,7 +251,7 @@ impl Job<'_> {
                     .check_live(|| headroom(self.density), std::thread::sleep)
                     .map_err(|why| tool_error::preflight("FARM_LOW_MEMORY", why))?;
                 self.check()?;
-                if let Some(policy) = self.density {
+                if let Some(policy) = trim_policy {
                     trimmed = runner.trim_restored_copy(policy.ram_mib);
                     self.check()?;
                 }
@@ -290,17 +261,16 @@ impl Job<'_> {
         let boot_ms = started.elapsed().as_millis();
         let mut row = match ready {
             Ok(()) if self.keep_running => {
-                let retained = self.density.filter(|_| trimmed).map_or_else(
-                    || self.device.retained_mib(permit.startup_mib()),
-                    Density::retained_mib,
-                );
+                let retained = self
+                    .device
+                    .retained_mib(permit.startup_mib(), trim_policy.filter(|_| trimmed));
                 permit.keep(retained, self.device.low_ram_profile());
                 let mut row = json!({
                     "target": self.name, "ok": true,
                     "session": self.run.fleet.session_id(self.name), "boot_ms": boot_ms,
                     "kept_awake": true, "retained_mib": retained
                 });
-                if self.density.is_some() {
+                if trim_policy.is_some() {
                     row["trimmed_after_boot"] = json!(trimmed);
                 }
                 return row;

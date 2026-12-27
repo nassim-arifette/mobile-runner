@@ -1086,6 +1086,53 @@ test("Only a prepared compact ATD can opt into live Windows trims", async () => 
   assert.equal($("farmTrim").checked, false);
 });
 
+test("A mixed live group trims only restored Android copies and keeps each iPhone budget", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "list_x86sim") return Response.json(inventory);
+    const plan = args.farm.plan_only;
+    return Response.json({
+      ok: !!plan, farm: { available_mib: 5730, reserve_mib: 768, parallelism: 1,
+        commit_per_copy_mib: 1152, trim_after_boot: true, trimmed: plan ? undefined : 1 },
+      results: args.targets.map((target, i) => {
+        const apple = !!args.farm.devices[target].x86sim;
+        return plan
+          ? { target, engine: apple ? "x86Sim" : "Android", ok: true, fits_live_group: true,
+            estimated_mib: apple ? 1792 : 1152, retained_mib: apple ? 1792 : 320 }
+          : { target, engine: apple ? "x86Sim" : "Android", ok: i !== 1, kept_awake: i !== 1,
+            error: i === 1 ? "Full commit" : undefined };
+      }),
+    });
+  }, { ...devices, avds: { ok: true, output: "Tiny" },
+    avd_details: [{ name: "Tiny", api: 30, image_tag: "aosp_atd", quick_boot: true, quick_boot_memory_mb: 512 }] });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmBoot").value = "quick";
+  $("farmBoot").onchange();
+  $("farmTrim").checked = true;
+  $("farmTrim").onchange();
+  await $("farmLoadPhones").onclick();
+  const phone = $("farmPhones").querySelectorAll("input")[0];
+  phone.checked = true;
+  phone.onchange();
+  assert.equal($("farmTrimField").hidden, false);
+  assert.equal($("farmTrim").checked, true);
+  await $("farmCheck").onclick();
+  assert.match($("farmSummary").textContent, /3 of 3.*320 MiB.*1152 MiB of commit.*Android.*x86Sim/);
+  await $("farmStart").onclick();
+  assert.match($("farmSummary").textContent, /2 of 3.*Trimmed 1 of 1 Android.*Full commit/);
+  assert.doesNotMatch($("farmSummary").textContent, /Other copies/);
+  for (const { arguments: args } of ui.requests.filter((r) => r.name === "run_matrix")) {
+    assert.equal(args.parallelism, 1);
+    assert.equal(args.farm.trim_after_boot, true);
+    assert.equal(args.farm.keep_running, true);
+    assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
+  }
+  $("farmAvd").value = "";
+  $("farmAvd").onchange();
+  assert.equal($("farmTrimField").hidden, true);
+  assert.equal($("farmTrim").checked, false);
+});
+
 test("An unsupported host or mismatched saved RAM hides the live trim option", async () => {
   for (const [os, ram] of [["linux", 640], ["macos", 640], ["windows", 512], ["windows", null]]) {
     const ui = await studio(0, () => Response.json({}), { ...devices, host: { os },

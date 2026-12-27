@@ -1,6 +1,6 @@
 //! Validate all device recipes before touching a simulator. Android workers
 //! always use private writable overlays. x86Sim profiles persist after stop.
-use super::{Capabilities, MatrixExecution};
+use super::{Capabilities, Density, MatrixExecution};
 use crate::{
     actions::{Reply, Runner},
     android, x86sim,
@@ -72,10 +72,25 @@ impl Prepared<'_> {
         self.low_ram_profile() && self.estimate(true) < self.estimate(false)
     }
 
+    pub(super) fn trim_policy(&self, policy: Option<Density>) -> Option<Density> {
+        policy.filter(|_| {
+            matches!(
+                self,
+                Self::Android {
+                    trim_candidate: true,
+                    ..
+                }
+            )
+        })
+    }
+
     /// A device can look artificially small after the OS trims its idle
     /// working set during a long group boot. Only release the transient
     /// part of its estimate until the group is ready to run together.
-    pub(super) fn retained_mib(&self, startup: u64) -> u64 {
+    pub(super) fn retained_mib(&self, startup: u64, trimmed: Option<Density>) -> u64 {
+        if let Some(policy) = self.trim_policy(trimmed) {
+            return policy.retained_mib();
+        }
         match self {
             // Reserve guest RAM plus at least 128 MiB of renderer overhead.
             Self::Android { estimate, .. } => estimate.saturating_sub(512),

@@ -10,7 +10,7 @@ pub(super) struct Density {
     pub ram_mib: u32,
     pub commit_available_mib: u64,
     pub commit_per_copy_mib: u64,
-    limit: u64,
+    pub commit_budget_mib: u64,
 }
 
 pub(super) fn candidate(profile: &android::DeviceInfo, opts: &android::BootOptions) -> bool {
@@ -28,9 +28,12 @@ pub(super) fn candidate(profile: &android::DeviceInfo, opts: &android::BootOptio
         && opts.camera.is_none()
 }
 
-fn template<'a>(jobs: &[Prepared<'a>]) -> Result<(&'a str, u32)> {
+fn template<'a>(jobs: &[Prepared<'a>]) -> Result<(&'a str, u32, u64)> {
     let mut group = None;
     for job in jobs {
+        if matches!(job, Prepared::X86Sim { .. }) {
+            continue;
+        }
         let Prepared::Android {
             avd,
             options,
@@ -41,18 +44,19 @@ fn template<'a>(jobs: &[Prepared<'a>]) -> Result<(&'a str, u32)> {
             anyhow::bail!("trim_after_boot requires compact Quick Boot copies of a single Android 11 or 15 AOSP ATD with the preset RAM, display, CPU and software graphics");
         };
         let ram = options.memory_mb.context("Missing Android RAM size")?;
+        let copy = (*avd, ram, job.estimate(false));
         ensure!(
-            group.is_none_or(|first| first == (*avd, ram)),
+            group.is_none_or(|first| first == copy),
             "trim_after_boot requires copies of one template"
         );
-        group = Some((*avd, ram));
+        group = Some(copy);
     }
     group.context("trim_after_boot requires an Android template")
 }
 
 impl Density {
     pub fn prepare(jobs: &[Prepared<'_>], memory: &host::Memory, reserve: u64) -> Result<Self> {
-        let (avd, ram_mib) = template(jobs)?;
+        let (avd, ram_mib, cost) = template(jobs)?;
         ensure!(
             cfg!(windows),
             "trim_after_boot needs managed Windows emulators"
@@ -62,25 +66,16 @@ impl Density {
         let commit = memory
             .checked_commit_mib()
             .context("trim_after_boot needs both Windows RAM and commit readings")?;
-        Ok(Self::budget(
-            ram_mib,
-            jobs[0].estimate(false),
-            commit,
-            reserve,
-        ))
+        Ok(Self::budget(ram_mib, cost, commit, reserve))
     }
 
-    fn budget(ram_mib: u32, cost: u64, commit: u64, reserve: u64) -> Self {
+    pub(super) fn budget(ram_mib: u32, cost: u64, commit: u64, reserve: u64) -> Self {
         Self {
             ram_mib,
             commit_available_mib: commit,
             commit_per_copy_mib: cost,
-            limit: commit.saturating_sub(reserve) / cost,
+            commit_budget_mib: commit.saturating_sub(reserve),
         }
-    }
-
-    pub fn fits(self, kept: usize) -> bool {
-        (kept as u64) < self.limit
     }
 
     /// Keep a working allowance for each idle guest to run the test again.
@@ -155,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn never_mix_templates_or_platforms() {
+    fn require_one_android_template_even_with_profiles_in_any_position() {
         let (_, options) = recipe(30);
         let copy = |avd| Prepared::Android {
             avd,
@@ -163,33 +158,47 @@ mod tests {
             estimate: 1152,
             trim_candidate: true,
         };
-        assert_eq!(template(&[copy("One"), copy("One")]).unwrap(), ("One", 512));
-        assert!(template(&[copy("One"), copy("Two")]).is_err());
-        assert!(template(&[
-            copy("One"),
-            Prepared::X86Sim {
-                phone: "Two",
-                low_ram: true,
-                budget: crate::x86sim::limits::Budget {
-                    first: 1792,
-                    next: 1792
-                },
-            }
-        ])
-        .is_err());
+        let phone = || Prepared::X86Sim {
+            phone: "Two",
+            low_ram: true,
+            budget: crate::x86sim::limits::Budget {
+                first: 1792,
+                next: 384,
+            },
+        };
+        for jobs in [
+            vec![copy("One"), copy("One")],
+            vec![phone(), copy("One")],
+            vec![copy("One"), phone(), copy("One")],
+        ] {
+            assert_eq!(template(&jobs).unwrap(), ("One", 512, 1152));
+        }
+        assert!(template(&[copy("One"), phone(), copy("Two")]).is_err());
+        assert!(template(&[phone()]).is_err());
         assert!(template(&[]).is_err());
+        let mut invalid = copy("One");
+        if let Prepared::Android { trim_candidate, .. } = &mut invalid {
+            *trim_candidate = false;
+        }
+        assert!(template(&[copy("One"), phone(), invalid]).is_err());
     }
 
     #[test]
-    fn commit_limits_the_group_even_if_resident_cost_falls() {
+    fn only_a_verified_trim_changes_android_retained_memory() {
         for (ram, cost, resident) in [(512, 1152, 320), (640, 1280, 384)] {
             let reserve = 768;
             let fit = Density::budget(ram, cost, reserve + 3 * cost, reserve);
             assert_eq!(fit.retained_mib(), resident);
-            assert!(fit.fits(2));
-            assert!(!fit.fits(3));
-            assert!(!Density::budget(ram, cost, reserve + 3 * cost - 1, reserve).fits(2));
-            assert!(!Density::budget(ram, cost, 0, reserve).fits(0));
+            assert_eq!(fit.commit_budget_mib, 3 * cost);
+            assert_eq!(Density::budget(ram, cost, 0, reserve).commit_budget_mib, 0);
+            let copy = Prepared::Android {
+                avd: "ATD",
+                options: BootOptions::default(),
+                estimate: cost,
+                trim_candidate: true,
+            };
+            assert_eq!(copy.retained_mib(cost, None), cost - 512);
+            assert_eq!(copy.retained_mib(cost, Some(fit)), resident);
         }
     }
 }

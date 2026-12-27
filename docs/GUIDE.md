@@ -127,7 +127,7 @@ When restoring several disposable copies, ADB can disconnect an earlier copy’s
 
 ### Trim Windows copies at startup
 
-In **Device farm**, select one prepared Android 11 or 15 AOSP ATD, **Compact · Quick Boot** and the preset settings. With no x86Sim devices selected, Windows shows **Trim each copy after boot**. Use it for small, measured workloads. The option starts unchecked and applies only to **Check capacity** and **Start live group**. Changing to an incompatible configuration clears the check.
+In **Device farm**, select one prepared Android 11 or 15 AOSP ATD, **Compact · Quick Boot** and the preset settings. On Windows, choose **Trim each copy after boot**. You can also select x86Sim profiles in the same live group. Only the restored Android copies are trimmed. Each x86Sim profile keeps its own launcher estimate. Use it for small, measured workloads. The option starts unchecked and applies only to **Check capacity** and **Start live group**. Changing to an incompatible configuration clears the check.
 
 The live preview allows 320 MiB of resident RAM for each earlier Android 11 copy or 384 MiB for Android 15. Every boot still needs its full startup allowance and the requested host reserve. The group also budgets 1,152 or 1,280 MiB of Windows commit per copy, respectively. If the runner cannot verify that the expected RAM file is mapped and trim the owned job, that copy keeps the usual 640 or 768 MiB resident allowance. Studio reports how many copies were trimmed. A trim can slow down the next actions and the working sets can grow again.
 

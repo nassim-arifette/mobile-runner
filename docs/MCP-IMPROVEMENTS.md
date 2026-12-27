@@ -147,7 +147,9 @@ To check the cost of selected live sessions, pass their current session numbers 
 }
 ```
 
-Check `fits_live_group`, `farm.commit_available_mib` and `farm.commit_per_copy_mib`. The preview assumes the snapshot will restore. Set `plan_only` to false to start. Successful rows report `trimmed_after_boot` and the actual allowance in `retained_mib`. A copy that cannot be verified or trimmed keeps the normal allowance. `farm.trimmed` counts successful trims. The runner keeps the full startup estimate against Windows commit for every live guest. Verify the app under load before increasing the group size.
+Check `fits_live_group`, `farm.commit_available_mib` and `farm.commit_per_copy_mib`. The preview assumes the snapshot will restore. Set `plan_only` to false to start. Successful Android rows report `trimmed_after_boot` and the actual allowance in `retained_mib`. A copy that cannot be verified or trimmed keeps the normal allowance. `farm.trimmed` counts successful trims. The runner keeps the full startup estimate against Windows commit for every live guest. Verify the app under load before increasing the group size.
+
+You can mix x86Sim profiles with these Android copies. Include each profile in both `targets` and `farm.devices`, in any position. Only eligible Android rows receive a trim. At least one Android copy is required when the trim flag is set. All copies must come from the same prepared template. Each x86Sim row retains its own `estimated_mib` and omits `trimmed_after_boot`. The commit budget adds the actual startup estimates of the devices kept so far. A refused start costs nothing and cannot unlock a shared launcher discount. If Windows loses a memory reading, the group stops admitting devices until it can verify both counters.
 
 For a live Android emulator with `can_trim_memory: true`, use one Windows working set trim after the app has warmed up. Pin the session and check its `android_action` list first. This operation accepts no value, PID or nested arguments. It rejects paused devices without waking them.
 

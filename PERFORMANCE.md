@@ -347,12 +347,25 @@ temporary memory shortages between starts. The default is 4 seconds.
 Inspect `farm.pressure_waited_ms` and `farm.pressure_holds` to find out
 whether a run used this allowance. The reserve still applies.
 
+`--gpu host` asks the Android Emulator to use the host driver. On a
+remote Linux desktop, give the runner access to your existing display.
+Use `--gpu software` to test software rendering. With either option,
+the JSON saves the single GLES description reported by each guest after
+timing. A null means there was no unambiguous GLES line. Check the
+reported device before attributing results to a GPU.
+
+Use `--memory-mb 1024` to set the guest size independently of its
+renderer. For a fair comparison, keep the same image, display size,
+worker count and input sequence. Use cold boots or matching snapshots.
+`requested_options` records the recipe before the emulator fills defaults.
+`boot_ms` includes the startup checks and reader setup for each copy.
+
 Add `--profile-samples 3` to time three pinned MCP reads per stage
 before installation, immediately after installation and after exercising
 the app. Repeated reads wait 1.1 seconds outside the timer and require
 a fresh timestamp from every selected process. The JSON includes the
-runner's SHA-256 and `profile_timings` with the individual calls, median
-and overlap coverage. A null overlap is unavailable. A verified zero
+runner's SHA-256 and `profile_timings` with the individual calls, median,
+per-device memory readings and overlap coverage. A null overlap is unavailable. A verified zero
 counts as a complete reading.
 
 To verify a repeat deployment, add `--check-reinstall`. After the timed

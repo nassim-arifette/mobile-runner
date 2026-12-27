@@ -22,7 +22,21 @@ class AdbObservationTests(unittest.TestCase):
     def failure(error, stdout=""):
         return bench.subprocess.CalledProcessError(1, ["adb"], output=stdout, stderr=error)
 
-    def test_only_the_two_read_only_commands_can_wait_for_the_same_device(self):
+    def test_graphics_probe_returns_only_the_emulator_renderer(self):
+        renderer = "GLES: Google (NVIDIA), Android Emulator OpenGL ES Translator (T4 λ), ES 3.2"
+        for trace, expected in [(f"Display 1\r\n{renderer}\r\nLayer names", renderer),
+                                ("Layer GLES: name", None), ("", None), (f"{renderer}\n{renderer}", None)]:
+            with self.subTest(trace=trace), patch.object(bench.subprocess, "check_output", return_value=trace) as adb:
+                self.assertEqual(bench.renderer("adb", self.row), expected)
+                self.assertEqual(adb.call_args.args[0], ["adb", "-s", "emulator-5554", "shell",
+                                                         "dumpsys", "SurfaceFlinger"])
+                with self.assertRaisesRegex(RuntimeError, "physical device"):
+                    bench.renderer("adb", {"serial": "phone-λ"})
+                with self.assertRaisesRegex(RuntimeError, "observations"):
+                    bench.emulator_query("adb", self.row, "dumpsys", "activity")
+                self.assertEqual(adb.call_count, 1)
+
+    def test_read_only_commands_can_wait_for_the_same_device(self):
         absent = self.failure("adb.exe: device 'emulator-5554' not found\r\n")
         offline = self.failure("error: device offline")
         with patch.object(bench.subprocess, "check_output", side_effect=[
@@ -105,6 +119,15 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(times["median_seconds"], .25)
         self.assertEqual(times["snapshot_overlap_mib"], [4, None, 0])
         self.assertEqual(times["complete_overlap"], 2)
+        readings = times["readings"]
+        self.assertEqual(readings[-1], output["before_install"])
+        self.assertEqual([r["copy-2"].get("snapshot_overlap_mib") for r in readings], [4, None, 0])
+        for reading in readings:
+            self.assertEqual(set(reading), {"copy-1", "copy-2"})
+            for sample in reading.values():
+                self.assertEqual(sample["memory_mib"], 12.5)
+                self.assertNotIn("sampled_at_ms", sample)
+                self.assertNotIn("session", sample)
 
     def test_repeated_read_rejects_stale_replaced_or_duplicate_targets(self):
         for fault in ("stale", "replaced", "duplicate"):
@@ -120,6 +143,22 @@ class SelectionTests(unittest.TestCase):
                     patch.object(bench, "tool", side_effect=[self.reading(100), report]), \
                     self.assertRaises(RuntimeError):
                 bench.record_group({}, "measured", None, self.live[:2], 2)
+
+    def test_benchmark_renderer_and_guest_memory_are_explicit_and_optional(self):
+        args = SimpleNamespace(quick_boot=False, trim_after_boot=False, avd="Lab λ",
+                               reserve=4096, pressure_wait_ms=None)
+        recipe = bench.live_recipe(self.names, args)
+        defaults = {"compact": True, "quick_boot": False}
+        for entry in recipe["devices"].values():
+            self.assertEqual(entry["options"], defaults)
+        for driver, size in (("host", 1024), ("software", 768), ("auto", 2048)):
+            args.gpu, args.memory_mb = driver, size
+            for entry in bench.live_recipe(self.names, args)["devices"].values():
+                self.assertEqual(entry["options"], dict(defaults, gpu=driver, memory_mb=size))
+        for driver, size in (("custom", 1024), ("host", 511), ("host", 32769), (None, True)):
+            args.gpu, args.memory_mb = driver, size
+            with self.assertRaisesRegex(RuntimeError, "Invalid"):
+                bench.live_recipe(self.names, args)
 
     def test_live_wait_and_reserve_are_independent_and_checked_before_boot(self):
         args = SimpleNamespace(quick_boot=True, trim_after_boot=True, avd="ATD λ",

@@ -25,6 +25,9 @@ mkdir -- "$work"
 mkdir "$work/source"
 tar -xzf "$archive" --strip-components=1 -C "$work/source"
 patch --batch --fuzz=0 -p1 -d "$work/source" < "$here/mobile-runner-$version.patch"
+if [[ $version == 0.22.0 ]]; then
+    install -m 600 "$here/prepared.rs" "$work/source/tools/launcher/core/src/boot/prepared.rs"
+fi
 (
     cd "$work/source/tools/launcher"
     export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32

@@ -4,6 +4,7 @@ Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
        [--quick-boot [--trim-after-boot]] [--check-reinstall]
        [--trim-after-warmup | --compare-trim-ms 30000]
+       [--gpu host] [--memory-mb 1024]
        [--recipients N | --select 1 3 5] [--pressure-wait-ms 15000] [--profile-samples 3]
 
 The AVD must not already contain the counter. Only disposable copies are
@@ -12,8 +13,9 @@ positions refer to the original request, so a failed boot cannot silently
 change the recipient list. Unselected copies must remain unmodified. Check via
 ADB. An optional second APK with the same manifest and signer goes to the last
 selected device after all timing samples. An optional repeat checks that only
-changed builds are installed and other counters keep running. JSON goes to
-stdout. No screenshots, host paths, process IDs or Studio links are saved.
+changed builds are installed and other counters keep running. An explicit GPU
+mode also records each guest's GLES driver after timing. JSON goes to stdout.
+No screenshots, host paths, process IDs or Studio links are saved.
 """
 import argparse
 import contextlib
@@ -35,6 +37,7 @@ import farm_pair
 from protocol import Agent, BINARY, redact
 
 PACKAGE = "org.example.mobilercounter"
+GPU_MODES = ("auto", "host", "software", "lavapipe", "swiftshader", "swangle")
 
 
 def require(condition, message):
@@ -107,7 +110,7 @@ def record_group(result, stage, agent, selected, samples):
         return
     require(2 <= samples <= 9, "Invalid profile sample count")
     requested = {row["target"]: row["session"] for row in selected}
-    seconds, overlaps, previous = [], [], {}
+    seconds, overlaps, readings, previous = [], [], [], {}
     for _ in range(samples):
         # The process profiler can reuse counters for one second. Wait outside
         # the timer, including before the first request after a profile check.
@@ -115,10 +118,11 @@ def record_group(result, stage, agent, selected, samples):
         result[stage], elapsed, overlap = fresh_group(agent, requested, previous)
         seconds.append(elapsed)
         overlaps.append(overlap)
+        readings.append(result[stage])
     result.setdefault("profile_timings", {})[stage] = {
         "seconds": seconds, "median_seconds": statistics.median(seconds),
         "snapshot_overlap_mib": overlaps, "complete_overlap": sum(v is not None for v in overlaps),
-        "gap_ms": 1100, "devices": len(requested),
+        "readings": readings, "gap_ms": 1100, "devices": len(requested),
     }
 
 
@@ -168,12 +172,13 @@ def checked_group(report, requested):
 
 
 def emulator_query(adb, session, *command):
-    """Retry only the two independent read-only checks on a disappearing transport."""
+    """Retry only fixed read-only checks on a disappearing transport."""
     serial = session["serial"]
     require(isinstance(serial, str) and re.fullmatch(r"emulator-[0-9]{1,5}", serial)
             and 0 < int(serial[9:]) < 65536, "Refusing to query a physical device")
-    require(command in (("pidof", PACKAGE), ("pm", "list", "packages", "--user", "0", PACKAGE)),
-            "Only counter package and process observations are allowed")
+    require(command in (("pidof", PACKAGE), ("pm", "list", "packages", "--user", "0", PACKAGE),
+                        ("dumpsys", "SurfaceFlinger")),
+            "Only counter package, process and renderer observations are allowed")
     args = [adb, "-s", serial, "shell", *command]
     deadline = time.monotonic() + 35
     delays = iter((0.15, 0.3, 0.6, 1, 1))
@@ -183,7 +188,8 @@ def emulator_query(adb, session, *command):
         if remaining <= 0:
             raise subprocess.TimeoutExpired(args, 35)
         try:
-            return subprocess.check_output(args, stderr=subprocess.PIPE, text=True, timeout=remaining)
+            return subprocess.check_output(args, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                           timeout=remaining)
         except subprocess.CalledProcessError as exc:
             delay = next(delays, None)
             if (delay is None or time.monotonic() + delay >= deadline
@@ -191,6 +197,13 @@ def emulator_query(adb, session, *command):
                 raise
             session["adb_read_retries"] = session.get("adb_read_retries", 0) + 1
             time.sleep(delay)
+
+
+def renderer(adb, session):
+    """Report only the observed GLES line. Requested host rendering can fall back to software."""
+    dump = emulator_query(adb, session, "dumpsys", "SurfaceFlinger")
+    lines = [line for line in dump.splitlines() if line.lstrip().startswith("GLES:")]
+    return lines[0] if len(lines) == 1 else None
 
 
 def installed(adb, session):
@@ -442,8 +455,16 @@ def exercise(agent, live, rounds, *, selected=None, trim_after_warmup=False,
 
 def live_recipe(targets, args):
     require(0 <= args.reserve <= 1048576, "Invalid RAM reserve")
-    devices = {t: {"avd": args.avd, "options": {"compact": True, "quick_boot": args.quick_boot}}
-               for t in targets}
+    options = {"compact": True, "quick_boot": args.quick_boot}
+    gpu = getattr(args, "gpu", None)
+    if gpu is not None:
+        require(gpu in GPU_MODES, "Invalid GPU mode")
+        options["gpu"] = gpu
+    memory = getattr(args, "memory_mb", None)
+    if memory is not None:
+        require(type(memory) is int and 512 <= memory <= 32768, "Invalid guest memory")
+        options["memory_mb"] = memory
+    devices = {t: {"avd": args.avd, "options": options.copy()} for t in targets}
     farm = {"devices": devices, "reserve_mib": args.reserve, "keep_running": True}
     if args.trim_after_boot:
         farm["trim_after_boot"] = True
@@ -465,6 +486,7 @@ def benchmark(args):
         env["MOBILE_ANDROID_UI_APK"] = str(args.reader.resolve(strict=True))
     farm = live_recipe(targets, args)
     result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot,
+              "requested_options": farm["devices"][targets[0]]["options"],
               "runner_sha256": file_digest(Path(BINARY))}
     with contextlib.closing(Agent("--studio", env)) as agent:
         url = agent.studio_url()
@@ -481,6 +503,7 @@ def benchmark(args):
                 require(start["farm"].get("trimmed") == len(owned) and
                         all(r.get("trimmed_after_boot") for r in start["results"] if r["ok"]),
                         "A copy did not restore and trim successfully")
+            result["boot_ms"] = {r["target"]: r.get("boot_ms") for r in start["results"] if r["ok"]}
             live = tool(agent, "sessions")["sessions"]
             require({s["target"]: s["session"] for s in live} == owned,
                     "Unexpected, missing or replaced sessions")
@@ -534,6 +557,9 @@ def benchmark(args):
                 if args.check_reinstall:
                     result["restore_original"] = verify_repeat(
                         agent, url, live, args, final, digest=result["apk_sha256"], selected=selected, changed=True)
+            # Keep graphics diagnostics outside the memory and input timings.
+            if "gpu" in result["requested_options"]:
+                result["renderers"] = {row["target"]: renderer(args.adb, row) for row in live}
             result["adb_read_retries"] = sum(row.get("adb_read_retries", 0) for row in live)
         finally:
             for name, session in reversed(owned.items()):
@@ -547,6 +573,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--avd", required=True)
     parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--gpu", choices=GPU_MODES,
+                        help="Override the compact renderer and record each guest's GLES description after timing")
+    parser.add_argument("--memory-mb", type=int, help="Override compact guest memory in MB (512 to 32768)")
     parser.add_argument("--quick-boot", action="store_true", help="Request a matching compact snapshot")
     parser.add_argument("--trim-after-boot", action="store_true",
                         help="Require a verified Windows trim on every admitted Quick Boot copy")
@@ -571,7 +600,7 @@ if __name__ == "__main__":
     parser.add_argument("--pressure-wait-ms", type=int,
                         help="Wait up to this many milliseconds in total for free RAM between boots (0–60000)")
     parser.add_argument("--profile-samples", type=int, choices=range(1, 10), default=1,
-                        help="Measure the selected group 1–9 times per stage, with fresh counters for repeats")
+                        help="Save 1–9 readings of the selected group per stage, with fresh counters for repeats")
     parser.add_argument("--rounds", type=int, default=3)
     options = parser.parse_args()
     if options.trim_after_boot and not options.quick_boot:

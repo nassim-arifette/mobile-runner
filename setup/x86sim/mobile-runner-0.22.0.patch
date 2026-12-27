@@ -123,7 +123,39 @@
          Command::new(bin)
 --- a/tools/launcher/core/src/boot/mod.rs
 +++ b/tools/launcher/core/src/boot/mod.rs
-@@ -761,7 +761,19 @@
+@@ -32,6 +32,7 @@
+ pub mod jobs;
+ pub mod mtlvk;
+ pub mod prep;
++mod prepared;
+ pub mod proc;
+ 
+ use crate::exit::fail;
+@@ -634,6 +635,23 @@
+     keep: bool,
+ }
+ 
++// The generated file name includes placement, host CPU features, flags and
++// the installed translator's codegen. Old images can coexist in this directory.
++fn prepared_image(jc: &Path, runtime: &Path) -> bool {
++    use crate::{dyldcache, key};
++    let facts = key::translator_facts();
++    if facts.key_scheme != Some(key::KEY_SCHEME) || facts.codegen.is_none() {
++        return false;
++    }
++    let cache = dyldcache::Cache::cache_dir(runtime).join(dyldcache::CACHE_NAME);
++    let Some(uuid) = prepared::runtime_uuid(&cache) else {
++        return false;
++    };
++    let build = key::build_id(&jc.join("placement.txt"));
++    let image = jc.join(key::image_name(&crate::hex(&uuid), build));
++    prepared::matches(&image, uuid, build)
++}
++
+ impl Boot {
+     fn metal(&self) -> bool {
+         !matches!(self.cfg.var("X86SIM_METAL").as_str(), "" | "0")
+@@ -761,7 +779,16 @@
                  watches.push(std::thread::spawn(move || mtlvk::watch(&bin, Path::new(sock.strip_suffix(".sock").unwrap_or(&sock)), &p, &env, &log)));
              }
          }
@@ -134,10 +166,7 @@
 +        let prepared = self.cfg.var("X86SIM_MOBILE_RUNNER_DEFER_UPKEEP") == "1"
 +            && self.cfg.var("X86SIM_AOT_AUTOUPDATE") == "0"
 +            && self.cfg.var("X86SIM_APP_AOT") == "0"
-+            && std::fs::read_dir(&jc).is_ok_and(|mut dir| dir.any(|entry| {
-+                entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "aot")
-+                    && e.file_type().is_ok_and(|t| t.is_file()))
-+            }));
++            && prepared_image(&jc, &self.runtime);
 +        if !prepared {
 +            watches.push(self.start_upkeep(&dev, &st, &prefix, &jc));
 +        }

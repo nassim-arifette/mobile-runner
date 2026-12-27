@@ -287,6 +287,9 @@ pub fn command(_distro: Option<&str>, bin: &str) -> Result<Command> {
 }
 
 #[cfg(test)]
+mod prepared_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

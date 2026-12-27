@@ -124,12 +124,21 @@ export X86SIM_AOT_AUTOUPDATE=0 X86SIM_APP_AOT=0
 export X86SIM_MOBILE_RUNNER_DEFER_UPKEEP=1
 ```
 
-With those settings and a regular `.aot` file in the translation cache,
-the launcher skips the background maintenance worker on each boot. This
-avoids repeated scans of one cache by idle phones. It also skips the
-worker's resident-program inventory, cleanup and status check. File
-presence alone cannot establish compatibility. Verify the image after a
-runtime or launcher change.
+With those settings the staged launcher looks for the simulator image
+matching the runtime UUID, the installed translator, the host CPU and
+the placement table. It checks the A64JC06 header, the section lengths
+and the file size before skipping the maintenance worker. An image from
+another runtime, an earlier translator, a truncated file or an unreadable
+translator leaves the usual worker enabled. The check does not delete or
+rewrite cache files.
+
+This avoids repeated scans of one cache by idle phones. It also skips
+the worker's resident-program inventory, cleanup and status check.
+A partial training set can still be usable. Run a full status check for
+coverage and stale chunks after a runtime or launcher change. For example,
+[the post-0.22 translator change](https://github.com/x86sim/x86sim/pull/1010)
+uses code generation version `0x5e` and needs a fresh image. Keep the
+released 0.22.0 image with its own translator.
 
 To resume normal housekeeping on the next boot, unset
 `X86SIM_MOBILE_RUNNER_DEFER_UPKEEP`. To run maintenance manually, stop all

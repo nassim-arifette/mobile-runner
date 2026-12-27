@@ -39,6 +39,37 @@ echo keep > "$target/marker"
 reject 'refusing to replace'
 grep -qx keep "$target/marker"
 mv "$target" "$tmp/incomplete"
+
+# Stage the optional compatibility launcher beside a read-only release.
+compat="$(dirname "$0")/../setup/x86sim"
+app="$tmp/extracted release"
+mkdir -p "$app/usr/share/x86sim" "$app/tools/launcher/target/release"
+cat > "$app/AppRun" <<'SCRIPT'
+#!/usr/bin/env bash
+HERE=$(dirname "$0")
+APP=$HERE
+B=$APP/tools/launcher/target/release
+exec "$B/x86sim" "$@"
+SCRIPT
+printf '#!/bin/sh\necho stock\n' > "$app/tools/launcher/target/release/x86sim"
+printf '#!/bin/sh\necho "staged $1"\n' > "$tmp/custom"
+chmod 700 "$app/AppRun" "$app/tools/launcher/target/release/x86sim" "$tmp/custom"
+for version in 0.16.0 0.21.0; do
+    test -s "$compat/mobile-runner-$version.patch"
+    echo "$version" > "$app/usr/share/x86sim/VERSION"
+    dest="$tmp/alternative $version"
+    if bash "$compat/build.sh" "$bad" "$app" "$dest" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+    grep -q 'Unexpected SHA-256' "$tmp/error"
+    test ! -e "$dest"
+    bash "$compat/stage.sh" "$app" "$tmp/custom" "$dest"
+    test "$("$dest/x86sim" 'two words')" = 'staged two words'
+    test "$(readlink "$dest/usr")" = "$(realpath "$app/usr")"
+    test "$("$app/AppRun")" = stock
+    if bash "$compat/stage.sh" "$app" "$tmp/custom" "$dest" 2>"$tmp/error"; then exit 1; fi
+done
+echo 0.20.0 > "$app/usr/share/x86sim/VERSION"
+if bash "$compat/stage.sh" "$app" "$tmp/custom" "$tmp/unsupported" 2>"$tmp/error"; then exit 1; fi
+test ! -e "$tmp/unsupported"
 echo 'x86Sim offline rejection and cleanup tests passed'
 
 if (( ! $# )); then exit 0; fi

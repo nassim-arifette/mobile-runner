@@ -63,6 +63,52 @@ class OfflineCache(unittest.TestCase):
         self.assertEqual(json.loads((d / "aot/config.json").read_bytes()),
                          {"training": [str(self.source)]})
 
+    def test_plan_and_update_use_the_same_table_without_changing_training(self):
+        # iOS 27.2 ships application rows even when no app is installed.
+        system = "2be500000 2c000 171248 10 System/Containers/🧪 Suite\n".encode()
+        app = b"2be540000 3c000 241344 10 Containers/Bundle/Application/A/Test App.app/Test App\n"
+        original = self.source / "placement.txt"
+        original.write_bytes(system + app)
+        for mode, expected in [("", system), ("0", system),
+                               ("1", system + app), ("sync", system + app)]:
+            with self.subTest(mode=mode), patch.dict(cache.os.environ, X86SIM_APP_AOT=mode):
+                work = self.root / ("trial-" + mode)
+
+                def launcher(cmd, **kwargs):
+                    if "--version" in cmd:
+                        return "x86Sim 0.21.0"
+                    if "list" in cmd:
+                        return json.dumps({"phones": [self.row]})
+                    staged = work / "local-training" / "placement.txt"
+                    self.assertEqual(staged.read_bytes(), expected)
+                    return json.dumps(plan())
+
+                with patch.object(cache.subprocess, "check_output", side_effect=launcher):
+                    cache.measure("launcher", self.phone, self.source, work, False)
+                self.assertEqual(original.read_bytes(), system + app)
+
+    def test_abort_if_either_placement_changes_while_planning(self):
+        for source_changed in (True, False):
+            work = self.root / str(source_changed)
+            source = self.source / "placement.txt"
+            source.write_bytes(b"100 100 50 42 System/file\n")
+
+            def launcher(cmd, **kwargs):
+                if "--version" in cmd:
+                    return "x86Sim 0.21.0"
+                if "list" in cmd:
+                    return json.dumps({"phones": [self.row]})
+                path = source if source_changed else work / "local-training" / "placement.txt"
+                with path.open("ab") as stream:
+                    stream.write(b"200 100 50 42 Containers/Bundle/Application/Changed\n")
+                return json.dumps(plan())
+
+            with patch.object(cache.subprocess, "check_output", side_effect=launcher), \
+                    patch.object(cache.subprocess, "run") as build, \
+                    self.assertRaisesRegex(ValueError, "Placement changed during planning"):
+                cache.measure("launcher", self.phone, self.source, work, True)
+            build.assert_not_called()
+
     def test_reject_live_ambiguous_or_mismatched_runtime(self):
         for phones in ([self.row, self.row], [dict(self.row, state="running")],
                        [self.row, dict(self.row, name="Other", state="starting")],

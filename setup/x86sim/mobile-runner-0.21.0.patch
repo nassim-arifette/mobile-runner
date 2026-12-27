@@ -1,0 +1,14 @@
+--- a/tools/launcher/core/src/mksimdevice.rs
++++ b/tools/launcher/core/src/mksimdevice.rs
+@@ -1089,6 +1089,11 @@
+         crate::applesim::Hid::None(_) => {}
+     }
+ 
++    // Apply this before deriving the launchd and application environments.
++    if platform == Platform::Ios && env.is("X86SIM_MOBILE_RUNNER", "1") {
++        sim.put("IOS_SIMULATOR_IOKITSIMD", "1".into());
++    }
++
+     // HOME, CFFIXED_USER_HOME and TMPDIR only as defaults, as CoreSimulator: an app's own (its container) wins
+     let child_env = sim.clone().unset("HOME").unset("CFFIXED_USER_HOME").unset("TMPDIR");
+     let mut bootstrap = dict([

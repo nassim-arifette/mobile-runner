@@ -2,6 +2,50 @@
 
 Use the [mobile-runner branch](https://github.com/nassim-arifette/x86sim/tree/mobile-runner) for the launcher, `libarm64jit` and `mtlvk` changes. The fork follows upstream on its own `main` branch. See the [integration guide](../../docs/GUIDE.md#use-the-optimized-x86sim-fork) to register an existing build on Linux or WSL2. The CLI negotiates the available operations with each launcher.
 
+## Optional iOS service routing for 0.21.0
+
+Keep the standard launcher for comparison. On some WSL 2 hosts the iOS
+simulator can hang while looking up an IOKit service. A phone may reach
+its home screen while an app launched from it remains blank. The
+[diagnostic notes](../../PERFORMANCE.md#iokit-diagnostic-on-the-isolated-0160-profile)
+describe one confirmed case. A blank screen alone does not establish
+the cause.
+
+The 0.21.0 patch carries over the
+[fork's iOS service routing](https://github.com/nassim-arifette/x86sim/commit/523c4171ea3b6d4892b991fe499774701d59134f).
+It sets `IOS_SIMULATOR_IOKITSIMD=1` in the boot environment before
+x86Sim derives the launchd and app environments. This changes which
+hardware services guest applications see. The switch is off by default
+and only applies to iOS. The full fork, JIT, graphics helper and memory
+policies have separate release schedules.
+
+Use a separate test catalog without accounts or personal data. Build
+on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
+GNU tar and patch. The script checks the source archive and AppRun
+digests, builds with locked dependencies and stages a launcher in a new
+directory. Keep the original extracted AppImage in place. The following
+example assumes you have installed 0.21.0 with Mobile Runner.
+
+```bash
+ref=4b09f881a817cbd7f8c091b3017c6e23ea4c4896
+work=$(mktemp -d "$HOME/x86sim-test.XXXXXX")
+curl -fL "https://codeload.github.com/x86sim/x86sim/tar.gz/$ref" -o "$work/source.tgz"
+bash setup/x86sim/build.sh "$work/source.tgz" \
+  "$HOME/.local/lib/x86sim/0.21.0" "$work/build"
+export MOBILE_X86SIM_BIN="$work/build/launcher/x86sim"
+export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
+export X86SIM_MOBILE_RUNNER=1
+"$MOBILE_X86SIM_BIN" --version
+mobile-runner list-x86sim
+```
+
+On Windows, set the Linux data and cache paths inside the WSL wrapper
+and pass that wrapper's absolute Linux path as `MOBILE_X86SIM_BIN`.
+Set `X86SIM_MOBILE_RUNNER=1` in the process that starts Mobile Runner.
+To compare with standard routing, stop the test phone, use
+`X86SIM_MOBILE_RUNNER=0` and start it again. Changing this variable
+does not change a running guest.
+
 ## Legacy launcher patch
 
 For existing **v0.16.0** AppImage extractions, this directory also keeps a

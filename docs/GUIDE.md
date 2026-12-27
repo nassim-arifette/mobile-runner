@@ -448,6 +448,15 @@ Before boot, open **Setup**, expand **More checks** on the **Apple simulators** 
 
 Supported local inputs for inspection and installation are an `.app` or `.xcarchive` directory, an `.ipa`, or a `.zip`, `.tar`, `.tar.gz` or `.tgz` containing a single compatible app. Mobile Runner accepts local paths only. The optional command `python3 -I -B tests/inspect_x86sim.py --runner /path/to/mobile-runner` exercises all seven containers, device and simulator builds for all four platforms, a universal simulator ZIP and two expected errors using synthetic metadata, with no Apple software.
 
+If an app appears in a screenshot but its controls are missing from
+`snapshot`, check the launcher's boot log for a runtime layout warning.
+When using a custom mount, keep the resolved runtime root under
+`<name>.simruntime/Contents/Resources/RuntimeRoot`. Mounting directly on
+a loose `RuntimeRoot` can prevent x86Sim from creating the bundle layout
+that [accessibility and WebKit need](https://github.com/x86sim/x86sim/blob/v0.21.0/tools/launcher/core/src/mksimdevice.rs#L533-L554).
+Stop all devices using the mount before changing it. Then start the
+device and verify a known visible control with `wait_for`.
+
 ### Use the optimized x86Sim fork
 
 Mobile Runner recognizes the [mobile-runner branch of the x86Sim fork](https://github.com/nassim-arifette/x86sim/tree/mobile-runner). It negotiates direct label taps, faster waits and lightweight status checks with the launcher. Stock x86Sim continues to use its supported commands. Watch, TV and Vision sessions use the standard snapshot path when the iOS shortcut is unavailable.

@@ -1010,6 +1010,14 @@ directly and passes the selected names to one worker. It rejects ambiguous
 substring matches. It checks the completed build against the full selection
 before naming the cache directory. It leaves the original cache in place.
 
+Some runtime tables already contain application paths. The 24B8117
+release table has three. By default, x86Sim removes those rows when it
+[builds the system image](https://github.com/x86sim/x86sim/blob/v0.21.0/tools/launcher/core/src/appcache.rs#L119-L134).
+The benchmark now omits them from the private copy before planning so
+the plan and the image have the same ID. It preserves those rows for
+`X86SIM_APP_AOT=1` or `sync`. Any further change to either placement
+table invalidates the run.
+
 To test this result with a separate run of the same offline catalog,
 set `X86SIM_CACHE="$work/trial"`, `X86SIM_AOT_AUTOUPDATE=0` and
 `X86SIM_APP_AOT=0` in the launcher's environment for that run only.
@@ -1046,6 +1054,44 @@ reading with all three was only 0.5 MiB. A separate direct check found
 384 shared code pages and 128 private code pages in the third reader.
 The baseline rerun gave 2 MiB. Use repeated samples when comparing
 workloads. Estimating device capacity requires a separate load test.
+
+#### Two interactive iPhones with and without a trained system image
+
+On a Linux host with eight vCPUs, a Tesla T4, 31.3 GiB of RAM, no swap
+and KSM off, two iPhone 17 Pro profiles ran iOS 27.2 (24B8117) with
+the official 0.21.0 release. Both used fast display fidelity, slim jobs,
+the low-memory launcher and a shared GPU helper. We disabled prefetch,
+automatic system rebuilds and app translation for all four runs. We used
+the same prepared profiles, the same counter IPA and the same user
+namespaces. A fresh device takes substantially longer to initialize.
+
+We ran A, B, B, A. **A** used local recordings without a system image.
+**B** used a separate pretranslated system image built from 90 recordings
+with the script above. One worker linked 703 components in 39.8 seconds
+and excluded nine untrained components. The main image and maps
+occupied 611.6 MiB, excluding compiler intermediates and recordings.
+Both SpringBoard processes mapped the same translated file, index and
+prelude. The build was outside the timed sessions.
+
+| Measurement | A | B | Change |
+| --- | ---: | ---: | ---: |
+| Startup per prepared phone | 21.21 s | 10.26 s | −51.6% |
+| Reinstall on both phones | 5.56 s | 4.11 s | −26.1% |
+| Idle PSS for both | 3,074 MiB | 1,383 MiB | −55.0% |
+| Active PSS for both | 3,431 MiB | 1,575 MiB | −54.1% |
+| Separate GPU helper estimate, active | 134 MiB | 135 MiB | +0.9% |
+| Whole test including measurement and teardown | 89.38 s | 66.54 s | −25.6% |
+
+Each run verified 10 increments on both devices, one extra on the first,
+then 11 and 10 independently. It checked the sessions were empty after
+shutdown. PSS is the sum of proportional resident memory across the
+selected devices. It excludes the separate GPU helper and GPU VRAM.
+Each entry averages two run results. Startup uses the median of two
+devices per run and memory uses the median of three readings per phase.
+These tests quantify the effect of adding a trained image to a catalog
+without one. A catalog with a complete release image has a different
+baseline. These short trials do not predict the footprint of a heavier
+app or the capacity of a Windows host.
 
 ### Two iPhone 17 Pro profiles on iOS 27.3
 

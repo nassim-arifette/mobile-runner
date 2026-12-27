@@ -82,6 +82,19 @@ def stage(source, output):
     return cache
 
 
+def planned_placement(table):
+    """Match x86Sim 0.21's appcache::without_apps before asking for the image ID."""
+    if os.environ.get("X86SIM_APP_AOT", "").strip() in ("1", "sync"):
+        return table
+    # The fifth field is the entire path, including any spaces. Keep every
+    # byte of the system rows so an unrelated placement change still fails.
+    def app_row(line):
+        fields = line.split(None, 4)
+        return len(fields) == 5 and fields[4].startswith(b"Containers/")
+
+    return b"".join(line for line in table.splitlines(keepends=True) if not app_row(line))
+
+
 def footprint(output, image):
     if not re.fullmatch(r"[a-f0-9]{32}-[a-f0-9]{16}\.aot", image):
         raise ValueError("Invalid image name")
@@ -99,12 +112,21 @@ def measure(launcher, phone, source, output, build):
         raise ValueError("Use the official 0.21.0 launcher")
     device = profile(launcher, phone, source)
     cache = stage(source, output)
+    staged = cache / "placement.txt"
+    original = staged.read_bytes()
+    expected = planned_placement(original)
+    if original != expected:
+        staged.write_bytes(expected)
+
+    def check_placement(phase):
+        if (source / "placement.txt").read_bytes() != original or staged.read_bytes() != expected:
+            raise ValueError(f"Placement changed during {phase}")
+
     cmd = [launcher, "aot", "--jc", cache, "--device", device]
     status = json.loads(subprocess.check_output([*cmd, "status", "--json"]))
     only, count = components(status)
     image = status["image"]
-    if (source / "placement.txt").read_bytes() != (cache / "placement.txt").read_bytes():
-        raise ValueError("Placement changed during planning")
+    check_placement("planning")
     if not re.fullmatch(r"[a-f0-9]{32}", status["cache_uuid"]) or not image.startswith(
             status["cache_uuid"] + "-"):
         raise ValueError("Unexpected translation identity")
@@ -122,8 +144,7 @@ def measure(launcher, phone, source, output, build):
                 or progress["chunks_total"] != count or manifest["cache_uuid"] != status["cache_uuid"]
                 or set(manifest["chunks"]) != set(only.split(","))):
             raise RuntimeError("The build did not finish the exact selection")
-        if (source / "placement.txt").read_bytes() != (cache / "placement.txt").read_bytes():
-            raise ValueError("Placement changed during the build")
+        check_placement("the build")
         result.update(footprint(cache, image), built=True, seconds=round(time.monotonic() - start, 3))
         # MCP drops the per-process cache override. It expects jc-BUILD under
         # X86SIM_CACHE. Publish only the new experiment, never the source.

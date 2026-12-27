@@ -13,13 +13,17 @@ check() {
     digest=$(sha256sum < "$1")
     [[ ${digest%% *} == "$2" ]] || { echo "Unexpected SHA-256 for $1" >&2; exit 1; }
 }
-check "$archive" a7cf484602d323658ef75ffaa30fb00a16fca68c9e683c191dfc6d1aeb37ca58
+version=$(<"$app/usr/share/x86sim/VERSION")
+case "$version" in
+    0.21.0) check "$archive" 35da9760e3cfd33becb581ada1b99d62110b41232d9e8a8d2785a52c64b00fc9 ;;
+    0.16.0) check "$archive" a7cf484602d323658ef75ffaa30fb00a16fca68c9e683c191dfc6d1aeb37ca58 ;;
+    *) echo "Expected x86Sim 0.21.0 or 0.16.0" >&2; exit 1 ;;
+esac
 check "$app/AppRun" 97ab48f5387d05e7d002f053427a4d0a7e921d9ab46a07efaf87639008cd1937
-[[ $(<"$app/usr/share/x86sim/VERSION") == 0.16.0 ]] || { echo "Expected x86Sim 0.16.0" >&2; exit 1; }
 mkdir -- "$work"
 mkdir "$work/source"
 tar -xzf "$archive" --strip-components=1 -C "$work/source"
-patch --batch --fuzz=0 -p1 -d "$work/source" < "$here/mobile-runner-0.16.0.patch"
+patch --batch --fuzz=0 -p1 -d "$work/source" < "$here/mobile-runner-$version.patch"
 (
     cd "$work/source/tools/launcher"
     export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32

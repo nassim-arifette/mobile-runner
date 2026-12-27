@@ -7,7 +7,11 @@ umask 077
 app=$(realpath -e -- "$1")
 bin=$(realpath -e -- "$2")
 dest=$(realpath -m -- "$3")
-[[ -x $bin && $(<"$app/usr/share/x86sim/VERSION") == 0.16.0 ]]
+[[ -f $bin && -x $bin ]]
+case $(<"$app/usr/share/x86sim/VERSION") in
+    0.21.0|0.16.0) ;;
+    *) echo "Expected x86Sim 0.21.0 or 0.16.0" >&2; exit 1 ;;
+esac
 [[ $(grep -Fxc 'B=$APP/tools/launcher/target/release' "$app/AppRun") == 1 ]]
 mkdir -- "$dest"
 mkdir "$dest/bin"

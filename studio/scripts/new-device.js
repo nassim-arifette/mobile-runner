@@ -178,9 +178,10 @@ function moreWays(rows) {
 }
 // Rows that start a saved device close the sheet and use the catalog item.
 function itemSub(item) {
+  const dense = item.x86sim && discovered.x86simDensity === true && defaultLowRamForX86Sim();
   // "x86Sim · Apple simulator · x86Sim" reads twice; keep the engine only.
   const version = item.version && !(item.engine || "").toLowerCase().includes(item.version.toLowerCase()) ? item.version : "";
-  return [version, item.engine].filter(Boolean).join(" · ");
+  return [version, item.engine, dense && "Density preset"].filter(Boolean).join(" · ");
 }
 function itemRow(item) {
   return pickRow({

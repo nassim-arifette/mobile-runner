@@ -95,7 +95,7 @@ function farmPhoneLowRam(phone) {
   const setting = $("farmIosMemory").value;
   if (setting) return setting === "low";
   const recipe = Object.values(farmState.saved?.farm?.devices || {}).find((d) => d.x86sim === phone);
-  return recipe?.x86sim_low_ram ?? (prefs.data.lowRam === true || discovered.x86simLowRam === true);
+  return recipe?.x86sim_low_ram ?? defaultLowRamForX86Sim();
 }
 
 function farmChoices(strict = false) {
@@ -190,6 +190,10 @@ function refreshFarm() {
   const note = $("farmIosMemoryNote");
   note.hidden = !phones.some(farmPhoneLowRam);
   note.textContent = farmMemoryHint();
+  if (discovered.x86simDensity === true)
+    note.textContent += " Density preset reduces system logging, limits speech services and closes idle apps sooner.";
+  if (discovered.x86simDensity === null)
+    note.textContent = "Set MOBILE_X86SIM_DENSITY to 0 or 1 on the host before starting low-RAM profiles.";
   $("farmCopies").disabled = !farmState.enabled || !avd;
   $("farmMemory").disabled = !avd || large;
   if (large) $("farmMemory").value = "4096";

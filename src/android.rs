@@ -169,6 +169,7 @@ impl Android {
     fn disconnect_reader(&mut self) {
         self.ui_reader = None;
         self.info.ui_reader = None;
+        self.info.ui_reader_startup = None;
         self.info.tap_backend = None;
     }
 

@@ -529,6 +529,7 @@ test("Only a live group can use the calibrated cost of another low-RAM profile",
     phone.onchange();
   }
   assert.match($("farmIosMemoryNote").textContent, /2,048 MiB.*512 MiB/);
+  assert.doesNotMatch($("farmIosMemoryNote").textContent, /Density preset/);
   await $("farmCheck").onclick();
   const plan = ui.requests.at(-1).arguments;
   assert.equal(plan.farm.keep_running, true);
@@ -546,7 +547,7 @@ test("A tuned x86Sim launcher supplies the farm default and exposes its estimate
       ok: true, farm: { available_mib: 7200, reserve_mib: 768, parallelism: 1 },
       results: args.targets.map((target) => ({ target, ok: true, estimated_mib: 1280 })),
     });
-  }, { ...devices, avds: { ok: true, output: "" }, x86sim_low_ram: true, x86sim_low_ram_estimate_mib: 1280 });
+  }, { ...devices, avds: { ok: true, output: "" }, x86sim_density: true, x86sim_low_ram: true, x86sim_low_ram_estimate_mib: 1280 });
   const $ = ui.document.getElementById;
   $("emptyFarm").onclick();
   await $("farmLoadPhones").onclick();
@@ -555,6 +556,7 @@ test("A tuned x86Sim launcher supplies the farm default and exposes its estimate
   phone.onchange();
   assert.equal($("farmIosMemoryNote").hidden, false);
   assert.match($("farmIosMemoryNote").textContent, /1,280 MiB per low-RAM profile/);
+  assert.match($("farmIosMemoryNote").textContent, /Density preset.*logging.*speech/);
   await $("farmCheck").onclick();
   const plan = ui.requests.at(-1).arguments.farm;
   assert.equal(plan.reserve_mib, 768);

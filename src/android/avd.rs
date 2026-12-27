@@ -11,6 +11,15 @@ use anyhow::{ensure, Context, Result};
 use sdk::{has_tool, list_device_profiles, sdk_command};
 use std::{path::Path, time::Duration};
 
+/// Aggregate timings for the last successful reader launch. No shell text
+/// or guest identifiers are part of these counters.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(crate) struct ReaderStartupInfo {
+    pub elapsed_ms: u64,
+    pub socket_probes: u32,
+    pub status_wake: bool,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct DeviceInfo {
     pub model: String,
@@ -28,6 +37,8 @@ pub struct DeviceInfo {
     pub image_tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_reader: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ui_reader_startup: Option<ReaderStartupInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tap_backend: Option<&'static str>,
 }

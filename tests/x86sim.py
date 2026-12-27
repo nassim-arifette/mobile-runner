@@ -1140,6 +1140,29 @@ class X86SimTest(unittest.TestCase):
                          ["sim_start", "sim_stop"])
         self.assertEqual(self.value("sessions"), [])
 
+    def test_density_policy_is_visible_and_checked_before_farm_start(self):
+        for value, expected in (("1", True), ("0", False), ("unknown", None)):
+            env = dict(HOME=str(self.root), ANDROID_AVD_HOME=str(self.root), ANDROID_HOME=str(self.root),
+                       MOBILE_RUNNER_HOME=str(self.root), MOBILE_X86SIM_DENSITY=value,
+                       MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
+            with self.subTest(value=value), contextlib.closing(Agent("--studio", env)) as agent:
+                agent.studio_url()
+                info = agent.tool("devices")
+                self.assertNotIn("isError", info, info)
+                self.assertIs(json.loads(info["content"][0]["text"])["x86sim_density"], expected)
+                for low in (True, False):
+                    devices = {"one": {"x86sim": "qa", "x86sim_low_ram": False},
+                               "two": {"x86sim": "busy", "x86sim_low_ram": low}}
+                    invalid = low and expected is None
+                    response = agent.tool("run_matrix", targets=list(devices), steps=[], parallelism=1,
+                                          farm=dict(devices=devices, keep_running=True, plan_only=not invalid))
+                    if invalid:
+                        self.assertTrue(response.get("isError"), response)
+                        self.assertIn("MOBILE_X86SIM_DENSITY", response["content"][0]["text"])
+                    else:
+                        self.assertNotIn("isError", response, response)
+                self.assertFalse((self.root / "calls.jsonl").exists())
+
     def test_live_farm_requires_a_successful_compatible_boot_for_the_increment(self):
         for stock, shared, first, expected in [
             (False, "1", "qa", 1024), (True, "0", "qa", 1024),

@@ -54,6 +54,8 @@ pub(crate) fn budget(low_ram: bool) -> Result<Budget> {
     if !low_ram {
         return parse(None, None);
     }
+    // Reject invalid host settings in the plan, before any earlier job boots.
+    crate::linux_engine::x86sim_density()?;
     let first = setting(ESTIMATE)?;
     let next = setting(ADDITIONAL)?;
     let mut budget = parse(first.as_deref(), next.as_deref())?;

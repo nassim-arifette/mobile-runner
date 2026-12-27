@@ -2076,6 +2076,25 @@ test("The empty stage offers Android, vphone and x86Sim separately as well as a 
   assert.equal(ui.requests.length, 0);
 });
 
+test("Only a low-RAM x86Sim start shows the host density preset on Home", async () => {
+  const ui = await studio(0, () => { throw new Error("No device request expected"); }, {
+    ...prepared, x86sim_density: true, x86sim_low_ram: false,
+    vphone_launcher: true, vphone_vms: [{ name: "Main", path: "C:/phones/main" }],
+  });
+  const $ = ui.document.getElementById;
+  await ui.tick();
+  const home = () => $("emptyQuick").children.map((row) => row[".pick-sub"].textContent);
+  assert.ok(home().every((sub) => !sub.includes("Density preset")));
+  $("lowRam").checked = true;
+  $("lowRam").onchange();
+  assert.equal(home().filter((sub) => sub.includes("Density preset")).length, 1);
+  assert.match(home().find((sub) => sub.includes("Density preset")), /x86Sim/);
+  $("lowRam").checked = false;
+  $("lowRam").onchange();
+  assert.ok(home().every((sub) => !sub.includes("Density preset")));
+  assert.equal(ui.requests.length, 0);
+});
+
 test("Home opens the in-page x86Sim library before the first runtime, without a hub or automatic WSL scan", async () => {
   const devices = { ...prepared, x86sim_phone: null, vphone_launcher: true, vphone_vms: [{ name: "phone" }] };
   const ui = await studio(0, () => Response.json({ phones: [], runtimes: [], models: ["iPhone 17"] }), devices);

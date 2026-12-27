@@ -74,6 +74,15 @@ public final class Reader extends Instrumentation {
         }
     }
 
+    private LocalSocket acceptReader(LocalServerSocket listener) throws IOException {
+        // Wake a waiting host on the existing instrumentation stream. The
+        // ephemeral socket name and any UI content stay out of this status.
+        Bundle message = new Bundle();
+        message.putString("reader", "ready");
+        sendStatus(1, message);
+        return listener.accept();
+    }
+
     private String serve() throws IOException {
         if (socketName == null || !socketName.matches("mr-ui-[0-9a-f]{32}")) return "socket";
         UiAutomation ui;
@@ -92,7 +101,7 @@ public final class Reader extends Instrumentation {
         windowManager = (WindowManager) getTargetContext().getSystemService(Context.WINDOW_SERVICE);
         // ADB connects to an abstract Unix socket. Never listen on a TCP port.
         try (LocalServerSocket listener = new LocalServerSocket(socketName);
-             LocalSocket client = listener.accept()) {
+             LocalSocket client = acceptReader(listener)) {
             int uid = client.getPeerCredentials().getUid();
             if (uid != 2000 && uid != 0) return "peer"; // shell or adbd on debug images
             DataInputStream in = new DataInputStream(client.getInputStream());

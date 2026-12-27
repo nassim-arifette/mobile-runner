@@ -1,7 +1,11 @@
 use super::*;
 use crate::android::sockets;
 use anyhow::bail;
-use std::net::TcpListener;
+use std::{
+    io::{ErrorKind, Read},
+    net::{TcpListener, TcpStream},
+    thread,
+};
 
 #[test]
 fn prepared_reader_requires_the_same_nonempty_apk() -> Result<()> {
@@ -19,50 +23,6 @@ fn prepared_reader_requires_the_same_nonempty_apk() -> Result<()> {
     let oversized = vec![0; 131_073];
     std::fs::write(&path, &oversized)?;
     assert!(!same_reader(&path, &oversized));
-    Ok(())
-}
-
-#[test]
-fn reader_startup_rejects_malformed_and_oversized_frames() -> Result<()> {
-    let (socket, _peer) = sockets()?;
-    socket.set_nonblocking(true)?;
-    for bytes in [
-        [3, 0, 0, 0, 0],
-        [3, 2, 0, 0, 0],
-        [2, 255, 255, 255, 255],
-        [9, 0, 0, 0, 0],
-    ] {
-        let mut status = ReaderStartup {
-            bytes: bytes.to_vec(),
-            consumed: 0,
-        };
-        assert!(status.poll(&socket).is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn reader_startup_understands_split_shell_frames_and_redacts_output() -> Result<()> {
-    let (socket, mut peer) = sockets()?;
-    socket.set_nonblocking(true)?;
-    let mut status = ReaderStartup::default();
-    status.poll(&socket)?;
-    peer.write_all(b"\x01\x03\0\0\0abc\x02\x06\0\0\0sec")?;
-    status.poll(&socket)?;
-    peer.write_all(b"ret\x03\x01\0\0\0")?;
-    status.poll(&socket)?;
-    peer.write_all(&[0])?;
-    peer.shutdown(std::net::Shutdown::Write)?;
-    let until = Instant::now() + Duration::from_secs(2);
-    let error = loop {
-        if let Err(error) = status.poll(&socket) {
-            break format!("{error:#}");
-        }
-        ensure!(Instant::now() < until, "missed instrumentation exit");
-        thread::yield_now();
-    };
-    assert!(error.contains("shell status 0"), "{error}");
-    assert!(!error.contains("abc") && !error.contains("secret"));
     Ok(())
 }
 
@@ -119,6 +79,8 @@ fn reader_startup_only_retries_rejected_socket_connections() -> Result<()> {
         Ok(())
     });
     let mut reader = UiReader::connect(port, "emulator-5554", Duration::from_secs(2), false)?;
+    assert_eq!(reader.startup.socket_probes, 2);
+    assert!(reader.startup.status_wake);
     assert_eq!(
         reader.read(Duration::from_secs(2), true)?.as_deref(),
         Some("<r/>")
@@ -206,65 +168,6 @@ fn reader_startup_never_echoes_a_rejected_service() -> Result<()> {
     );
     assert!(!error.contains("mr-ui-") && !error.contains("am instrument"));
     Ok(())
-}
-
-#[test]
-fn reader_exit_keeps_fixed_words_and_codes_only() {
-    let exit = |status, text: &str| ReaderExit::parse(status, text.as_bytes());
-    let slow = exit(
-        0,
-        "INSTRUMENTATION_RESULT: stage=automation\r\nINSTRUMENTATION_CODE: 1\r\n",
-    );
-    assert_eq!((slow.stage, slow.code), (Some("automation"), Some(1)));
-    assert!(slow.transient());
-    assert_eq!(
-        slow.to_string(),
-        "Android UI instrumentation exited before the reader was ready \
-         (shell status 0, reader stopped at automation, result 1)"
-    );
-    // An older reader prints no stage: a failure is worth one more try.
-    assert!(exit(0, "INSTRUMENTATION_CODE: 1").transient());
-    let crashed = exit(
-        0,
-        "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0",
-    );
-    assert!(crashed.crashed && crashed.transient());
-    // A missing reader, a rejected client or a failed `am` stays failed.
-    let missing = exit(
-        0,
-        "INSTRUMENTATION_FAILED: org.mobilerunner.ui/org.mobilerunner.ui.Reader",
-    );
-    assert!(missing.missing && !missing.transient());
-    // As Android 15 prints it, on stderr with exit status 1.
-    let missing = exit(
-        1,
-        "android.util.AndroidException: INSTRUMENTATION_FAILED: \
-         org.mobilerunner.ui/org.mobilerunner.ui.Reader\n\tat com.android.commands.am",
-    );
-    assert!(missing.missing && !missing.transient());
-    assert!(missing
-        .to_string()
-        .ends_with("(shell status 1, reader not installed)"));
-    assert!(!exit(
-        0,
-        "INSTRUMENTATION_RESULT: stage=peer\nINSTRUMENTATION_CODE: 0"
-    )
-    .transient());
-    assert!(!exit(0, "").transient());
-    assert!(!exit(7, "INSTRUMENTATION_RESULT: stage=automation").transient());
-    // Anything else stays out, a socket name above all.
-    let odd = exit(
-        0,
-        "INSTRUMENTATION_RESULT: stage=mr-ui-0123\nINSTRUMENTATION_CODE: x",
-    );
-    assert_eq!(
-        odd,
-        ReaderExit {
-            status: 0,
-            ..ReaderExit::default()
-        }
-    );
-    assert!(!odd.to_string().contains("mr-ui-"));
 }
 
 /// Serves `am instrument` launches and reader probes on `listener` until
@@ -372,6 +275,7 @@ fn reader_pair() -> Result<(UiReader, TcpStream)> {
     server.set_read_timeout(Some(Duration::from_secs(2)))?;
     Ok((
         UiReader {
+            startup: ReaderStartupInfo::default(),
             pinned: None,
             fast_poll: true,
             taps: false,

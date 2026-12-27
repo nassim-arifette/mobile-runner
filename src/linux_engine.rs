@@ -27,6 +27,10 @@ fn launcher_switch(name: &str) -> Result<Option<bool>> {
     }
 }
 
+pub(crate) fn x86sim_density() -> Result<bool> {
+    Ok(launcher_switch("MOBILE_X86SIM_DENSITY")?.unwrap_or(false))
+}
+
 impl Installation {
     /// Keep the optimization profile specific to the selected x86Sim launcher.
     /// WSL does not inherit arbitrary Windows environment variables.
@@ -54,7 +58,7 @@ impl Installation {
             vars.push(("X86SIM_SIMSTUBD", if stub { "1" } else { "0" }));
         }
         if session == Some(true) {
-            let dense = launcher_switch("MOBILE_X86SIM_DENSITY")?.unwrap_or(false);
+            let dense = x86sim_density()?;
             vars.push(("MOBILE_X86SIM_DENSITY", if dense { "1" } else { "0" }));
             // Charge early readahead to the same scope as the phone so the
             // launcher's post-boot reclaim also covers the prefetched files.

@@ -158,7 +158,15 @@ function paintHost() {
   }
 }
 $("hostPause").onclick = () => pauseOthers(null);
-$("lowRam").onchange = () => setPref("lowRam", $("lowRam").checked);
+function defaultLowRamForX86Sim() {
+  return prefs.data.lowRam === true || discovered.x86simLowRam === true;
+}
+
+$("lowRam").onchange = () => {
+  setPref("lowRam", $("lowRam").checked);
+  if (discovered.x86simDensity === true) renderEmpty();
+  if (farmState.enabled) refreshFarm();
+};
 
 // Keep explicit SDK settings and every non-emulator backend untouched.
 function withMemoryPreference(action, args) {

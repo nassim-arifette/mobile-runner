@@ -46,6 +46,7 @@ async function scanDevices() {
       isim: linuxOrWindows && !!d.isim_configured,
       x86simPhone: d.x86sim_phone?.trim() || "",
       x86simLowRam: d.x86sim_low_ram === true,
+      x86simDensity: d.x86sim_density,
       x86simEstimate: d.x86sim_low_ram_estimate_mib,
       x86simAdditional: d.x86sim_low_ram_additional_mib,
       localIos: d.local_ios,

@@ -207,6 +207,7 @@ fn for_tool(name: &str) -> Definition {
         "devices" => ReadOnly.object(
             json!({"host":object,"adb":object,"avds":object,"x86sim_configured":boolean,
                 "x86sim_low_ram":{"type":["boolean","null"]},
+                "x86sim_density":{"type":["boolean","null"]},
                 "x86sim_low_ram_estimate_mib":{"type":["integer","null"],"minimum":1024,"maximum":65536},
                 "x86sim_low_ram_additional_mib":{"type":["integer","null"],"minimum":384,"maximum":65536}}),
             &["host"],

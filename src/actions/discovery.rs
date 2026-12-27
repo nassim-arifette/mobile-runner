@@ -89,6 +89,7 @@ pub fn doctor() -> Value {
         "x86sim_configured":crate::linux_engine::Engine::X86Sim.configured(),
         "x86sim_phone":phone,
         "x86sim_low_ram":x86sim::limits::low_ram(None).ok(),
+        "x86sim_density":crate::linux_engine::x86sim_density().ok(),
         "x86sim_low_ram_estimate_mib":budget.map(|b| b.first),
         "x86sim_low_ram_additional_mib":budget.map(|b| b.next),
         "ios_simulators": sims.unwrap_or_default(),

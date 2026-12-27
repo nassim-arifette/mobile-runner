@@ -121,6 +121,7 @@ impl Android {
     pub(super) fn set_reader(&mut self, reader: UiReader) {
         self.info.tap_backend = reader.taps.then_some("instrumentation");
         self.info.ui_reader = Some("instrumentation");
+        self.info.ui_reader_startup = Some(reader.startup);
         self.ui_reader = Some(reader);
     }
 

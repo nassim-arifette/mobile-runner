@@ -32,6 +32,8 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
   let generation = 0;
   let capturing = false;
   let visible = false;
+  let releaseTimer = null;
+  let manualFrame = false;
   let initial = true;
   let manual = false;
   let feedback = false;
@@ -43,6 +45,7 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
     c.schedule();
   });
   c.schedule = () => {
+    scheduleRelease();
     previews.delete(capture);
     if (view.disposed || capturing || hasCommands() || !c.screenReady || linkExpired) return;
     const ms = Number($("fps").value);
@@ -84,7 +87,29 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
   function cancelPriority() {
     manual = feedback = false;
   }
+  // A long grid can otherwise keep a decoded image and a Blob URL for
+  // every card the user has ever scrolled past. Keep brief scrolls cheap.
+  function scheduleRelease() {
+    if (visible || view.disposed || !c.url || manualFrame || manual || capturing ||
+        c.paused || cards.size < 2 || !Number($("fps").value)) {
+      cancelRelease();
+    } else if (releaseTimer === null) {
+      releaseTimer = setTimeout(() => {
+        releaseTimer = null;
+        if (cards.size < 2) return;
+        clearFrame();
+        initial = true;
+        delay = 0;
+      }, 5000);
+    }
+  }
+  function cancelRelease() {
+    if (releaseTimer !== null) clearTimeout(releaseTimer);
+    releaseTimer = null;
+  }
   function clearFrame() {
+    cancelRelease();
+    manualFrame = false;
     // An isim app can be replaced while its last request is still in flight.
     generation++;
     previous = null;
@@ -140,6 +165,7 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
       if (frame) {
         if (native) resume();
         delay = Math.max(c.engine === "Android" ? 220 : 160, performance.now() - lastRequest + 60);
+        manualFrame = native;
         display(frame);
       } else {
         delay = Math.min(3200, Math.max(320, delay * 2));

@@ -2,6 +2,82 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { action, cardNote, oneAndroid, studio, submit, thumbnail } from "./harness.mjs";
 
+test("Scrolling through a farm releases old automatic frames and refetches only on return", async () => {
+  const ui = await studio(-1, (req) => req.previous ? unchanged() : thumbnail());
+  const group = Array.from({ length: 16 }, (_, i) => ui.add(i));
+  for (const card of group) card.el[".viewport"].show(true);
+  await ui.tick(2500);
+  assert.equal(ui.urls.size, 16);
+  for (const card of group.slice(1)) card.el[".viewport"].show(false);
+  await ui.tick(4900);
+  assert.equal(ui.urls.size, 16);
+  group[1].el[".viewport"].show(true);
+  group[2].setPaused(true);
+  const count = ui.requests.filter((r) => r.target === 3).length;
+  await ui.tick(2000);
+  assert.equal(ui.urls.size, 3);
+  assert.equal(ui.requests.filter((r) => r.target === 3).length, count);
+  assert.equal(group[3].el.img.hidden, true);
+  group[3].el[".viewport"].show(true);
+  // Allow one adaptive slot, before the next 220 ms Android refresh.
+  await ui.tick(200);
+  const again = ui.requests.filter((r) => r.target === 3);
+  assert.equal(again.length, count + 1);
+  assert.equal(again.at(-1).previous, null);
+  assert.equal(group[3].el.img.hidden, false);
+  assert.equal(ui.urls.size, 4);
+  group.forEach((card) => card.dispose());
+  assert.equal(ui.urls.size, 0);
+});
+
+test("Manual refresh, explicit camera shots and quick scrolling preserve the last frame", async () => {
+  const ui = await studio(250, (req) => req.previous ? unchanged() : thumbnail());
+  const [camera, quick, manual] = ["camera", "quick", "manual"].map(ui.add);
+  for (const c of ui.cards.values()) c.el[".viewport"].show(true);
+  await ui.tick(500);
+  for (const c of ui.cards.values()) c.el[".viewport"].show(false);
+  await ui.tick(2000);
+  quick.el[".viewport"].show(true);
+  camera.shot();
+  await ui.tick();
+  const shot = camera.url;
+  const kept = quick.url;
+  manual.dispose();
+  await ui.tick(8000);
+  assert.ok(shot && kept);
+  assert.equal(quick.url, kept);
+  assert.equal(camera.url, shot);
+  assert.equal(ui.urls.size, 2);
+  camera.dispose();
+  quick.dispose();
+  const still = await studio(0, thumbnail);
+  const frozen = still.add("manual");
+  still.add("other");
+  frozen.el[".viewport"].show(true);
+  await still.tick();
+  frozen.el[".viewport"].show(false);
+  await still.tick(10000);
+  assert.equal(still.urls.size, 1);
+  frozen.el[".viewport"].show(true);
+  await still.tick();
+  assert.equal(still.requests.length, 1);
+});
+
+test("A late preview from a scrolled card is also released after capture", async () => {
+  let release;
+  const ui = await studio(250, () => new Promise((resolve) => { release = resolve; }));
+  const c = ui.add("late");
+  ui.add("peer");
+  c.el[".viewport"].show(true);
+  await ui.tick();
+  c.el[".viewport"].show(false);
+  await ui.tick(7000);
+  release(thumbnail());
+  await ui.tick(6000);
+  assert.equal(ui.urls.size, 0);
+  assert.equal(ui.requests.length, 1);
+});
+
 test("Replacing an isim app drops its old frame and ignores late previews", async () => {
   const pending = [];
   const ui = await studio(250, () => new Promise((resolve) => pending.push(resolve)));

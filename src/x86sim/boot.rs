@@ -36,7 +36,7 @@ fn boot_timeout(value: Option<&str>) -> Result<Duration> {
         .context("MOBILE_X86SIM_BOOT_TIMEOUT_SECS must be between 1 and 1800")
 }
 
-fn exact_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
+pub(super) fn exact_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     let rows = list["phones"].as_array().context("missing x86Sim phones")?;
     // Upstream also accepts folder names and folds case. Reject any collision
     // with an alias to avoid directing an action to a different device.
@@ -54,7 +54,7 @@ fn exact_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     Ok(phone)
 }
 
-fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
+pub(super) fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     let phone = exact_phone(list, name)?;
     ensure!(
         phone["installed"] == true,
@@ -65,6 +65,27 @@ fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     }
     ensure!(phone["hung"] != true, "x86Sim {name:?} is unresponsive");
     Ok(phone)
+}
+
+pub(super) fn require_stopped_simulator(
+    device: &Value,
+    supports_firmware: bool,
+    action: &str,
+) -> Result<()> {
+    // Older launchers expose simulator runtimes only. Missing kinds on
+    // firmware-capable launchers cannot establish which device is selected.
+    ensure!(
+        match device.get("kind") {
+            Some(kind) => kind == "simulator",
+            None => !supports_firmware,
+        },
+        "{action} requires an x86Sim simulator profile. Start retail firmware separately"
+    );
+    ensure!(
+        device["state"] == "off",
+        "{action} requires a powered-off x86Sim device"
+    );
+    Ok(())
 }
 
 // "home" is a marker for this boot, not a guarantee that input still works.
@@ -248,7 +269,7 @@ impl X86Sim {
         let phone = name.as_str();
         if exclusive {
             ensure!(
-                !self.client.linked_boots()?.contains(phone),
+                !self.client.profile_controls()?.linked_boots.contains(phone),
                 "farm requires an independent profile. Disable starting and stopping the pair together in x86Sim or choose another profile"
             );
         }
@@ -279,19 +300,7 @@ impl X86Sim {
             // Check the state under the phone lock. Farm jobs must never
             // attach, resume or install an app into someone else's session.
             if exclusive && matches!(phase, BootPhase::Initial) {
-                // Older launchers expose simulator runtimes only. The farm's
-                // memory reservation cannot cover a retail firmware boot.
-                ensure!(
-                    match device.get("kind") {
-                        Some(kind) => kind == "simulator",
-                        None => !self.client.supports_firmware(),
-                    },
-                    "farm requires an x86Sim simulator profile. Start retail firmware separately"
-                );
-                ensure!(
-                    device["state"] == "off",
-                    "farm requires a powered-off x86Sim device"
-                );
+                require_stopped_simulator(device, self.client.supports_firmware(), "farm")?;
             }
             match phase.observe(device, phone, Instant::now())? {
                 // Give a simultaneous stock launcher start one fresh status

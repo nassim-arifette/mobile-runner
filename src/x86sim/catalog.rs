@@ -1,6 +1,6 @@
 //! Device catalogs and creation. Read-only queries can share a launcher.
 use super::{
-    boot::lock_phone,
+    boot::{self, lock_phone},
     firmware, launcher,
     mcp::{self, Mcp},
     RPC_TIMEOUT,
@@ -20,8 +20,8 @@ pub fn list_phones(
     // Keep ordinary discovery fast. A farm asks for fresh state explicitly,
     // then checks it again under the exclusive lock when the device starts.
     let mut inventory = mcp::query(|client| {
-        let linked = if live {
-            client.linked_boots()?
+        let controls = if live {
+            client.profile_controls()?
         } else {
             Default::default()
         };
@@ -30,6 +30,7 @@ pub fn list_phones(
             inventory["supports_firmware"] = json!(true);
         }
         if live {
+            inventory["supports_clone"] = json!(controls.can_clone);
             let status = client.phones(RPC_TIMEOUT, false)?;
             for device in inventory["phones"].as_array_mut().unwrap() {
                 let mut matches = status["phones"]
@@ -58,7 +59,7 @@ pub fn list_phones(
                 }
                 if device["name"]
                     .as_str()
-                    .is_some_and(|name| linked.contains(name))
+                    .is_some_and(|name| controls.linked_boots.contains(name))
                 {
                     device["paired_boot"] = json!(true);
                 }
@@ -153,6 +154,81 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && !name.contains(char::is_control)
 }
 
+fn require_unused_name(inventory: &Value, name: &str) -> Result<()> {
+    ensure!(
+        !inventory["phones"]
+            .as_array()
+            .context("missing x86Sim phones")?
+            .iter()
+            .any(|d| d["name"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                || d["id"] == name),
+        "this x86Sim name is already in use"
+    );
+    Ok(())
+}
+
+/// Copy one explicitly selected, powered-off template. Upstream copies the
+/// entire data directory, including application state. Never retry a write.
+pub fn clone_device(source: &str, name: &str) -> Result<Value> {
+    ensure!(
+        valid_name(source) && valid_name(name) && !source.eq_ignore_ascii_case(name),
+        "provide the exact template name and a distinct new device name"
+    );
+    // Both locks are nonblocking, so competing copies release either lock on contention.
+    let dir = proc::home().join("x86sim");
+    let _source = lock_phone(&dir, source)?;
+    let _destination = lock_phone(&dir, name)?;
+    let mut client = Mcp::open()?;
+    let controls = client.profile_controls()?;
+    ensure!(
+        controls.can_clone,
+        "this x86Sim launcher does not offer sim_clone"
+    );
+    ensure!(
+        !controls.linked_boots.contains(source),
+        "choose an independent template. The selected pair starts together"
+    );
+    let before = client.phones(RPC_TIMEOUT, false)?;
+    require_unused_name(&before, name)?;
+    let template = boot::select_phone(&before, source)?;
+    boot::require_stopped_simulator(template, client.supports_firmware(), "cloning")?;
+    let id = template["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("x86Sim did not identify the template")?;
+    client
+        .call(
+            "sim_clone",
+            json!({"phone":source, "name":name}),
+            Duration::from_secs(300),
+        )
+        .context("check the x86Sim catalog before retrying the copy")?;
+    let catalog = device_catalog(&mut client)
+        .context("copy returned successfully. Refresh the x86Sim catalog before retrying")?;
+    let original =
+        boot::exact_phone(&catalog, source).context("check the template in the x86Sim catalog")?;
+    let copy = boot::exact_phone(&catalog, name)
+        .context("copy returned successfully. Check the x86Sim catalog before retrying")?;
+    ensure!(
+        original["id"] == id
+            && copy["id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s != id)
+            && !before["phones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["id"] == copy["id"])
+            && copy["installed"] == true
+            && copy["model"] == original["model"]
+            && copy["os"] == original["os"],
+        "could not verify the new x86Sim profile. Check the catalog before retrying"
+    );
+    Ok(copy.clone())
+}
+
 pub fn create(
     model: &str,
     name: &str,
@@ -170,17 +246,7 @@ pub fn create(
     let _lock = lock_phone(&proc::home().join("x86sim"), name)?;
     let mut client = Mcp::open()?;
     let inventory = device_catalog(&mut client)?;
-    ensure!(
-        !inventory["phones"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["name"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(name))
-                || d["id"] == name),
-        "this x86Sim name is already in use"
-    );
+    require_unused_name(&inventory, name)?;
     if let Some(id) = firmware_id {
         firmware::create(&client, id, model, name)?;
     } else {

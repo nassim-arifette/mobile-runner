@@ -18,6 +18,78 @@ const inventory = { phones: [
   { name: "Unavailable", installed: true, state: "off", unavailable: true },
 ] };
 
+test("Profile copies use a stopped template and stay outside saved tests and installs", async () => {
+  const name = "Fresh 東京";
+  const copy = { name, id: "device-a64-copy", installed: true, kind: "simulator", state: "off" };
+  let created = false;
+  const ui = await studio(0, ({ name: tool, arguments: args }) => {
+    if (tool === "list_x86sim") {
+      assert.deepEqual(args, { live: true });
+      const phones = created ? [...inventory.phones, copy] : inventory.phones;
+      return Response.json({ phones, supports_clone: true });
+    }
+    assert.equal(tool, "clone_x86sim");
+    assert.deepEqual(args, { source: "Test phone λ", name });
+    created = true;
+    return Response.json(copy);
+  }, devices);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  assert.equal($("farmClone").hidden, true);
+  await $("farmLoadPhones").onclick();
+  assert.equal($("farmClone").hidden, false);
+  assert.deepEqual([...$("farmCloneSource").children].map((o) => o.value), ["", "Test phone λ"]);
+  const selected = $("farmPhones").querySelectorAll("input")[0];
+  selected.checked = true;
+  selected.onchange();
+  $("farmCloneSource").value = selected.value;
+  $("farmCloneSource").onchange();
+  let prevented = false;
+  $("farmCloneName").onkeydown({ key: "Enter", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  for (const invalid of ["", "name ", "TEST PHONE λ", "busy", "a/b"]) {
+    $("farmCloneName").value = invalid;
+    $("farmCloneName").oninput();
+    assert.equal($("farmCloneBtn").disabled, true);
+  }
+  $("farmCloneName").value = name;
+  $("farmCloneName").oninput();
+  assert.equal($("farmCloneBtn").disabled, false);
+  const pending = $("farmCloneBtn").onclick();
+  assert.equal($("farmCloneBtn").disabled, true);
+  await $("farmCloneBtn").onclick();
+  await pending;
+  assert.deepEqual(ui.requests.map((r) => r.name), ["list_x86sim", "clone_x86sim", "list_x86sim"]);
+  const rows = [...$("farmPhones").querySelectorAll("input")];
+  assert.deepEqual(rows.map((i) => [i.value, i.checked]), [["Test phone λ", true], [name, false]]);
+  assert.match($("farmCloneStatus").textContent, /Created Fresh 東京/);
+  assert.equal($("farmCloneName").value, "");
+  $("matrixAndroidId").value = "com.test.android";
+  $("matrixIosId").value = "com.test.apple";
+  await $("copyScenario").onclick();
+  assert.doesNotMatch(ui.clipboard.text, /Fresh 東京|clone_x86sim/);
+});
+
+test("An inventory refresh failure does not repeat a successful copy", async () => {
+  let copied = false;
+  const ui = await studio(0, ({ name }) => {
+    if (name === "list_x86sim") return Response.json(copied ? {} : { ...inventory, supports_clone: true });
+    assert.equal(name, "clone_x86sim");
+    copied = true;
+    return Response.json({ id: "new", name: "Copy λ" });
+  }, devices);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  await $("farmLoadPhones").onclick();
+  $("farmCloneSource").value = "Test phone λ";
+  $("farmCloneName").value = "Copy λ";
+  await $("farmCloneBtn").onclick();
+  assert.match($("farmCloneStatus").textContent, /Created Copy λ.*before retrying/);
+  assert.equal($("farmCloneBtn").disabled, true);
+  assert.equal($("farmLoadPhones").disabled, false);
+  assert.equal(ui.requests.filter((r) => r.name === "clone_x86sim").length, 1);
+});
+
 test("The empty Studio can plan 64 jobs without a device, test, or guest boot", async () => {
   const ui = await studio(0, ({ name, arguments: args }) => {
     assert.equal(name, "run_matrix");

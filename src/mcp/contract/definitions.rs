@@ -169,10 +169,14 @@ fn for_tool(name: &str) -> Definition {
         ),
         "list_x86sim" => ReadOnly.object(
             json!({"models":strings,"runtimes":strings,"phones":objects,"specs":object,"code_groups":objects,
-                "supports_firmware":boolean,"firmwares":{"type":"array","items":{"type":"object","properties":{
+                "supports_clone":boolean,"supports_firmware":boolean,"firmwares":{"type":"array","items":{"type":"object","properties":{
                     "id":string,"model_id":string,"model":string,"os":string,"build":string,
                     "installed":boolean,"download_bytes":integer,"disk_gb":integer}}}}),
             &["models", "runtimes", "phones"],
+        ),
+        "clone_x86sim" => Create.object(
+            json!({"name":string,"id":string,"installed":boolean}),
+            &["name", "id", "installed"],
         ),
         "create_x86sim" => Create.object(
             json!({"name":string,"installed":boolean}),

@@ -30,6 +30,10 @@ function farmSelect(id, items, selected) {
 function setFarmMode(enabled, saved = null) {
   farmState.enabled = enabled;
   farmState.saved = saved;
+  $("farmClone").open = false;
+  $("farmCloneStatus").textContent = "";
+  $("farmCloneName").value = "";
+  $("farmCloneSource").value = "";
   $("farmTrim").checked = false;
   $("matrixLive").setAttribute("aria-pressed", String(!enabled));
   $("matrixFarm").setAttribute("aria-pressed", String(enabled));
@@ -68,84 +72,6 @@ function setFarmMode(enabled, saved = null) {
   }
   refreshFarm();
 }
-
-function paintFarmPhones(selected) {
-  const box = $("farmPhones");
-  box.replaceChildren();
-  const phones = x86.inventory?.phones || [];
-  const simulator = (d) => d.kind === undefined || d.kind === "simulator";
-  const available = phones.filter((d) =>
-    simulator(d) && xUsable(d) && d.state === "off" && !d.paired_boot && !xCard(d.name));
-  for (const phone of available) {
-    const input = xNode("input");
-    input.type = "checkbox";
-    input.value = phone.name;
-    input.checked = selected.includes(phone.name);
-    input.onchange = refreshFarm;
-    const label = xNode("label", undefined, "target-row");
-    const text = xNode("span", phone.name, "target-name");
-    text.title = [phone.name, phone.model, phone.os].filter(Boolean).join(" · ");
-    label.append(input, text);
-    box.append(label);
-  }
-  $("farmPhoneHint").textContent = (phones.some((d) => Object.hasOwn(d, "state")) && !available.length
-    ? "No powered-off profiles available. " : "Choose powered-off test profiles. ") +
-    "Apps and data stay on each profile." +
-    (phones.some((d) => d.paired_boot) ? " Pairs configured to start together are excluded." : "") +
-    (phones.some((d) => d.kind === "retail") ? " Retail firmware needs more memory. Start it separately in Devices." : "");
-}
-
-function farmPhones() {
-  return [...$("farmPhones").querySelectorAll("input")].filter((i) => i.checked).map((i) => i.value);
-}
-
-$("farmLoadPhones").onclick = async () => {
-  if (farmState.loading) return;
-  farmState.loading = $("farmLoadPhones").disabled = true;
-  $("farmPhoneHint").textContent = "Reading x86Sim…";
-  try {
-    const inventory = JSON.parse(await call("list_x86sim", { live: true }));
-    if (!Array.isArray(inventory.phones)) throw new Error("Missing x86Sim inventory.");
-    xInventory(inventory);
-    if (farmState.enabled && !matrixBusy && !farmState.launching) {
-      paintFarmPhones(farmPhones());
-      refreshFarm();
-    }
-  } catch (e) {
-    $("farmPhoneHint").textContent = scrubSecrets(e.message);
-  } finally {
-    farmState.loading = $("farmLoadPhones").disabled = false;
-  }
-};
-
-$("farmCheckCode").onclick = async () => {
-  const button = $("farmCheckCode");
-  const names = farmPhones();
-  if (!farmState.enabled || button.disabled || !names.length || matrixBusy || farmState.launching) return;
-  const report = $("farmCodeReport");
-  const revision = farmState.revision;
-  button.disabled = true;
-  report.textContent = "Checking prepared code…";
-  try {
-    const { code_groups: groups } = JSON.parse(await call("list_x86sim", { cache_for: names }));
-    if (!farmState.enabled || farmState.revision !== revision) return;
-    if (!Array.isArray(groups) || !groups.length) throw new Error("The launcher did not report prepared code.");
-    const lines = groups.map((group) => {
-      const profiles = group.profiles.join(", ");
-      if (!group.code_mib) return profiles + " · No prepared code reported.";
-      return profiles + " · " + group.code_mib + " MiB of " +
-        (group.profiles.length > 1 ? "matching code" : "prepared code") +
-        " · " + group.current_profiles + " of " + group.profiles.length + " current." +
-        (group.room_low ? " Little room left for app code." : "");
-    });
-    lines.push("Matching code can be reused. Measure live sessions to check actual RAM usage.");
-    report.textContent = lines.join("\n");
-  } catch (error) {
-    if (farmState.enabled && farmState.revision === revision) report.textContent = scrubSecrets(error.message);
-  } finally {
-    button.disabled = false;
-  }
-};
 
 function farmPhoneLowRam(phone) {
   const setting = $("farmIosMemory").value;

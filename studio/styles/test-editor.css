@@ -503,5 +503,5 @@ details.t-more > summary:hover {
   border-radius: 8px;
   font-variant-numeric: tabular-nums;
 }
-#groupReadings, #groupResults, #groupAppResults, #farmCodeReport { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
-#groupReadings:empty, #groupResults:empty, #groupAppResults:empty, #farmCodeReport:empty { display: none; }
+#groupReadings, #groupResults, #groupAppResults, #farmCodeReport, #farmCloneStatus { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
+#groupReadings:empty, #groupResults:empty, #groupAppResults:empty, #farmCodeReport:empty, #farmCloneStatus:empty { display: none; }

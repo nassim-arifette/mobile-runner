@@ -68,6 +68,14 @@ The official x86Sim 0.21.0 launcher and launchers advertising `mobileRunnerM2` c
 
 On stock 0.21.0, simultaneous boot checks can share one `phones_list` read. Each check arriving after dispatch gets a new sample. The per-phone status command, skipped CPU samples and exact-label shortcuts require their own fork extensions. Set `live` on `list_x86sim` to see the reported `kind` alongside the power state. Farm jobs require an independent, powered-off simulator.
 
+To create a persistent test profile from a prepared template, first call `list_x86sim` with `live` enabled. Look for `supports_clone` and choose an independent, powered-off simulator. Use a clean test profile without credentials. The copy includes all apps, accounts and private data. Nothing starts or stays in sync. Disk allocation depends on the filesystem.
+
+```json
+{"name":"clone_x86sim","arguments":{"source":"QA 1","name":"QA 2"}}
+```
+
+The runner locks both names, checks the live device kind and pairing, then verifies a new ID in the catalog. If the call times out or the catalog check fails, list the devices again before retrying. To deliver only one app to selected running devices, use a pinned install matrix.
+
 With a compatible x86Sim launcher, request prepared code status only for the profiles of interest. This is separate from measuring live memory.
 
 ```json

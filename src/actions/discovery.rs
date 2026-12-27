@@ -2,8 +2,8 @@
 use super::{
     done,
     tools::{
-        AndroidAction, AndroidImages, App, AvdName, CheckVm, CloneVm, Empty, NewAvd, NewX86Sim,
-        X86Action, X86List,
+        AndroidAction, AndroidImages, App, AvdName, CheckVm, CloneVm, CloneX86Sim, Empty, NewAvd,
+        NewX86Sim, X86Action, X86List,
     },
     Device, Reply, Runner,
 };
@@ -122,6 +122,10 @@ impl Runner {
             a.firmware.as_deref(),
         )?
         .into())
+    }
+
+    pub(super) fn clone_x86sim(&mut self, a: CloneX86Sim) -> Result<Reply> {
+        Ok(x86sim::clone_device(&a.source, &a.name)?.into())
     }
 
     pub(super) fn x86sim_action(&mut self, a: X86Action) -> Result<Reply> {

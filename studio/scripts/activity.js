@@ -33,7 +33,7 @@ const ACTIVITY_ICONS = {
   start_ios: "phone", boot_vphone: "phone", attach_android: "plug", attach_vphone: "plug", connect_ios: "plug",
   stop: "stop", control: "hand", pause_device: "pause", pause_vphone: "pause", resume_device: "play",
   resume_vphone: "play", vphone_apps: "apps", app_status: "apps", vphone_unlock: "unlock", vphone_trim_services: "trim",
-  vphone_top: "gauge", create_android_avd: "plus", delete_android_avd: "close", clone_vphone: "copy",
+  vphone_top: "gauge", create_android_avd: "plus", delete_android_avd: "close", clone_vphone: "copy", clone_x86sim: "copy",
   inspect_x86sim: "tree",
 };
 // "mcp:Claude Code" reads "Claude Code"; the runner's own names read as words.

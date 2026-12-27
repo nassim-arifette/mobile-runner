@@ -506,6 +506,16 @@
                       <div class="farm-title"><strong>x86Sim</strong><button class="link-btn" id="farmLoadPhones" type="button">List devices</button></div>
                       <div class="target-list" id="farmPhones" role="group" aria-label="x86Sim devices"></div>
                       <p class="t-hint" id="farmPhoneHint">Choose powered-off test profiles. Apps and data stay on each profile.</p>
+                      <details id="farmClone" class="farm-rendering" hidden>
+                        <summary>Copy a test profile</summary>
+                        <p class="t-hint" id="farmCloneNote">Use a template without accounts. This copies all apps and private data once. Changes stay on each profile. The copy may use as much disk space as the original.</p>
+                        <div class="farm-row">
+                          <label class="field">Template<select id="farmCloneSource"></select></label>
+                          <label class="field">New profile name<input type="text" id="farmCloneName" maxlength="256" autocomplete="off" /></label>
+                        </div>
+                        <button class="btn sm" type="button" id="farmCloneBtn" aria-describedby="farmCloneNote" disabled>Copy profile</button>
+                      </details>
+                      <p class="t-hint" id="farmCloneStatus" role="status"></p>
                       <div id="farmCode" hidden>
                         <button class="link-btn" id="farmCheckCode" type="button">Check shared code</button>
                         <p id="farmCodeReport" class="t-hint" role="status"></p>

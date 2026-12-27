@@ -159,6 +159,12 @@ def serve():
                 assert args == {"phone": "qa"}
                 data = {"phone": "qa", "image": "/private/code.img", "image_mb": 216, "image_current": True,
                         "codegen": "0x12", "room_low": False, "need_rebuild": [{"path": "/private/file"}]}
+            elif name == "sim_clone":
+                assert stock and state == "off" and args == {"phone": "qa", "name": args["name"]}
+                if not (Path.home() / "missing-copy").exists():
+                    created.append(dict(name=args["name"], id="device-a64-copy", installed=True,
+                                        label="iPhone 16 · " + args["name"], os="27.2"))
+                data = {"phone": "qa", "name": args["name"], "clone": "/private/copy"}
             elif name == "sim_add_device":
                 created.append(dict(name=args["name"], id="device-a64-watch", installed=True,
                                     label=args["model"] + " · " + args["name"], os="watchOS 27.1"))
@@ -520,6 +526,47 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([args for _, name, args in self.calls() if name == "sim_add_device"],
                          [{"name":"Test watch λ", "model":watch, "ios":"24R99"}])
         self.assertNotIn("sim_start", [name for _, name, _ in self.calls()])
+
+    def test_clone_stopped_simulator_checks_inventory_and_hides_paths(self):
+        (self.root / "stock-021").touch()
+        self.assertTrue(self.value("list_x86sim", live=True)["supports_clone"])
+        name = "Test copy 東京 λ"
+        result = self.value("clone_x86sim", source="qa", name=name)
+        self.assertEqual(result["name"], name)
+        self.assertEqual(result["id"], "device-a64-copy")
+        self.assertEqual(result["model"], "iPhone 16")
+        self.assertEqual(result["os"], "27.2")
+        self.assertTrue(result["installed"])
+        self.assertNotIn("/private/", json.dumps(result))
+        clones = [args for _, tool, args in self.calls() if tool == "sim_clone"]
+        self.assertEqual(clones, [{"phone": "qa", "name": name}])
+        self.assertFalse(any(tool in ("sim_start", "sim_stop", "sim_add_device") for _, tool, _ in self.calls()))
+
+    def test_clone_only_targets_an_exact_offline_independent_simulator(self):
+        def refused(source="qa", name="copy", **extra):
+            self.assertTrue(self.client.tool("clone_x86sim", source=source, name=name, **extra)["isError"])
+
+        self.assertFalse(self.value("list_x86sim", live=True).get("supports_clone"))
+        refused()
+        (self.root / "stock-021").touch()
+        for source in ["QA", "busy", "device-a64-qa", "unknown", "qa ", "../other"]:
+            refused(source)
+        for name in ["qa", "Qa", "device-a64-qa", "busy", "a/b", " copy", "copy\n", ""]:
+            refused(name=name)
+        refused(phone="qa")
+        for marker in ["linked-boot", "retail", "unknown-kind", "bad-pairs"]:
+            (self.root / marker).touch()
+            refused()
+            (self.root / marker).unlink()
+        self.assertFalse(any(tool in ("sim_clone", "sim_add_device", "sim_stop") for _, tool, _ in self.calls()))
+
+    def test_clone_never_retries_an_unverified_copy(self):
+        (self.root / "stock-021").touch()
+        (self.root / "missing-copy").touch()
+        result = self.client.tool("clone_x86sim", source="qa", name="copy")
+        self.assertTrue(result["isError"])
+        self.assertIn("catalog", result["content"][0]["text"].lower())
+        self.assertEqual([tool for _, tool, _ in self.calls() if tool == "sim_clone"], ["sim_clone"])
 
     def test_managed_actions_bind_to_target_and_restore_an_attached_device(self):
         self.ok("start_ios", x86sim="busy", target="watch")

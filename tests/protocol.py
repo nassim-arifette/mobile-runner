@@ -218,8 +218,14 @@ class ProtocolTest(unittest.TestCase):
                 self.assertIn("live", tools["list_x86sim"]["inputSchema"]["properties"])
                 self.assertIn("include_firmware", tools["list_x86sim"]["inputSchema"]["properties"])
                 self.assertIn("firmware", tools["create_x86sim"]["inputSchema"]["properties"])
+                clone = tools["clone_x86sim"]
+                self.assertEqual(set(clone["inputSchema"]["required"]), {"source", "name"})
+                self.assertFalse(clone["annotations"]["destructiveHint"])
+                self.assertFalse(clone["annotations"]["idempotentHint"])
+                self.assertFalse(clone["annotations"]["readOnlyHint"])
                 inventory = tools["list_x86sim"]["outputSchema"]["properties"]
                 self.assertEqual(inventory["supports_firmware"]["type"], "boolean")
+                self.assertEqual(inventory["supports_clone"]["type"], "boolean")
                 row = inventory["firmwares"]["items"]["properties"]
                 self.assertEqual(row["download_bytes"]["type"], "integer")
                 self.assertNotIn("url", row)

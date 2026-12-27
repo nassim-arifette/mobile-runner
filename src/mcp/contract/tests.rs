@@ -36,7 +36,7 @@ fn each_fleet_tool_has_one_contract_and_preserves_its_input() {
             | "vphone_apps" | "vphone_top" | "vphone_logs" => {
                 json!({"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false})
             }
-            "create_x86sim" | "create_android_avd" | "clone_vphone" => {
+            "create_x86sim" | "clone_x86sim" | "create_android_avd" | "clone_vphone" => {
                 json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false})
             }
             _ => json!({"readOnlyHint":false}),

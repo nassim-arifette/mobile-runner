@@ -13,7 +13,7 @@ mod studio;
 
 pub use build::inspect_build;
 pub(crate) use catalog::valid_name;
-pub use catalog::{create, list_phones};
+pub use catalog::{clone_device, create, list_phones};
 pub use host::check_host;
 pub(crate) use screen::WaitScreen;
 pub use studio::Bridge;

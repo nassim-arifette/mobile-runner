@@ -78,6 +78,12 @@ pub(super) struct Mcp {
     preview: Option<PreviewSupport>,
 }
 
+#[derive(Default)]
+pub(super) struct ProfileControls {
+    pub(super) linked_boots: std::collections::BTreeSet<String>,
+    pub(super) can_clone: bool,
+}
+
 impl Mcp {
     // Both launchers understand settle=false. Conditional previews and
     // native resizing are separate extensions on the optimized launcher.
@@ -194,11 +200,24 @@ impl Mcp {
 
     /// On launchers with watch pairing, one start or stop may also control
     /// the companion. Farm workers own only the selected profile.
-    pub(super) fn linked_boots(&mut self) -> Result<std::collections::BTreeSet<String>> {
-        let mut linked = std::collections::BTreeSet::new();
-        // The pinned release always offers sim_pairs. Read the actual pairs
-        // on every admission, without transferring its entire tool catalog.
-        if self.features.stock_021 || self.tools()?.iter().any(|t| t["name"] == "sim_pairs") {
+    pub(super) fn profile_controls(&mut self) -> Result<ProfileControls> {
+        // The pinned release offers both tools. Query other launchers once
+        // per admission and always refresh the actual pairs when supported.
+        let (pairs, can_clone) = if self.features.stock_021 {
+            (true, true)
+        } else {
+            let tools = self.tools()?;
+            (
+                tools.iter().any(|t| t["name"] == "sim_pairs"),
+                tools.iter().any(|t| {
+                    t["name"] == "sim_clone"
+                        && t.pointer("/inputSchema/properties")
+                            .is_some_and(|p| p.get("phone").is_some() && p.get("name").is_some())
+                }),
+            )
+        };
+        let mut linked_boots = std::collections::BTreeSet::new();
+        if pairs {
             let response = self.call("sim_pairs", json!({}), RPC_TIMEOUT)?;
             let pairs = response["structuredContent"]["pairs"]
                 .as_array()
@@ -209,12 +228,15 @@ impl Mcp {
                         let name = pair[side]["name"]
                             .as_str()
                             .context("missing x86Sim pair member")?;
-                        linked.insert(name.to_string());
+                        linked_boots.insert(name.to_string());
                     }
                 }
             }
         }
-        Ok(linked)
+        Ok(ProfileControls {
+            linked_boots,
+            can_clone,
+        })
     }
 
     pub(super) fn supports_firmware(&self) -> bool {

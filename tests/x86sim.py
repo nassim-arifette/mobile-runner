@@ -4,6 +4,7 @@
 python3 tests/x86sim.py PATH_TO_BINARY
 Wire format from x86sim/x86sim v0.13.2, v0.18.0 and v0.21.0, docs/JSON.md and mcp_parts/mod.rs.
 """
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -395,12 +396,12 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual(binary, b"\0\xff")
         self.assertEqual(result.stderr, b"Example diagnostic\n")
 
-    def ok(self, name, **args):
+    def ok(self, name, /, **args):
         response = self.client.tool(name, **args)
         self.assertNotIn("isError", response, response)
         return response["content"][0]
 
-    def value(self, name, **args):
+    def value(self, name, /, **args):
         return json.loads(self.ok(name, **args)["text"])
 
     def test_host_check_reports_missing_runtime_without_starting_a_session(self):
@@ -1123,6 +1124,41 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_")],
                          ["sim_start", "sim_stop"])
         self.assertEqual(self.value("sessions"), [])
+
+    def test_live_farm_requires_a_successful_compatible_boot_for_the_increment(self):
+        for stock, shared, first, expected in [
+            (False, "1", "qa", 1024), (True, "0", "qa", 1024),
+            (True, "1", "busy", 1024), (True, "1", "qa", 512),
+        ]:
+            with self.subTest(stock=stock, shared=shared, first=first):
+                if stock:
+                    (self.root / "stock-021").touch()
+                order = [first, "busy" if first == "qa" else "qa"]
+                devices = {k: {"x86sim": k} for k in order}
+                env = dict(HOME=str(self.root), MOBILE_X86SIM_SHARED_MCP=shared,
+                           MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"),
+                           MOBILE_X86SIM_LOW_RAM="1", MOBILE_X86SIM_FARM_ESTIMATE_MIB="1024",
+                           MOBILE_X86SIM_FARM_ADDITIONAL_MIB="512")
+                with contextlib.closing(Agent("--studio", env)) as agent:
+                    agent.studio_url()
+
+                    def run(live, plan):
+                        response = agent.tool("run_matrix", targets=order, steps=[], parallelism=1,
+                                              farm=dict(devices=devices, keep_running=live, reserve_mib=0, plan_only=plan))
+                        self.assertNotIn("isError", response, response)
+                        return json.loads(response["content"][0]["text"])["results"]
+
+                    jobs = run(False, True)
+                    self.assertEqual([r["estimated_mib"] for r in jobs], [1024, 1024])
+                    if not all(r["fits_live_group"] for r in jobs):
+                        self.skipTest("Insufficient headroom for two independent test phones")
+                    preview = run(True, True)
+                    self.assertEqual(preview[1]["estimated_mib"], 512 if shared == "1" else 1024)
+                    started = run(True, False)
+                    self.assertEqual([r["ok"] for r in started], [k == "qa" for k in order], started)
+                    self.assertEqual([r["estimated_mib"] for r in started], [1024, expected], started)
+                    self.assertEqual(started[1]["retained_mib"], expected)
+                    self.assertNotIn("isError", agent.tool("stop", target="qa"))
 
     def test_stock_farm_rechecks_kind_under_lock_before_boot(self):
         (self.root / "stock-021").touch()

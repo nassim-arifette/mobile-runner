@@ -99,19 +99,21 @@ impl Farm {
         }
         let Some(mut lease) = lease else {
             let mut budget = free.map(|mib| mib.saturating_sub(reserve));
+            let mut first_profile_kept = false;
             let rows = names
                 .iter()
                 .zip(jobs)
                 .enumerate()
                 .map(|(i, (name, job))| {
-                    let mib = job.estimate();
+                    let mib = job.estimate(self.keep_running && first_profile_kept);
                     let retained =
-                        density.map_or_else(|| job.retained_mib(), Density::retained_mib);
+                        density.map_or_else(|| job.retained_mib(mib), Density::retained_mib);
                     let fits_group = budget.as_mut().map(|left| {
                         if *left < mib || density.is_some_and(|p| !p.fits(i)) {
                             return false;
                         }
                         *left -= retained;
+                        first_profile_kept |= job.low_ram_profile();
                         true
                     });
                     json!({
@@ -140,7 +142,14 @@ impl Farm {
             let name = &names[i];
             let tracker = &trackers[i];
             let device = &jobs[i];
-            let estimate = device.estimate();
+            // Live starts are serial. Keep a strong reference through this boot
+            // so that the session we budgeted for cannot expire while waiting.
+            let shared = (self.keep_running
+                && device.has_incremental_cost()
+                && admission.kept_low_ram_profile())
+            .then(crate::x86sim::limits::shared_session)
+            .flatten();
+            let estimate = device.estimate(shared.is_some());
             // Live groups are serial. Reuse a failed boot's slot, but never
             // reuse the commit allowance for an earlier successful trim.
             let permit = if density.is_some_and(|p| !p.fits(admission.kept())) {
@@ -170,7 +179,7 @@ impl Farm {
             row["engine"] = json!(device.engine());
             row["estimated_mib"] = json!(estimate);
             if row["retained_mib"].is_null() {
-                row["retained_mib"] = json!(device.retained_mib());
+                row["retained_mib"] = json!(device.retained_mib(estimate));
             }
             tracker.finish(row["ok"] == true);
             row
@@ -269,11 +278,11 @@ impl Job<'_> {
         let boot_ms = started.elapsed().as_millis();
         let mut row = match ready {
             Ok(()) if self.keep_running => {
-                let retained = self
-                    .density
-                    .filter(|_| trimmed)
-                    .map_or_else(|| self.device.retained_mib(), Density::retained_mib);
-                permit.keep(retained);
+                let retained = self.density.filter(|_| trimmed).map_or_else(
+                    || self.device.retained_mib(permit.startup_mib()),
+                    Density::retained_mib,
+                );
+                permit.keep(retained, self.device.low_ram_profile());
                 let mut row = json!({
                     "target": self.name, "ok": true,
                     "session": self.run.fleet.session_id(self.name), "boot_ms": boot_ms,

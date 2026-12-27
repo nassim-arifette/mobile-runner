@@ -60,14 +60,32 @@ fn lookup(entries: &mut Vec<Entry>, launch: &Launch, install: &Installation) -> 
         })
 }
 
-pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Result<Mcp> {
-    static POOL: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+static POOL: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+pub(in crate::x86sim) fn sharing_enabled() -> Result<bool> {
     let enabled = env::var("MOBILE_X86SIM_SHARED_MCP").ok();
-    if !proc::boot_flag(
+    proc::boot_flag(
         None,
         "MOBILE_X86SIM_SHARED_MCP",
         Some(enabled.as_deref().unwrap_or("1")),
-    )? {
+    )
+}
+
+// A live farm can budget for another profile only when its launcher
+// still matches a pooled session. Checking the pool never spawns a worker.
+pub(in crate::x86sim) fn low_ram_session() -> Option<Mcp> {
+    if !sharing_enabled().ok()? {
+        return None;
+    }
+    let install = super::LinuxEngine::X86Sim.resolve().ok()?;
+    let mut command = install.x86sim_session_command(true).ok()?;
+    let launch = Launch::new(command.arg("mcp"), true);
+    let mut entries = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    lookup(&mut entries, &launch, &install)
+}
+
+pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Result<Mcp> {
+    if !sharing_enabled()? {
         return Mcp::initialize(install, cmd);
     }
 

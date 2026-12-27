@@ -81,12 +81,16 @@ pub fn doctor() -> Value {
     // Studio refreshes this frequently. Never start a WSL distribution or
     // run an AppImage as part of automatic discovery.
     let phone = x86sim_phone();
+    let budget = x86sim::limits::budget(true).ok();
     json!({
         "host": {"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
         "local_ios": if cfg!(target_os="macos") {"simulator"} else if phone.is_some() {"x86sim"} else {"vphone"},
          "isim_configured":crate::linux_engine::Engine::Isim.configured(),
         "x86sim_configured":crate::linux_engine::Engine::X86Sim.configured(),
         "x86sim_phone":phone,
+        "x86sim_low_ram":x86sim::limits::low_ram(None).ok(),
+        "x86sim_low_ram_estimate_mib":budget.map(|b| b.first),
+        "x86sim_low_ram_additional_mib":budget.map(|b| b.next),
         "ios_simulators": sims.unwrap_or_default(),
         "ios_simulator_error":ios_error,
         "adb": adb,

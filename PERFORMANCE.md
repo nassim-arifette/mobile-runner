@@ -66,6 +66,25 @@ Set `MOBILE_ANDROID_LOW_RAM=1` or `MOBILE_X86SIM_LOW_RAM=1` for a runner-wide
 default. Each accepts `0` to disable the default. Per-start flags take
 priority. Do not combine low RAM with a forced Android Quick Boot.
 
+A farm reserves 4,352 MiB for each x86Sim job by default, even with low RAM
+enabled. On a calibrated host, set `MOBILE_X86SIM_FARM_ESTIMATE_MIB` to a
+whole number from 1024 to 65536 for low-RAM profiles. Measure the actual
+launcher, OS, apps and number of phones first. Include the peak cost of
+startup and leave room for other programs. A farm uses the estimate for
+both admission and retained jobs. It still checks available memory and
+keeps the configured reserve. This setting does not cap the launcher or
+allocate RAM. Only the host can set it. A job with `x86sim_low_ram: false`
+uses the standard estimate regardless of the host default.
+
+If measurements show a large one-time cost for a shared launcher, set
+`MOBILE_X86SIM_FARM_ADDITIONAL_MIB` as well. Choose a measured increment
+from 384 MiB up to the first estimate. This only applies to low-RAM
+profiles in a serial live group. A preview assumes a compatible launcher.
+Each actual start requires both a successful low-RAM profile in the group
+and a matching pooled MCP session. If sharing is disabled, unsupported
+or unavailable, the original estimate applies. Regular test jobs always
+reserve their full startup cost. The reserve still applies between boots.
+
 Studio also discards expired preview PNGs when requests stop. The read-only
 x86Sim discovery and statistics connections close after 30 seconds without
 a query. The next read opens a fresh connection. This cleanup does not close

@@ -51,32 +51,42 @@ pub(super) enum Prepared<'a> {
     X86Sim {
         phone: &'a str,
         low_ram: bool,
+        budget: x86sim::limits::Budget,
     },
 }
 
 impl Prepared<'_> {
-    pub(super) fn estimate(&self) -> u64 {
+    pub(super) fn low_ram_profile(&self) -> bool {
+        matches!(self, Self::X86Sim { low_ram: true, .. })
+    }
+
+    pub(super) fn estimate(&self, pooled: bool) -> u64 {
         match self {
             Self::Android { estimate, .. } => *estimate,
-            Self::X86Sim { .. } => 4352,
+            Self::X86Sim { budget, .. } if pooled => budget.next,
+            Self::X86Sim { budget, .. } => budget.first,
         }
+    }
+
+    pub(super) fn has_incremental_cost(&self) -> bool {
+        self.low_ram_profile() && self.estimate(true) < self.estimate(false)
     }
 
     /// A device can look artificially small after the OS trims its idle
     /// working set during a long group boot. Only release the transient
     /// part of its estimate until the group is ready to run together.
-    pub(super) fn retained_mib(&self) -> u64 {
+    pub(super) fn retained_mib(&self, startup: u64) -> u64 {
         match self {
             // Reserve guest RAM plus at least 128 MiB of renderer overhead.
             Self::Android { estimate, .. } => estimate.saturating_sub(512),
-            Self::X86Sim { .. } => self.estimate(),
+            Self::X86Sim { .. } => startup,
         }
     }
 
     pub(super) fn boot(&self, runner: &mut Runner) -> Result<Reply> {
         match self {
             Self::Android { avd, options, .. } => runner.farm_android(avd, options.clone()),
-            Self::X86Sim { phone, low_ram } => runner.farm_x86sim(phone, *low_ram),
+            Self::X86Sim { phone, low_ram, .. } => runner.farm_x86sim(phone, *low_ram),
         }
     }
 
@@ -139,9 +149,11 @@ impl<'a> Inventory<'a> {
                     self.phones.insert(x86sim.to_ascii_lowercase()),
                     "each x86Sim job needs a different profile"
                 );
+                let low_ram = x86sim::limits::low_ram(*x86sim_low_ram)?;
                 Ok(Prepared::X86Sim {
                     phone: x86sim,
-                    low_ram: x86sim_low_ram.unwrap_or(false),
+                    low_ram,
+                    budget: x86sim::limits::budget(low_ram)?,
                 })
             }
         }

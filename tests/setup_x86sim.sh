@@ -70,6 +70,41 @@ done
 echo 0.20.0 > "$app/usr/share/x86sim/VERSION"
 if bash "$compat/stage.sh" "$app" "$tmp/custom" "$tmp/unsupported" 2>"$tmp/error"; then exit 1; fi
 test ! -e "$tmp/unsupported"
+# Exercise the systemd boundary without requiring systemd in CI.
+mkdir "$tmp/commands"
+cat > "$tmp/commands/systemd-run" <<'SCRIPT'
+#!/bin/bash
+set -eu
+printf '%s\n' "$@" > "$HOME/parameters"
+while [[ $1 != -- ]]; do shift; done
+shift
+exec "$@"
+SCRIPT
+cat > "$tmp/commands/session backend" <<'SCRIPT'
+#!/bin/bash
+set -eu
+printf '%s\n' "$@"
+SCRIPT
+chmod 700 "$tmp/commands/"*
+(
+    export PATH="$tmp/commands:$PATH"
+    session=(bash "$compat/pool.sh")
+    backend="$tmp/commands/session backend"
+    unset X86SIM_MEM_HIGH
+    test "$("${session[@]}" 2048 2304 0 "$backend" mcp)" = mcp
+    export X86SIM_MEM_HIGH=3072M MOBILE_X86SIM_POOL_CORES=4
+    test "$("${session[@]}" 2048 2304 0 "$backend" version)" = version
+    test ! -e "$HOME/parameters"
+    for bad in 0 2305 -1 08 1G '2+2'; do
+        if "${session[@]}" "$bad" 2304 0 "$backend" mcp 2>"$tmp/error"; then exit 1; fi
+    done
+    test ! -e "$HOME/parameters"
+    test "$("${session[@]}" 2048 2304 0 "$backend" mcp)" = mcp
+    for value in --user --scope --collect MemoryHigh=2048M MemoryMax=2304M MemorySwapMax=0M CPUQuota=400% "$backend"; do
+        grep -Fxq -- "$value" "$HOME/parameters"
+    done
+)
+
 echo 'x86Sim offline rejection and cleanup tests passed'
 
 if (( ! $# )); then exit 0; fi

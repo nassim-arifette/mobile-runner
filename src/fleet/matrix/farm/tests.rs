@@ -198,22 +198,22 @@ fn paging_out_earlier_guests_does_not_create_new_live_capacity() {
     // 190 MiB and then need more than 650 MiB again during a parallel run.
     let gate = Admission::new(768, Some(4634));
     for _ in 0..5 {
-        gate.enter(1152, || Some(2580)).unwrap().keep(640);
+        gate.enter(1152, || Some(2580)).unwrap().keep(640, false);
     }
     let (code, message) = gate.enter(1152, || Some(2545)).err().unwrap();
     assert_eq!(code, "FARM_LOW_MEMORY");
     assert!(message.contains("Group budget"));
     assert_eq!(gate.kept(), 5);
     // New capacity on the host still allows another guest.
-    gate.enter(1152, || Some(5200)).unwrap().keep(640);
+    gate.enter(1152, || Some(5200)).unwrap().keep(640, false);
     assert_eq!(gate.kept(), 6);
 }
 
 #[test]
 fn live_admission_accounts_for_completed_guests_once_and_fails_closed_without_metrics() {
     let gate = Admission::new(768, Some(3600));
-    gate.enter(1280, || Some(3600)).unwrap().keep(768);
-    gate.enter(1280, || Some(2210)).unwrap().keep(768);
+    gate.enter(1280, || Some(3600)).unwrap().keep(768, false);
+    gate.enter(1280, || Some(2210)).unwrap().keep(768, false);
     assert_eq!(
         gate.enter(1280, || Some(1800)).err().unwrap().0,
         "FARM_LOW_MEMORY"
@@ -225,7 +225,7 @@ fn live_admission_accounts_for_completed_guests_once_and_fails_closed_without_me
     assert_eq!(gate.kept(), 2);
     assert_eq!(gate.peak(), 2);
     let gate = Admission::new(768, None);
-    gate.enter(1280, || None).unwrap().keep(768);
+    gate.enter(1280, || None).unwrap().keep(768, false);
     assert!(gate.enter(1280, || None).is_err());
     assert_eq!(gate.kept(), 1);
 }

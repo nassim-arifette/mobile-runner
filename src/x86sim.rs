@@ -7,6 +7,7 @@ mod build;
 mod catalog;
 mod firmware;
 mod host;
+pub(crate) mod limits;
 mod mcp;
 mod screen;
 mod studio;

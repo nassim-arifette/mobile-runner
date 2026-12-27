@@ -61,7 +61,7 @@ function setFarmMode(enabled, saved = null) {
     const scales = [25, 30, 40, 50, 75, 100].map((n) => [String(n / 100), n + "%"]);
     farmSelect("farmScale", [["", "Use preset"], ...scales], String(settings?.scale ?? ""));
     $("farmRendering").open = !!(settings?.gpu || settings?.scale);
-    farmSelect("farmIosMemory", [["", "Use saved settings"], ["low", "Lower RAM · 3 GiB target"],
+    farmSelect("farmIosMemory", [["", "Use saved settings"], ["low", "Lower RAM"],
       ["normal", "Launcher default"]], "");
     farmSelect("farmReserve", [512, 768, 1024, 2048, 4096].map((mib) => [String(mib),
       mib < 1024 ? mib + " MiB" : mib / 1024 + " GiB"]), String(saved?.farm?.reserve_mib ?? 768));
@@ -73,11 +73,29 @@ function setFarmMode(enabled, saved = null) {
   refreshFarm();
 }
 
+function incrementalFarmCost() {
+  const { x86simEstimate: first, x86simAdditional: next } = discovered;
+  return Number.isSafeInteger(first) && Number.isSafeInteger(next) && next > 0 && next < first;
+}
+
+function farmMemoryHint() {
+  const estimate = discovered.x86simEstimate;
+  if (estimate === null)
+    return "Check the x86Sim farm estimates on the host before starting the farm.";
+  if (!Number.isSafeInteger(estimate))
+    return "3 GiB is a soft target per profile. Startup can use more RAM or take longer.";
+  const mib = (n) => n.toLocaleString("en-US") + " MiB";
+  if (incrementalFarmCost())
+    return "A live group budgets " + mib(estimate) + " for the first low-RAM profile and " +
+      mib(discovered.x86simAdditional) + " for each profile sharing its launcher. Separate jobs use the first estimate.";
+  return "The farm plans for " + mib(estimate) + " per low-RAM profile. Actual usage can be higher.";
+}
+
 function farmPhoneLowRam(phone) {
   const setting = $("farmIosMemory").value;
   if (setting) return setting === "low";
   const recipe = Object.values(farmState.saved?.farm?.devices || {}).find((d) => d.x86sim === phone);
-  return recipe?.x86sim_low_ram ?? (prefs.data.lowRam === true);
+  return recipe?.x86sim_low_ram ?? (prefs.data.lowRam === true || discovered.x86simLowRam === true);
 }
 
 function farmChoices(strict = false) {
@@ -144,7 +162,7 @@ function farmLaunch(choices, preview = false) {
   const args = { targets: choices.map((i) => i.value), steps: [], ...matrixScheduling(choices) };
   if ($("farmTrim").checked && canTrimFarmCopies($("farmAvd").value, farmPhones()))
     args.farm.trim_after_boot = true;
-  if (!preview || args.farm.trim_after_boot) {
+  if (!preview || args.farm.trim_after_boot || incrementalFarmCost() && farmPhones().some(farmPhoneLowRam)) {
     args.parallelism = 1;
     args.farm.keep_running = true;
     const wait = $("farmWait").value;
@@ -169,7 +187,9 @@ function refreshFarm() {
   if ($("farmTrimField").hidden) $("farmTrim").checked = false;
   $("farmIosMemoryField").hidden = $("farmCode").hidden = !phones.length;
   $("farmCodeReport").textContent = "";
-  $("farmIosMemoryNote").hidden = !phones.some(farmPhoneLowRam);
+  const note = $("farmIosMemoryNote");
+  note.hidden = !phones.some(farmPhoneLowRam);
+  note.textContent = farmMemoryHint();
   $("farmCopies").disabled = !farmState.enabled || !avd;
   $("farmMemory").disabled = !avd || large;
   if (large) $("farmMemory").value = "4096";

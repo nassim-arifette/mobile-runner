@@ -102,7 +102,7 @@ class Agent:
         assert reply["id"] == self.seq, redact(reply)
         return reply["result"]
 
-    def tool(self, name, **args):
+    def tool(self, name, /, **args):
         return self.request("tools/call", {"name": name, "arguments": args})
 
     def close(self):
@@ -160,6 +160,30 @@ class ProtocolTest(unittest.TestCase):
             self.assertIs(phone["appium:usePreinstalledWDA"], True)
             self.assertNotIn("appium:derivedDataPath", phone)
             self.assertNotIn("appium:usePreinstalledWDA", other)
+
+    def test_operator_x86sim_estimate_only_applies_to_low_ram_plans(self):
+        for size in ("1280", "999"):
+            with self.subTest(size=size), contextlib.closing(Agent("--studio", {
+                "MOBILE_X86SIM_LOW_RAM": "1", "MOBILE_X86SIM_FARM_ESTIMATE_MIB": size,
+            })) as owner:
+                owner.studio_url()
+
+                def plan(**settings):
+                    return owner.tool("run_matrix", targets=["ios"], steps=[], farm={
+                        "plan_only": True, "devices": {"ios": {"x86sim": "QA λ", **settings}}})
+
+                standard = json.loads(plan(x86sim_low_ram=False)["content"][0]["text"])
+                self.assertEqual(standard["results"][0]["estimated_mib"], 4352)
+                for settings in ({}, {"x86sim_low_ram": True}):
+                    result = plan(**settings)
+                    if size == "999":
+                        self.assertTrue(result["isError"])
+                        self.assertIn("MOBILE_X86SIM_FARM_ESTIMATE_MIB", result["content"][0]["text"])
+                    else:
+                        report = json.loads(result["content"][0]["text"])
+                        self.assertEqual(report["results"][0]["estimated_mib"], 1280)
+                        self.assertEqual(report["results"][0]["retained_mib"], 1280)
+                        self.assertEqual(report["farm"]["reserve_mib"], 768)
 
     def test_contract_by_protocol_version(self):
         for version in ("2024-11-05", "2025-06-18", "2025-11-25"):

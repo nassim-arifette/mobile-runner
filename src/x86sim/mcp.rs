@@ -317,3 +317,4 @@ mod idle;
 mod inventory;
 mod pool;
 pub(super) use idle::{query, ReadClient};
+pub(super) use pool::{low_ram_session, sharing_enabled};

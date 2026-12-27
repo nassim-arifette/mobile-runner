@@ -474,6 +474,62 @@ test("An incomplete group reading cannot inflate the total or replace a new sele
   assert.equal($("groupMeasure").disabled, false);
 });
 
+test("Only a live group can use the calibrated cost of another low-RAM profile", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "list_x86sim") return Response.json({ phones: [...inventory.phones,
+      { name: "Second", installed: true, state: "off", kind: "simulator" }] });
+    return Response.json({
+      ok: true, farm: { available_mib: 3900, reserve_mib: 768, parallelism: 1 },
+      results: args.targets.map((target, i) => ({ target, ok: true, estimated_mib: i ? 512 : 2048, fits_live_group: true })),
+    });
+  }, { ...devices, x86sim_low_ram: true, x86sim_low_ram_estimate_mib: 2048, x86sim_low_ram_additional_mib: 512 });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmAvd").value = "";
+  $("farmAvd").onchange();
+  await $("farmLoadPhones").onclick();
+  for (const phone of $("farmPhones").querySelectorAll("input")) {
+    phone.checked = true;
+    phone.onchange();
+  }
+  assert.match($("farmIosMemoryNote").textContent, /2,048 MiB.*512 MiB/);
+  await $("farmCheck").onclick();
+  const plan = ui.requests.at(-1).arguments;
+  assert.equal(plan.farm.keep_running, true);
+  assert.equal(plan.farm.plan_only, true);
+  assert.equal(plan.parallelism, 1);
+  assert.match($("farmSummary").textContent, /2 of 2/);
+  assert.equal(plan.farm.devices["farm-ios-2"].x86sim_low_ram, true);
+});
+
+test("A tuned x86Sim launcher supplies the farm default and exposes its estimate without changing the reserve", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "list_x86sim") return Response.json(inventory);
+    assert.equal(args.farm.plan_only, true);
+    return Response.json({
+      ok: true, farm: { available_mib: 7200, reserve_mib: 768, parallelism: 1 },
+      results: args.targets.map((target) => ({ target, ok: true, estimated_mib: 1280 })),
+    });
+  }, { ...devices, avds: { ok: true, output: "" }, x86sim_low_ram: true, x86sim_low_ram_estimate_mib: 1280 });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  await $("farmLoadPhones").onclick();
+  const phone = $("farmPhones").querySelectorAll("input")[0];
+  phone.checked = true;
+  phone.onchange();
+  assert.equal($("farmIosMemoryNote").hidden, false);
+  assert.match($("farmIosMemoryNote").textContent, /1,280 MiB per low-RAM profile/);
+  await $("farmCheck").onclick();
+  const plan = ui.requests.at(-1).arguments.farm;
+  assert.equal(plan.reserve_mib, 768);
+  assert.deepEqual(plan.devices, { "farm-ios-1": { x86sim: "Test phone λ", x86sim_low_ram: true } });
+  $("farmIosMemory").value = "normal";
+  $("farmIosMemory").onchange();
+  assert.equal($("farmIosMemoryNote").hidden, true);
+  await $("farmCheck").onclick();
+  assert.equal(ui.requests.at(-1).arguments.farm.devices["farm-ios-1"].x86sim_low_ram, false);
+});
+
 test("Rendering overrides and the x86Sim soft target apply only to their own farm engines", async () => {
   const ui = await studio(0, ({ name, arguments: args }) => {
     if (name === "list_x86sim") return Response.json(inventory);

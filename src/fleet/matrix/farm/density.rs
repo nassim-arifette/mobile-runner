@@ -62,7 +62,12 @@ impl Density {
         let commit = memory
             .checked_commit_mib()
             .context("trim_after_boot needs both Windows RAM and commit readings")?;
-        Ok(Self::budget(ram_mib, jobs[0].estimate(), commit, reserve))
+        Ok(Self::budget(
+            ram_mib,
+            jobs[0].estimate(false),
+            commit,
+            reserve,
+        ))
     }
 
     fn budget(ram_mib: u32, cost: u64, commit: u64, reserve: u64) -> Self {
@@ -164,7 +169,11 @@ mod tests {
             copy("One"),
             Prepared::X86Sim {
                 phone: "Two",
-                low_ram: true
+                low_ram: true,
+                budget: crate::x86sim::limits::Budget {
+                    first: 1792,
+                    next: 1792
+                },
             }
         ])
         .is_err());

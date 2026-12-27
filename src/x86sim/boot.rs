@@ -234,11 +234,7 @@ impl X86Sim {
     }
 
     pub(crate) fn claim(phone: &str, low_ram: Option<bool>) -> Result<(Self, Duration)> {
-        let low_ram = proc::boot_flag(
-            low_ram,
-            "MOBILE_X86SIM_LOW_RAM",
-            std::env::var("MOBILE_X86SIM_LOW_RAM").ok().as_deref(),
-        )?;
+        let low_ram = super::limits::low_ram(low_ram)?;
         let timeout = boot_timeout(
             std::env::var("MOBILE_X86SIM_BOOT_TIMEOUT_SECS")
                 .ok()

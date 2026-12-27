@@ -46,6 +46,38 @@ To compare with standard routing, stop the test phone, use
 `X86SIM_MOBILE_RUNNER=0` and start it again. Changing this variable
 does not change a running guest.
 
+## A shared limit for a test group
+
+On a Linux host or WSL 2 distribution with a working user systemd
+manager and cgroup v2 memory controller, point Mobile Runner at a new
+wrapper for a **dedicated** test launcher. Call `pool.sh` from the
+wrapper, before changing `XDG_RUNTIME_DIR` or the session bus address.
+The three limits are the pressure threshold, hard limit and maximum
+swap charge, all in MiB. The following example illustrates the units.
+Choose limits for your host and app.
+
+```bash
+#!/usr/bin/env bash
+set -eu
+exec bash /path/to/setup/x86sim/pool.sh 2048 2304 2560 /path/to/test-launcher "$@"
+```
+
+Set `MOBILE_X86SIM_LOW_RAM=1` and `MOBILE_X86SIM_SHARED_MCP=1` in the
+process starting Mobile Runner. A compatible MCP worker and its children
+then share one budget across profiles using that worker. Each separate
+worker gets its own limit, including workers opened by other Studio
+processes. Inventory and normal sessions bypass the wrapper's limits.
+Set `MOBILE_X86SIM_POOL_CORES` in the Linux wrapper to also limit the
+group to a whole number of CPUs. Session limits do not include the WSL
+kernel or other programs. A high amount of swap can delay input.
+Exceeding a hard memory limit can kill a process used by several phones.
+
+For a live group, measure the host memory cost of the first profile and
+the increment for additional profiles under the same workload. Configure
+the [farm estimates](../../PERFORMANCE.md) on the host. A smaller
+estimate only changes admission. Verify sharing and responsiveness again
+after installing the apps. Avoid accounts and sensitive data in templates.
+
 ## Legacy launcher patch
 
 For existing **v0.16.0** AppImage extractions, this directory also keeps a

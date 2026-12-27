@@ -8,6 +8,7 @@ struct State {
     peak: usize,
     kept: usize,
     retained: u64,
+    kept_low_ram_profile: bool,
     reserved: u64,
     booting: bool,
     shutdown_failed: bool,
@@ -57,6 +58,10 @@ impl Admission {
 
     pub(super) fn kept(&self) -> usize {
         self.state.lock().unwrap().kept
+    }
+
+    pub(super) fn kept_low_ram_profile(&self) -> bool {
+        self.state.lock().unwrap().kept_low_ram_profile
     }
 
     pub(super) fn enter(
@@ -203,10 +208,15 @@ impl Permit<'_> {
         self.gate.changed.notify_all();
     }
 
-    pub(super) fn keep(self, retained_mib: u64) {
+    pub(super) fn startup_mib(&self) -> u64 {
+        self.estimate
+    }
+
+    pub(super) fn keep(self, retained_mib: u64, low_ram_profile: bool) {
         let mut state = self.gate.state.lock().unwrap();
         state.kept += 1;
         state.retained += retained_mib;
+        state.kept_low_ram_profile |= low_ram_profile;
     }
 
     pub(super) fn stop_failed(&self) {
@@ -235,7 +245,7 @@ mod tests {
     #[test]
     fn a_live_group_can_wait_for_ram_without_restarting_a_device_or_holding_the_gate() {
         let gate = Admission::new(768, Some(4800)).with_pressure_wait(1200);
-        gate.enter(1280, || Some(4800)).unwrap().keep(768);
+        gate.enter(1280, || Some(4800)).unwrap().keep(768, false);
         let mut free = [1840, 2047, 2048].into_iter();
         let mut delays = Vec::new();
         let permit = gate
@@ -248,7 +258,7 @@ mod tests {
                 },
             )
             .unwrap();
-        permit.keep(768);
+        permit.keep(768, false);
         assert_eq!(delays, [250, 500]);
         assert_eq!(gate.pressure(), (1, 750));
 
@@ -275,7 +285,7 @@ mod tests {
                 .0
         };
         assert_eq!(denied(1280, Some(0)), "FARM_LOW_MEMORY");
-        gate.enter(1280, || Some(3600)).unwrap().keep(768);
+        gate.enter(1280, || Some(3600)).unwrap().keep(768, false);
         assert_eq!(denied(1280, None), "FARM_MEMORY_UNKNOWN");
         assert_eq!(denied(2304, Some(3000)), "FARM_LOW_MEMORY");
         assert_eq!(gate.pressure(), (0, 0));
@@ -291,14 +301,14 @@ mod tests {
             .check_live(|| readings.next().unwrap(), |d| delays.push(d.as_millis()))
             .unwrap();
         assert_eq!(delays, [250, 500]);
-        permit.keep(768);
+        permit.keep(768, false);
         assert_eq!(gate.kept(), 1);
     }
 
     #[test]
     fn sustained_pressure_only_refuses_this_and_larger_live_boots() {
         let gate = Admission::new(768, Some(7100));
-        gate.enter(1280, || Some(7100)).unwrap().keep(768);
+        gate.enter(1280, || Some(7100)).unwrap().keep(768, false);
         let permit = gate.enter(4352, || Some(6000)).unwrap();
         let mut time = Duration::ZERO;
         let error = permit

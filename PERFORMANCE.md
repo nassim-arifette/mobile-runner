@@ -320,9 +320,15 @@ the single APK installed on each selected Android. An intentionally different
 digest must fail without launching the app. Add `--variant /builds/counter-b.apk`
 to install a second build only on the last recipient after timing. Use the same
 test signer and compiled manifest, with different contents such as an extra
-asset. The benchmark checks both file digests on all guests and confirms that
-control devices still lack the package. Reading an APK can affect the guest
-file cache. Run the optional comparison after the measurements of interest.
+asset. Before opening Studio, the benchmark compares the signing certificates
+with [apksigner](https://developer.android.com/tools/apksigner) when installed.
+It can use the SDK build-tools JAR with Java or a native `apksigner` command
+on Unix. A missing verifier prints a warning and leaves the signature check
+to Android at installation. A failed verification or mismatched certificates
+stop the test before any boot. The benchmark checks both file digests
+on all guests and confirms that control devices still lack the package.
+Reading an APK can affect the guest file cache. Run the optional comparison
+after the measurements of interest.
 
 Use `--quick-boot --trim-after-boot` with a prepared compact Android 11
 or 15 AOSP ATD on Windows to require a verified trim on every admitted
@@ -744,6 +750,26 @@ device remained empty.
 
 These are single observations per OS. The repeat still uploads and hashes
 the entire file once. Only confirmed byte matches skip installation.
+
+On 27 December 2026 we repeated the three-copy test on Windows with
+`--rounds 10 --select 1 3 --profile-samples 3 --check-reinstall`, the
+second build and an admission reserve of 1,320 MiB. Both recipients
+passed 101 taps each. Slot 2 remained empty. Only slot 3 changed when
+we sent B and again when we restored A. The first counter stayed at
+101. Our initial pair of fixtures had different signing certificates.
+Android rejected the update and we excluded that trial.
+
+| Quick Boot | First upload | Same file again | Median per ten taps | Private MiB | Common snapshot MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Android 11 | 4.517 s | 0.305 s | 1.153 s | 745.0 | 42.8 |
+| Android 15 | 3.747 s | 0.375 s | 0.590 s | 898.0 | 51.6 |
+
+Each timed round covered both recipients. The last sample after the
+taps sums their private resident memory and counts common Quick Boot
+offsets once. It excludes the empty control. All three samples per
+stage had complete offset comparisons. Hashes of the template virtual
+disks, configuration and saved RAM stayed unchanged. The SDK refreshed
+`snapshot.pb`. Both runs closed all three copies.
 
 We also exercised explicit recipient lists with four disposable copies and
 a separate trim after 11 taps. Each selected app reached 51 before the

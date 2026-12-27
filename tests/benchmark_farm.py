@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
+import apk_signers
 import farm_pair
 from protocol import Agent, BINARY, redact
 
@@ -275,6 +276,7 @@ def validate_builds(original, variant):
         require(a.read(name) == b.read(name), "Different package manifests")
     first, second = file_digest(original), file_digest(variant)
     require(first != second, "The two fixture builds must differ")
+    apk_signers.compare(original, variant)
     return first, second
 
 
@@ -309,8 +311,11 @@ def check_rows(result, targets):
     rows = result["results"]
     require([r["target"] for r in rows] == targets, "Unexpected device selection or order")
     for row in rows:
-        require(row["ok"], f"{row['target']} failed at {row.get('tool') or row.get('phase') or 'install'} "
-                f"({row.get('code', 'unknown')})")
+        if not row["ok"]:
+            step_name = row.get("tool") or row.get("phase") or "install"
+            failure = re.search(r"\bINSTALL_(?:PARSE_)?FAILED_[A-Z0-9_]+\b", str(row.get("error", "")))
+            code = failure[0] if failure else row.get("code") or "unknown"
+            raise RuntimeError(f"{row['target']} failed at {step_name} ({code})")
 
 
 def step(name, **args):

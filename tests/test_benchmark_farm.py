@@ -156,8 +156,79 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "must differ"):
                 bench.validate_builds(original, original)
             fixture(changed, b"counter", b"v2")
-            self.assertEqual(bench.validate_builds(original, changed),
-                             (bench.file_digest(original), bench.file_digest(changed)))
+            with patch.object(bench.apk_signers, "compare") as check:
+                self.assertEqual(bench.validate_builds(original, changed),
+                                 (bench.file_digest(original), bench.file_digest(changed)))
+                check.assert_called_once_with(original, changed)
+
+    def test_variant_signer_is_checked_before_creating_an_agent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            original, changed = (Path(folder) / f"{n} 東京.apk" for n in ("A", "B"))
+            for apk in (original, changed):
+                with ZipFile(apk, "w") as archive:
+                    archive.writestr("AndroidManifest.xml", b"fixture")
+                    archive.writestr("classes.dex", apk.stem.encode())
+            args = SimpleNamespace(copies=3, recipients=2, select=None, apk=original,
+                                   variant=changed, compare_trim_ms=None)
+            with patch.object(bench, "Agent") as agent, \
+                    patch.object(bench.apk_signers, "verifier", return_value=["apksigner"]), \
+                    patch.object(bench.apk_signers.subprocess, "run", side_effect=[
+                        SimpleNamespace(returncode=0, stdout=f"Signer #1 certificate SHA-256 digest: {'a'*64}\n"),
+                        SimpleNamespace(returncode=0, stdout=f"Signer #1 certificate SHA-256 digest: {'b'*64}\n"),
+                    ]) as run, self.assertRaisesRegex(RuntimeError, "Different APK signing certificates"):
+                bench.benchmark(args)
+            agent.assert_not_called()
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list], [str(original.resolve()), str(changed.resolve())])
+
+    def test_counter_signer_verification_rejects_missing_or_incomplete_results(self):
+        valid = f"Signer #1 certificate SHA-256 digest: {'a' * 64}\n"
+        for status, output in [(1, valid), (0, "Signed"), (0, "Signer #1 certificate SHA-256 digest: ff"),
+                               (0, valid * 2), (0, valid.replace("#1", "#2")),
+                               (0, valid + "Signer #2 certificate SHA-256 digest: ff")]:
+            with self.subTest(output=output), patch.object(bench.apk_signers, "verifier", return_value=["apksigner"]), \
+                    patch.object(bench.apk_signers.subprocess, "run", return_value=SimpleNamespace(returncode=status, stdout=output)), \
+                    self.assertRaisesRegex(RuntimeError, "Could not verify"):
+                bench.apk_signers.compare(Path("a.apk"), Path("b.apk"))
+
+    def test_multi_signer_order_and_fingerprint_case_do_not_change_the_result(self):
+        def summary(first, second):
+            return SimpleNamespace(returncode=0, stdout=(
+                f"Signer #1 certificate SHA-256 digest: {first * 64}\n"
+                "Signer #1 public key SHA-256 digest: ignored\n"
+                f"Signer #2 certificate SHA-256 digest: {second * 64}\n"))
+        with patch.object(bench.apk_signers, "verifier", return_value=["apksigner"]), \
+                patch.object(bench.apk_signers.subprocess, "run", side_effect=[summary("a", "b"), summary("B", "A")]):
+            bench.apk_signers.compare(Path("a.apk"), Path("b.apk"))
+
+    def test_android_verifier_selects_latest_stable_build_tools_and_handles_timeouts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for version in ("9.0.0", "35.0.1", "36.0.0-rc1"):
+                jar = root / "build-tools" / version / "lib" / "apksigner.jar"
+                jar.parent.mkdir(parents=True)
+                jar.touch()
+            with patch.dict(bench.apk_signers.os.environ, {"ANDROID_HOME": str(root)}, clear=True), \
+                    patch.object(bench.apk_signers.shutil, "which", side_effect=lambda name: None if name == "apksigner" else name):
+                command = bench.apk_signers.verifier()
+            self.assertEqual(Path(command[-1]), root / "build-tools" / "35.0.1" / "lib" / "apksigner.jar")
+            for error in (OSError("test"), bench.subprocess.TimeoutExpired(command, 30)):
+                with self.subTest(error=error), patch.object(bench.subprocess, "run", side_effect=error), \
+                        self.assertRaisesRegex(RuntimeError, "Could not verify counter APK"):
+                    bench.apk_signers.fingerprints(command, Path("fixture.apk"))
+
+    def test_missing_verifier_keeps_the_existing_android_installation_check(self):
+        with patch.object(bench.apk_signers, "verifier", return_value=None), patch.object(bench.subprocess, "run") as run, \
+                patch("sys.stderr") as warning:
+            bench.apk_signers.compare(Path("a.apk"), Path("b.apk"))
+            run.assert_not_called()
+            self.assertIn("apksigner", str(warning.write.call_args_list))
+
+    def test_android_install_failure_keeps_the_code_and_omits_raw_paths(self):
+        result = {"results": [{"target": "farm-3", "ok": False,
+                               "error": "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: /private/test.apk]"}]}
+        with self.assertRaisesRegex(RuntimeError, "INSTALL_FAILED_UPDATE_INCOMPATIBLE") as error:
+            bench.check_rows(result, ["farm-3"])
+        self.assertNotIn("/private/", str(error.exception))
 
     def test_variant_goes_to_last_explicit_position_only(self):
         chosen = [self.live[i] for i in (3, 0, 2)]

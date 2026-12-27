@@ -168,11 +168,16 @@ $("lowRam").onchange = () => {
   if (farmState.enabled) refreshFarm();
 };
 
+const ATD_PREVIEW_NOTE = "ATD screens can be blank. Use Show element list for UI tests or a Google APIs image for visual checks.";
+function isAutomatedTestDevice(name) {
+  return !!name && ["google_atd", "aosp_atd"].includes(discovered.avdDetails?.[name]?.image_tag);
+}
+
 // Keep explicit SDK settings and every non-emulator backend untouched.
 function withMemoryPreference(action, args) {
   // Automated test images launch as disposable compact guests from the
   // library. The advanced emulator form supplies its own explicit options.
-  if (action === "start_android" && !args.options && !args.window && farmATD(args.avd)) {
+  if (action === "start_android" && !args.options && !args.window && isAutomatedTestDevice(args.avd)) {
     return { ...args, read_only: args.read_only ?? true, options: { compact: true } };
   }
   if (prefs.data.lowRam !== true) return args;

@@ -2,14 +2,13 @@
 // preferences. Loading the x86Sim inventory is opt-in because it may start WSL.
 const farmState = { enabled: false, revision: 0, loading: false, launching: false, pending: null, saved: null };
 const compactRamSizes = () => [512, 544, 576, 640, 768, 896].map((n) => [String(n), n + " MiB"]);
-const farmATD = (name) => ["google_atd", "aosp_atd"].includes(discovered.avdDetails?.[name]?.image_tag);
 function farmGuestRam(name) {
   const image = discovered.avdDetails?.[name];
   if (image?.image_tag === "aosp_atd") {
     if (image.api === 30) return "512";
     if (image.api === 35) return "640";
   }
-  return farmATD(name) ? "768" : "1024";
+  return isAutomatedTestDevice(name) ? "768" : "1024";
 }
 const canFarm = () => !!(discovered.avds?.length || discovered.x86sim);
 
@@ -47,8 +46,8 @@ function setFarmMode(enabled, saved = null) {
     const devices = Object.values(saved?.farm?.devices || {});
     const copies = devices.filter((d) => d.avd);
     const avds = discovered.avds || [];
-    const selected = copies[0]?.avd || (saved ? "" : avds.find(farmATD) || avds[0] || "");
-    const templates = avds.map((name) => [name, name + (farmATD(name) ? " · ATD" : "") +
+    const selected = copies[0]?.avd || (saved ? "" : avds.find(isAutomatedTestDevice) || avds[0] || "");
+    const templates = avds.map((name) => [name, name + (isAutomatedTestDevice(name) ? " · ATD" : "") +
       (discovered.avdDetails?.[name]?.quick_boot ? " · Snapshot" : "")]);
     farmSelect("farmAvd", [["", "No Android copies"], ...templates], selected);
     $("farmCopies").value = String(copies.length || 2);
@@ -200,7 +199,7 @@ function refreshFarm() {
   const warnings = [];
   if (large) warnings.push("API 37+ needs at least 4 GiB.");
   else if (Number($("farmMemory").value) < Number(farmGuestRam(avd))) warnings.push("Experimental RAM size. Android may fail to start.");
-  if (farmATD(avd)) warnings.push("ATD omits some services and graphics features.");
+  if (isAutomatedTestDevice(avd)) warnings.push(ATD_PREVIEW_NOTE);
   if ($("farmBoot").value === "quick") {
     const info = discovered.avdDetails?.[avd];
     const saved = info?.quick_boot_memory_mb;

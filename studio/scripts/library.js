@@ -66,9 +66,9 @@ function catalogItems() {
       sub:
         [meta?.model, meta?.image_label || version].filter(Boolean).join(" · ") ||
         "Android",
-      hint: [avd, meta?.summary].filter(Boolean).join(" · "),
+      hint: [avd, meta?.summary, isAutomatedTestDevice(avd) && ATD_PREVIEW_NOTE].filter(Boolean).join(" · "),
       tag: avd,
-      engine: "Android emulator",
+      engine: isAutomatedTestDevice(avd) ? "Android ATD · UI tests" : "Android emulator",
       action: "Start",
       run: (label) =>
         startDevice("start_android", { avd, target: nextName("android") }, avd, label),

@@ -250,7 +250,7 @@ test("A live group uses ATD defaults, keeps existing sessions and sends no appli
   $("matrixFarm").onclick();
   assert.equal($("farmAvd").value, "XR");
   assert.equal($("farmMemory").value, "640");
-  assert.match($("farmAndroidNote").textContent, /ATD/);
+  assert.match($("farmAndroidNote").textContent, /ATD.*blank.*Google APIs/);
   $("matrixAndroidId").value = "com.ignored";
   $("farmMemory").value = "640";
   $("farmBoot").value = "quick";

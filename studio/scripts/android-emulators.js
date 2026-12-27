@@ -233,7 +233,12 @@ function androidLaunch(box,epoch) {
   const avds=discovered.avds || [];
   if (avds.length) {
     const avd=droidSelect(avds,droid.avd);
-    avd.onchange=()=>{droid.avd=avd.value;};
+    const capacity=droidNote("");
+    const describe=()=>{
+      capacity.textContent=isAutomatedTestDevice(avd.value) ? ATD_PREVIEW_NOTE : "Use compact mode with an ATD for higher density. API 37 and newer use at least 4 GiB.";
+    };
+    avd.onchange=()=>{droid.avd=avd.value;describe();};
+    describe();
     const gpu=droidSelect([["","Runner default"],["auto","Automatic"],["host","Host GPU"],["software","Software"],
       ["swiftshader","SwiftShader"],["lavapipe","Lavapipe"],["swangle","SwANGLE"]]);
     const cpu=droidSelect([["","Default"],"1","2","4","6","8","12","16"]);
@@ -269,7 +274,7 @@ function androidLaunch(box,epoch) {
       } finally {start.disabled=false;}
     },true);
     box.append(droidHeading("Launch settings"),xField("Virtual device",avd),xBox("x86-row",xField("CPU cores",cpu),xField("Memory",memory)),
-      droidNote("Use compact mode with an ATD for higher density. API 37 and newer use at least 4 GiB."),xBox("x86-row",xField("Graphics",gpu),xField("Vulkan",vulkan)),
+      capacity,xBox("x86-row",xField("Graphics",gpu),xField("Vulkan",vulkan)),
       xBox("x86-row",xField("Display scale",scale),xField("Camera",camera)),xField("Startup",boot),copyLabel,windowLabel,audioLabel,note,start);
   } else box.append(droidNote("Create a virtual device or connect an Android device."),xButton("New emulator",()=>showAndroidView("Devices")));
   const connected=(discovered.adb||[]).filter((d)=>d.state==="device");

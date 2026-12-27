@@ -1647,6 +1647,34 @@ const rowTitle = (row) => row[".pick-title"].textContent;
 const tileTitle = (tile) => tile.children[0].children[1].children[0].textContent;
 const tileButton = (tile, label) => tile.children[2].children.find((b) => b.textContent === label);
 
+test("Only automated test profiles explain the blank screen and the element list", async () => {
+  const avd_details = [
+    { name: "Quick α", image_tag: "aosp_atd" },
+    { name: "Quick β", image_tag: "google_atd" },
+    { name: "Pixel", image_tag: "google_apis" },
+  ];
+  const devices = { ...prepared, avds: { ok: true, output: avd_details.map((d) => d.name).join("\n") }, avd_details };
+  const ui = await studio(0, () => Response.json({}), devices);
+  const $ = ui.document.getElementById;
+  $("newInst").onclick();
+  await ui.tick();
+  const rows = pickRows($("newList"));
+  for (const { name } of avd_details) {
+    const row = rows.find((r) => rowTitle(r) === name);
+    const card = ui.createCard({ target: name, engine: "Android", profile: name, detail: pixelDetail });
+    const label = card.el[".model"];
+    if (name === "Pixel") {
+      assert.equal(row[".pick-sub"].textContent, "Android emulator");
+      assert.doesNotMatch(label.title, /ATD/);
+    } else {
+      assert.match(row[".pick-sub"].textContent, /ATD/);
+      assert.match(label.textContent, /ATD/);
+      assert.match(label.title, /blank.*Show element list/);
+    }
+  }
+  assert.equal(ui.requests.length, 0);
+});
+
 test("New device starts a saved device in one click and closes the sheet", async () => {
   const sessions = [];
   const ui = await studio(0, (req) => {

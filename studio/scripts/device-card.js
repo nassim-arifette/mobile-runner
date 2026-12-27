@@ -131,6 +131,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     (isAndroid ? "Android" : "iOS")
   ).split(" (")[0];
   const androidFamily = isAndroid && discovered.avdDetails?.[profile]?.family;
+  const automated = isAndroid && isAutomatedTestDevice(profile);
   const androidTv = androidFamily === "TV";
   const wear = androidFamily === "Wear OS";
   const television = isX86sim && os.startsWith("tvOS");
@@ -146,6 +147,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
   c.platform = isIsim
     ? "isim · source compatibility"
     : isX86sim ? os + " · x86Sim" : engine === "Appium" ? os + " · Appium" : os;
+  if (automated) c.platform += " · ATD";
   if (c.disposable) c.platform += " · Temporary";
   c.label = c.platform;
   c.defaultName = () =>
@@ -188,7 +190,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
   function updateHeading() {
     el.classList.toggle("paused", c.paused);
     el.querySelector(".model").textContent = c.platform;
-    el.querySelector(".model").title = c.platform;
+    el.querySelector(".model").title = automated ? c.platform + " · " + ATD_PREVIEW_NOTE : c.platform;
     const resolution = view.width
       ? view.width + "×" + view.height
       : resolutionSpec;

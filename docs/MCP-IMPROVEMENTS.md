@@ -18,6 +18,12 @@ The examples below show the `params` for individual `tools/call` requests. Repla
 
 Filters combine exact `id`, `label`, `value`, `role`, `actionable` and `focused` criteria. Role matching ignores ASCII case. Filtering precedes pagination. On `tap_element` and `tap_and_observe`, `selector` requires one visible match by default. A disabled element or an ambiguous result stops the tap. Narrow the selector or choose an explicit zero-based `occurrence`. Use `strict:false` only when the first match is acceptable. On vphone, use a label or pixel coordinates for taps.
 
+Build selectors from the fields in `snapshot`. If a label repeats the
+identifier, the compact element keeps only `id`. For example, the iOS
+counter exposes `{"id":"Count 10"}` while the Android counter exposes
+`{"label":"Count 10"}`. The convenience `label` argument of `wait_for` can
+also match an identifier on x86Sim. A selector compares each field exactly.
+
 ### Check the selected page before tapping
 
 Use the numeric `session` from `sessions` for both calls. Copy the first

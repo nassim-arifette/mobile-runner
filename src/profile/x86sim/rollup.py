@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -77,7 +77,7 @@ def merge_any(proc):
     return None
 
 
-def rollup(root, pid, identities, children, members):
+def rollup(root, pid, identities, children):
     total = dict(processes=0, pss=0, private=0, shared=0)
     optional = {"ksm": 0, "swap_pss": 0, "merge_any": 0}
     seen, pending = set(), [pid]
@@ -112,25 +112,48 @@ def rollup(root, pid, identities, children, members):
         if identity(proc) != identities[current]:
             return None
         total["processes"] += 1
-        pending.extend(children[current])
+        pending.extend(children.get(current, ()))
     total.update(optional)
-    members.append(seen)
-    return total
+    return total, seen
 
 
-# Older caches use a bare image or .map. 0.21 can also map a relocated
+# Older caches use a bare image or .map. 0.21 and later also map a relocated
 # image, its index and a content-addressed dispatcher (the prelude).
 TRANSLATION = re.compile(rb".+\.aot(?:\.(?:[0-9a-f]+\.)?map(?:\.idx)?|\.prelude\.[0-9a-f]{16})?")
+MAP_CHUNK = 64 * 1024
+
+
+def translation_lines(stream):
+    """Filter maps in bounded chunks while preserving split lines and paths."""
+    carry = b""
+    while True:
+        chunk = stream.read(MAP_CHUNK)
+        if not chunk:
+            if b".aot" in carry:
+                yield carry
+            return
+        data = carry + chunk if carry else chunk
+        end = data.rfind(b"\n") + 1
+        carry = data[end:]
+        if len(carry) > MAP_CHUNK:
+            raise ValueError()
+        start = 0
+        while True:
+            match = data.find(b".aot", start, end)
+            if match == -1:
+                break
+            first = data.rfind(b"\n", start, match) + 1
+            last = data.find(b"\n", match, end)
+            yield data[max(first, start):last]
+            start = last + 1
 
 
 def translated_regions(proc):
     """Match only the runtime's mapped translations and indexes in /proc."""
     regions = []
     with (proc / "maps").open("rb") as stream:
-        for line in stream:
-            if b".aot" not in line:
-                continue
-            fields = line.rstrip(b"\n").split(None, 5)
+        for line in translation_lines(stream):
+            fields = line.split(None, 5)
             if len(fields) != 6 or not fields[5].startswith(b"/"):
                 continue
             names = fields[5].rsplit(b"/", 2)
@@ -253,16 +276,36 @@ def translated_overlap(root, identities, members):
         return None
 
 
+def phone_rollups(root, identities, children, servers, markers):
+    """Keep process sets and counters in request order, including failed rows."""
+    uses = Counter(server[0] for server in servers.values())
+
+    def sample(marker):
+        server = servers.get(marker)
+        if not server or uses[server[0]] != 1:
+            return None, None
+        return rollup(root, server[0], identities, children) or (None, None)
+
+    # smaps_rollup walks a guest's page tables inside the kernel. A small
+    # fixed pool overlaps these reads without one thread per guest.
+    if len(markers) >= 8:
+        from concurrent.futures import ThreadPoolExecutor
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return list(pool.map(sample, markers))
+        except (OSError, RuntimeError):
+            # A tight process limit can prevent new threads. Re-read the
+            # whole selection serially and keep the same identity checks.
+            pass
+    return list(map(sample, markers))
+
+
 def measure(paths, root, *, compare=True):
     identities, children, servers = guests(root)
     markers = [b"/Volumes/SystemRoot" + p.encode() + b"/data/var/run/launchd_bootstrap.plist" for p in paths]
-    result, members = [], []
-    for marker in markers:
-        server = servers.get(marker)
-        if server and sum(other[0] == server[0] for other in servers.values()) == 1:
-            result.append(rollup(root, server[0], identities, children, members))
-        else:
-            result.append(None)
+    samples = phone_rollups(root, identities, children, servers, markers)
+    result = [row for row, _ in samples]
+    members = [group for _, group in samples]
     overlap = None
     if compare and len(result) >= 2 and len(set(markers)) == len(result) and all(result):
         overlap = translated_overlap(root, identities, members)

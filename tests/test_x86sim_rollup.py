@@ -47,6 +47,73 @@ class PhoneMemory(unittest.TestCase):
         records = b"".join(bytes(7) + bytes([value]) for value in flags)
         (proc / "pagemap").write_bytes(bytes((start // 4096) * 8) + records)
 
+    def test_map_scan_preserves_paths_across_chunk_boundaries(self):
+        names = [b"/x/jitcache/one.aot", "/cache/Équipe λ/jc-1/two.aot.map".encode(),
+                 b"/cache/.aot/jitcache/name.aot", b"/end.aot"]
+        joined = b"\n".join(names)
+        for cut in range(1, len(joined)):
+            with self.subTest(cut=cut):
+                prefix = b"x" * (65535 - cut) + b"\n"
+                stream = io.BytesIO(prefix + joined)
+                self.assertEqual(list(probe.translation_lines(stream)), names)
+        self.assertEqual(list(probe.translation_lines(io.BytesIO(b"\n\nother\n"))), [])
+        with self.assertRaises(ValueError):
+            list(probe.translation_lines(io.BytesIO(b"x" * 140000 + b".aot")))
+
+    def test_large_read_preserves_order_on_missing_or_changed_processes(self):
+        paths = []
+        for i in range(8):
+            pid = 100 + 10 * i
+            name = f"/Équipe λ/{i}"
+            paths.append(name)
+            self.process(pid, "darlingserver", 1)
+            self.process(pid + 1, "launchd_sim", pid, name)
+            for child in range(i):
+                self.process(pid + 2 + child, "App", pid + 1)
+        (self.root / "131/smaps_rollup").unlink()
+        order = [6, 3, 5, 1, 0, 7, 2, 4]
+        expected = [None if i == 3 else 40 * (i + 2) for i in order]
+
+        def pss():
+            rows = probe.measure([paths[i] for i in order], self.root)
+            self.assertTrue(all(not row or "translated_overlap_kib" not in row for row in rows))
+            return [row["pss"] if row else None for row in rows]
+
+        self.assertEqual(pss(), expected)
+        with patch("concurrent.futures.ThreadPoolExecutor", side_effect=RuntimeError("thread unavailable")):
+            self.assertEqual(pss(), expected)
+        with patch("concurrent.futures.ThreadPoolExecutor", side_effect=OSError("thread unavailable")):
+            self.assertEqual(pss(), expected)
+        original = probe.rollup
+
+        def replace(*args):
+            row = original(*args)
+            if args[1] == 160:
+                self.process(160, "darlingserver", 1, started=101)
+            return row
+
+        with patch.object(probe, "rollup", replace):
+            self.assertEqual(pss(), [None, *expected[1:]])
+
+    def test_large_group_compares_only_the_shared_pages_of_all_selected_phones(self):
+        names = [f"/東京/{i}" for i in range(8)]
+        for i, name in enumerate(names):
+            pid = 100 + 2 * i
+            self.process(pid, "darlingserver", 1)
+            self.process(pid + 1, "launchd_sim", pid, name)
+            (self.root / str(pid) / "maps").write_bytes(b"")
+            self.mapped(pid + 1, "/data/jitcache/runtime.aot", [0xA0] * 8 + [0xA1] + [0xA0] * i,
+                        offset=i * 4096)
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            rows = probe.measure(names[::-1], self.root)
+            self.assertEqual([row["translated_overlap_kib"] for row in rows], [4] * 8)
+            # Duplicate selectors and probes outside the explicit comparison
+            # must never present a shared memory estimate.
+            for selection, compare in [(names + names[:1], True), (names, False)]:
+                rows = probe.measure(selection, self.root, compare=compare)
+                self.assertEqual([row["pss"] for row in rows], [80] * len(selection))
+                self.assertTrue(all("translated_overlap_kib" not in row for row in rows))
+
     def test_only_shared_resident_offsets_in_the_same_translation_count_once(self):
         for pid in (40, 41, 42, 43, 50, 51):
             (self.root / str(pid) / "maps").write_bytes(b"")

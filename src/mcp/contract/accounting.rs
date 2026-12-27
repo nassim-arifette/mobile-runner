@@ -53,7 +53,11 @@ pub(super) fn summarize(rows: &Value) -> Option<Value> {
         result["common_share_mib"] = json!(total - private);
     }
     // This is a group intersection repeated on the selected rows.
-    for key in ["snapshot_overlap_mib", "translated_overlap_mib"] {
+    for key in [
+        "snapshot_overlap_mib",
+        "translated_overlap_mib",
+        "springboard_overlap_mib",
+    ] {
         if let Some(overlap) = mib(&selected[0].1[key]) {
             if selected.len() > 1 && samples.clone().all(|s| mib(&s[key]) == Some(overlap)) {
                 result[key] = json!(overlap);
@@ -96,27 +100,30 @@ mod tests {
     use crate::mcp::contract::{find, success};
 
     #[test]
-    fn report_one_snapshot_intersection_only_with_consistent_group_evidence() {
-        let row = |target: &str, overlap: Value| {
-            json!({"target":target,"performance":{
-                "state":"ready","snapshot_overlap_mib":overlap,
-                "resident":{"proportional_mib":300}
-            }})
-        };
-        let first = row("A", json!(43.75));
-        let pair = json!([first, row("測定", json!(43.75))]);
-        let summary = summarize(&pair).unwrap();
-        assert_eq!(summary["snapshot_overlap_mib"], 43.75);
-        assert_eq!(summary["proportional_mib"], 600.);
-        for rows in [
-            json!([first]),
-            json!([first, row("B", Value::Null)]),
-            json!([first, row("B", json!(44))]),
+    fn report_one_intersection_only_with_consistent_group_evidence() {
+        for key in [
+            "snapshot_overlap_mib",
+            "translated_overlap_mib",
+            "springboard_overlap_mib",
         ] {
-            assert!(summarize(&rows)
-                .unwrap()
-                .get("snapshot_overlap_mib")
-                .is_none());
+            let row = |target: &str, overlap: Value| {
+                json!({"target":target,"performance":{
+                    "state":"ready",(key):overlap,
+                    "resident":{"proportional_mib":300}
+                }})
+            };
+            let first = row("A", json!(43.75));
+            let pair = json!([first, row("測定", json!(43.75))]);
+            let summary = summarize(&pair).unwrap();
+            assert_eq!(summary[key], 43.75);
+            assert_eq!(summary["proportional_mib"], 600.);
+            for rows in [
+                json!([first]),
+                json!([first, row("B", Value::Null)]),
+                json!([first, row("B", json!(44))]),
+            ] {
+                assert!(summarize(&rows).unwrap().get(key).is_none());
+            }
         }
     }
 

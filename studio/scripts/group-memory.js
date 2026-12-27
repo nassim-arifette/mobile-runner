@@ -63,10 +63,13 @@ function summarizeGroupMemory(samples) {
   const intersection = (key) => samples.length >= 2 && samples.every((s) => s.state === "ready" &&
     Number.isFinite(s[key]) && s[key] === samples[0][key]) ? samples[0][key] : null;
   const overlap = intersection("overlap"), translated = intersection("translated");
+  const springboard = translated === null ? intersection("springboard") : null;
   if (overlap !== null) header.push(perfMibText(overlap) +
     " of Quick Boot pages marked shared at the same offsets on all selected devices. This includes Android and does not measure RAM saved.");
   if (translated !== null) header.push(perfMibText(translated) +
     " of translated code and indexes resident at matching shared offsets across all selected x86Sim devices. App data stays separate.");
+  if (springboard !== null) header.push(perfMibText(springboard) +
+    " of shared code and indexes in SpringBoard only, across all selected x86Sim devices. Full device comparison unavailable.");
   const commit = complete("commit");
   if (commit !== null)
     header.push(perfMibText(commit) + " private commit · Windows tracks this separately from resident RAM.");
@@ -74,7 +77,7 @@ function summarizeGroupMemory(samples) {
     header.push("Linux can merge identical pages within one device. KSM totals include repeated mappings.");
   return {
     text: [...header, ...lines].join("\n"),
-    commit, overlap, translated, ksm: complete("ksm"),
+    commit, overlap, translated, springboard, ksm: complete("ksm"),
     swap: complete("swap"),
     cost: measured === samples.length ? cost : null,
     private: split === samples.length ? exclusive : null,
@@ -113,6 +116,8 @@ function compareGroupMemory(before, after, label = "Before → after install") {
   if (Number.isFinite(before.translated) && Number.isFinite(after.translated))
     lines.push("Shared x86Sim code and index overlap " + change(before.translated, after.translated),
       "The overlap covers all selected devices and does not measure app savings.");
+  if (Number.isFinite(before.springboard) && Number.isFinite(after.springboard))
+    lines.push("Shared x86Sim code and indexes in SpringBoard only " + change(before.springboard, after.springboard));
   if (before.commit !== null && after.commit !== null)
     lines.push("Private commit (separate) " + change(before.commit, after.commit));
   if (before.ksm !== null && after.ksm !== null)

@@ -18,6 +18,15 @@ pub struct Installation {
     optimized: Option<bool>,
 }
 
+fn launcher_switch(name: &str) -> Result<Option<bool>> {
+    match env::var(name).as_deref() {
+        Ok("1") => Ok(Some(true)),
+        Ok("0") => Ok(Some(false)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        _ => anyhow::bail!("{name} must be 0 or 1"),
+    }
+}
+
 impl Installation {
     /// Keep the optimization profile specific to the selected x86Sim launcher.
     /// WSL does not inherit arbitrary Windows environment variables.
@@ -32,12 +41,7 @@ impl Installation {
     }
 
     fn x86sim_profile(&self, session: Option<bool>) -> Result<Command> {
-        let profile = match env::var("X86SIM_MOBILE_RUNNER").as_deref() {
-            Ok("1") => Some(true),
-            Ok("0") => Some(false),
-            Err(env::VarError::NotPresent) => self.optimized,
-            _ => anyhow::bail!("X86SIM_MOBILE_RUNNER must be 0 or 1"),
-        };
+        let profile = launcher_switch("X86SIM_MOBILE_RUNNER")?.or(self.optimized);
         let mut vars = Vec::new();
         if let Some(enabled) = profile {
             vars.push(("X86SIM_MOBILE_RUNNER", if enabled { "1" } else { "0" }));
@@ -46,14 +50,12 @@ impl Installation {
             // In the experimental launcher, daemon substitution can stall
             // SpringBoard before first use or leave FrontBoard unresponsive.
             // Keep the installed iOS services unless the caller opts in.
-            let stub = match env::var("X86SIM_SIMSTUBD").as_deref() {
-                Ok("1") => "1",
-                Err(env::VarError::NotPresent) | Ok("0") => "0",
-                _ => anyhow::bail!("X86SIM_SIMSTUBD must be 0 or 1"),
-            };
-            vars.push(("X86SIM_SIMSTUBD", stub));
+            let stub = launcher_switch("X86SIM_SIMSTUBD")?.unwrap_or(false);
+            vars.push(("X86SIM_SIMSTUBD", if stub { "1" } else { "0" }));
         }
         if session == Some(true) {
+            let dense = launcher_switch("MOBILE_X86SIM_DENSITY")?.unwrap_or(false);
+            vars.push(("MOBILE_X86SIM_DENSITY", if dense { "1" } else { "0" }));
             // Charge early readahead to the same scope as the phone so the
             // launcher's post-boot reclaim also covers the prefetched files.
             // MemoryHigh is a soft target. Keep the existing hard limit.
@@ -310,25 +312,30 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(settings(&low), expected);
         assert!(settings(&regular).is_empty());
-        let stub = |cmd: &Command| {
+        let switch = |cmd: &Command, name: &str| {
             #[cfg(windows)]
-            let value = cmd
-                .get_args()
-                .find_map(|s| s.to_str()?.strip_prefix("X86SIM_SIMSTUBD="));
-            #[cfg(not(windows))]
-            let value = cmd.get_envs().find_map(|(k, v)| {
-                if k == "X86SIM_SIMSTUBD" {
-                    v?.to_str()
-                } else {
-                    None
-                }
+            let value = cmd.get_args().find_map(|s| {
+                let (key, value) = s.to_str()?.split_once('=')?;
+                (key == name).then_some(value)
             });
+            #[cfg(not(windows))]
+            let value = cmd
+                .get_envs()
+                .find_map(|(k, v)| if k == name { v?.to_str() } else { None });
             value.map(str::to_owned)
         };
         let expected = Some(env::var("X86SIM_SIMSTUBD").unwrap_or_else(|_| "0".into()));
-        assert_eq!(stub(&low), expected);
-        assert_eq!(stub(&install.x86sim_session_command(false)?), expected);
-        assert_eq!(stub(&regular), None);
+        let standard = install.x86sim_session_command(false)?;
+        assert_eq!(switch(&low, "X86SIM_SIMSTUBD"), expected);
+        assert_eq!(switch(&standard, "X86SIM_SIMSTUBD"), expected);
+        assert_eq!(switch(&regular, "X86SIM_SIMSTUBD"), None);
+        let density = "MOBILE_X86SIM_DENSITY";
+        assert_eq!(
+            switch(&low, density),
+            Some(env::var(density).unwrap_or_else(|_| "0".into()))
+        );
+        assert_eq!(switch(&standard, density), None);
+        assert_eq!(switch(&regular, density), None);
         #[cfg(windows)]
         {
             let args: Vec<_> = low.get_args().collect();

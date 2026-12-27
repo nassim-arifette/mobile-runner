@@ -267,6 +267,55 @@ class PhoneMemory(unittest.TestCase):
             self.assertEqual([row["pss"] for row in rows], [160, 80])
             self.assertTrue(all("translated_overlap_kib" not in row for row in rows))
 
+    def add_springboards(self):
+        for pid, parent in ((45, 42), (52, 51)):
+            self.process(pid, "SpringBoard", parent)
+            self.mapped(pid, "/cache/Équipe λ/jc-1/shared.aot", [0xA0, 0xA0, 0xA1, 0x80])
+        return [self.path, "/other"]
+
+    def test_springboard_intersection_only_with_a_complete_stable_selection(self):
+        paths = self.add_springboards()
+        # Missing maps on unrelated processes prevent a full comparison.
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            rows = probe.measure(paths, self.root)
+            self.assertTrue(all("translated_overlap_kib" not in row for row in rows))
+            self.assertEqual([r.get("springboard_overlap_kib") for r in rows], [8, 8])
+            for group in ([self.path], [self.path, self.path], [*paths, "/absent"]):
+                rows = probe.measure(group, self.root)
+                self.assertTrue(all(not r or "springboard_overlap_kib" not in r for r in rows))
+            rows = probe.measure(paths, self.root, compare=False)
+            self.assertTrue(all("springboard_overlap_kib" not in r for r in rows))
+            self.mapped(52, "/cache/Équipe λ/jc-1/shared.aot", [0xA1])
+            rows = probe.measure(paths, self.root)
+            self.assertEqual([r.get("springboard_overlap_kib") for r in rows], [0, 0])
+            self.process(53, "SpringBoard", 51)
+            rows = probe.measure(paths, self.root)
+            self.assertTrue(all("springboard_overlap_kib" not in r for r in rows))
+
+    def test_full_translation_takes_precedence_over_the_springboard_subset(self):
+        paths = self.add_springboards()
+        for pid in (40, 41, 42, 43, 50, 51):
+            self.mapped(pid, "/cache/Équipe λ/jc-1/shared.aot", [0xA0], offset=16384)
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            rows = probe.measure(paths, self.root)
+        self.assertEqual([r.get("translated_overlap_kib") for r in rows], [12, 12])
+        self.assertTrue(all("springboard_overlap_kib" not in r for r in rows))
+
+    def test_restarted_springboard_omits_the_entire_comparison(self):
+        paths = self.add_springboards()
+        original = probe.resident_offsets
+
+        def restart(proc, *args):
+            original(proc, *args)
+            if proc.name == "52":
+                self.process(45, "SpringBoard", 42, started=31)
+
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True), \
+                patch.object(probe, "resident_offsets", restart):
+            rows = probe.measure(paths, self.root)
+            self.assertEqual([r["pss"] for r in rows], [200, 120])
+            self.assertTrue(all("springboard_overlap_kib" not in r for r in rows))
+
     def test_exact_unicode_marker_multiple_guests_no_helper_or_path_disclosure(self):
         self.assertEqual(probe.measure(["/other", self.path, "/cache"], self.root), [
             dict(processes=2, pss=80, private=48, shared=64),

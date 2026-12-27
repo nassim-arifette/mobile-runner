@@ -46,6 +46,37 @@ To compare with standard routing, stop the test phone, use
 `X86SIM_MOBILE_RUNNER=0` and start it again. Changing this variable
 does not change a running guest.
 
+## A density preset for small foreground apps
+
+For a dedicated simulator group using 0.22.0, start a new Mobile Runner
+process with the following options. Start with one phone and an empty
+test account. The same variables can be set on the Windows process
+that starts Studio. The runner passes the preset into WSL.
+
+```bash
+export MOBILE_X86SIM_LOW_RAM=1 MOBILE_X86SIM_DENSITY=1
+export MOBILE_X86SIM_SHARED_MCP=1
+mobile-runner studio
+```
+
+The [low-memory launcher](../../src/linux_engine/low_ram.sh) applies
+these settings only to new low-memory sessions. It requests a 24 Hz
+display, shorter idle lifetimes for background apps and services, more
+frequent release of cold file pages and sharing of prepared translations.
+It turns off live translation recording and large translation pages,
+reduces system logging, limits assistantd to dictation and excludes
+`com.apple.corespeechd` and `com.apple.campo`. Existing Linux overrides,
+including an explicitly empty `A64_DROP`, take precedence.
+
+These choices can change background execution, speech features,
+diagnostics and animation timing. Keep the preset off for fidelity
+tests, translation training and comparisons with a standard simulator.
+Set `MOBILE_X86SIM_DENSITY=0` or unset it before restarting Mobile Runner
+to go back to the normal low-memory settings. The preset leaves device
+models, data, host limits, admission estimates and cache maintenance
+unchanged. You can configure a shared memory limit and maintenance
+separately. See the [measured group sizes](../../PERFORMANCE.md).
+
 ## A shared limit for a test group
 
 On a Linux host or WSL 2 distribution with a working user systemd

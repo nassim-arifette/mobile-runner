@@ -158,6 +158,17 @@ impl PageMetrics {
     }
 }
 
+/// A group comparison always covers every selected phone. Keep its process
+/// scope explicit so a client cannot sum or confuse two different readings.
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+enum Translation {
+    #[serde(rename = "translated_overlap_mib")]
+    WholeGuest(f64),
+    #[serde(rename = "springboard_overlap_mib")]
+    SpringBoard(f64),
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct Reading {
     state: &'static str,
@@ -174,8 +185,8 @@ pub(crate) struct Reading {
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_overlap_mib: Option<f64>,
     #[cfg(any(windows, target_os = "linux"))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    translated_overlap_mib: Option<f64>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    translation: Option<Translation>,
     gpu_helper_mib: Option<f64>,
     gpu_shared_by: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,7 +207,7 @@ impl Reading {
             #[cfg(windows)]
             snapshot_overlap_mib: None,
             #[cfg(any(windows, target_os = "linux"))]
-            translated_overlap_mib: None,
+            translation: None,
             gpu_helper_mib: None,
             gpu_shared_by: None,
             gpu_buffers: None,

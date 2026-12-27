@@ -47,6 +47,7 @@ function perfReading(data) {
     commit: num(data.private_commit_mib),
     overlap: num(data.snapshot_overlap_mib),
     translated: num(data.translated_overlap_mib),
+    springboard: num(data.springboard_overlap_mib),
     ksm: num(data.ksm_mapped_mib),
     swap: num(data.swap_pss_mib),
     gpu: num(data.gpu_helper_mib),

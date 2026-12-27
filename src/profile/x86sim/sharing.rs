@@ -1,7 +1,7 @@
 //! Add a resident breakdown for explicitly selected phones. The path is an
 //! identity marker, never a path for the profiler to open or send to Studio.
 use super::{Batch, Reading};
-use crate::profile::Source;
+use crate::profile::{Source, Translation};
 
 impl Batch {
     pub(in crate::profile) fn complete(&mut self, sources: &[&Source], readings: &mut [Reading]) {
@@ -86,7 +86,7 @@ impl Batch {
             if reading.resident.is_some() {
                 self.readings.insert(phone.name.clone(), reading.clone());
                 // Never cache a group intersection in a per-phone sample.
-                reading.translated_overlap_mib = translated;
+                reading.translation = translated;
             }
         }
     }
@@ -120,17 +120,24 @@ struct Rollup {
     merge_any: Option<usize>,
     swap_pss: Option<u64>,
     translated_overlap_kib: Option<u64>,
+    springboard_overlap_kib: Option<u64>,
 }
 
-fn common_translation(rows: &[Option<Rollup>]) -> Option<f64> {
-    let value = rows.first()?.as_ref()?.translated_overlap_kib?;
-    (rows.len() >= 2
-        && rows.iter().all(|row| {
-            row.as_ref().is_some_and(|r| {
-                r.translated_overlap_kib == Some(value) && r.valid() && value <= r.shared
-            })
-        }))
-    .then_some(value as f64 / 1024.)
+fn common_translation(rows: &[Option<Rollup>]) -> Option<Translation> {
+    let get = |row: &Option<Rollup>| {
+        let r = row.as_ref().filter(|r| r.valid())?;
+        match (r.translated_overlap_kib, r.springboard_overlap_kib) {
+            (Some(kib), None) if kib <= r.shared => {
+                Some(Translation::WholeGuest(kib as f64 / 1024.))
+            }
+            (None, Some(kib)) if kib <= r.shared => {
+                Some(Translation::SpringBoard(kib as f64 / 1024.))
+            }
+            _ => None,
+        }
+    };
+    let value = get(rows.first()?)?;
+    (rows.len() >= 2 && rows.iter().skip(1).all(|r| get(r) == Some(value))).then_some(value)
 }
 
 impl Rollup {
@@ -192,6 +199,7 @@ mod tests {
                 merge_any: None,
                 swap_pss: None,
                 translated_overlap_kib: Some(overlap),
+                springboard_overlap_kib: None,
             })
         };
         batch.complete_with(&[&a, &b], &mut pair, |paths, compare| {
@@ -200,14 +208,17 @@ mod tests {
             Some(vec![row(512), row(512)])
         });
         for reading in &pair {
-            assert_eq!(reading.translated_overlap_mib, Some(0.5));
+            assert_eq!(reading.translation, Some(Translation::WholeGuest(0.5)));
+            let result = serde_json::to_value(reading).unwrap();
+            assert_eq!(result["translated_overlap_mib"], 0.5);
+            assert!(result.get("springboard_overlap_mib").is_none());
             assert_eq!(reading.memory_mib, Some(1.));
         }
         assert_eq!(pair[0].gpu_helper_mib, Some(5.));
 
         let mut one = [batch.read("Équipe")];
         batch.complete_with(&[&a], &mut one, |_, _| unreachable!());
-        assert_eq!(one[0].translated_overlap_mib, None);
+        assert_eq!(one[0].translation, None);
         assert!(one[0].resident.is_some());
 
         let mut again = [batch.read("東京"), batch.read("Équipe")];
@@ -216,12 +227,14 @@ mod tests {
             assert_eq!(paths, ["/lab/two", "/lab/one"]);
             Some(vec![row(0), row(0)])
         });
-        assert!(again.iter().all(|r| r.translated_overlap_mib == Some(0.)));
+        assert!(again
+            .iter()
+            .all(|r| r.translation == Some(Translation::WholeGuest(0.))));
 
         for rows in [None, Some(vec![row(4)]), Some(vec![row(4), None])] {
             let mut partial = [batch.read("Équipe"), batch.read("東京")];
             batch.complete_with(&[&a, &b], &mut partial, |_, _| rows);
-            assert!(partial.iter().all(|r| r.translated_overlap_mib.is_none()));
+            assert!(partial.iter().all(|r| r.translation.is_none()));
             assert!(partial.iter().all(|r| r.memory_mib == Some(1.)));
         }
     }
@@ -238,12 +251,40 @@ mod tests {
                 merge_any: None,
                 swap_pss: None,
                 translated_overlap_kib: value,
+                springboard_overlap_kib: None,
             })
         };
         assert_eq!(
             common_translation(&[row(Some(512)), row(Some(512))]),
-            Some(0.5)
+            Some(Translation::WholeGuest(0.5))
         );
+        let springboard = |kib| {
+            let mut r = row(None)?;
+            r.springboard_overlap_kib = Some(kib);
+            Some(r)
+        };
+        let shared = common_translation(&[springboard(512), springboard(512)]);
+        assert_eq!(shared, Some(Translation::SpringBoard(0.5)));
+        let mut reading = Reading::empty("ready");
+        reading.translation = shared;
+        let result = serde_json::to_value(reading).unwrap();
+        assert_eq!(result["springboard_overlap_mib"], 0.5);
+        assert!(result.get("translated_overlap_mib").is_none());
+        assert_eq!(
+            common_translation(&[springboard(512), row(Some(512))]),
+            None
+        );
+        assert_eq!(
+            common_translation(&[springboard(512), springboard(128)]),
+            None
+        );
+        assert_eq!(
+            common_translation(&[springboard(4096), springboard(4096)]),
+            None
+        );
+        let mut both = springboard(512).unwrap();
+        both.translated_overlap_kib = Some(512);
+        assert_eq!(common_translation(&[springboard(512), Some(both)]), None);
         assert_eq!(common_translation(&[row(Some(512)), None]), None);
         assert_eq!(common_translation(&[row(Some(512)), row(Some(128))]), None);
         assert_eq!(
@@ -267,6 +308,7 @@ mod tests {
                 merge_any: None,
                 swap_pss: None,
                 translated_overlap_kib: None,
+                springboard_overlap_kib: None,
             }
             .apply(&mut reading);
             assert!(reading.resident.is_none());
@@ -281,6 +323,7 @@ mod tests {
             merge_any: Some(1),
             swap_pss: Some(3072),
             translated_overlap_kib: None,
+            springboard_overlap_kib: None,
         }
         .apply(&mut reading);
         let details = reading.resident.unwrap();

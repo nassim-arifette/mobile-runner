@@ -239,12 +239,12 @@ def resident_offsets(proc, areas, shared, offsets, deadline):
                 count -= pages
 
 
-def translated_overlap(root, identities, members):
+def translated_overlap(root, identities, members, *, seconds=2):
     """Compare file offsets once per phone, or omit on incomplete coverage."""
     try:
         if sys.byteorder != "little" or os.sysconf("SC_PAGE_SIZE") != 4096:
             return None
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + seconds
         groups, shared = [], None
         for pids in members:
             group, used = {}, set()
@@ -271,7 +271,9 @@ def translated_overlap(root, identities, members):
                 if regions != translated_regions(proc) or identity(proc) != identities[pid]:
                     return None
             common = pages.blocks
-        return sum(map(popcount, common.values())) * 4 if common is not None else None
+        if common is None or time.monotonic() >= deadline:
+            return None
+        return sum(map(popcount, common.values())) * 4
     except (OSError, KeyError, ValueError, OverflowError, AttributeError):
         return None
 
@@ -300,24 +302,59 @@ def phone_rollups(root, identities, children, servers, markers):
     return list(map(sample, markers))
 
 
+def springboards(snapshot, markers):
+    """Match one SpringBoard directly under each unambiguous guest launcher."""
+    identities, children, servers = snapshot
+    uses = Counter(server[0] for server in servers.values())
+    result = []
+    for marker in markers:
+        server = servers.get(marker)
+        if not server or uses[server[0]] != 1:
+            return None
+        candidates = [p for p in children[server[2]] if identities[p][0] == b"SpringBoard"]
+        if len(candidates) != 1:
+            return None
+        pid = candidates[0]
+        result.append((server, pid, identities[pid]))
+    return result
+
+
+def springboard_overlap(root, markers, before, after):
+    """A separate comparison for groups with volatile background processes."""
+    group = springboards(before, markers)
+    if not group or group != springboards(after, markers):
+        return None
+    subset = [{pid} for _, pid, _ in group]
+    amount = translated_overlap(root, after[0], subset, seconds=0.5)
+    if amount is not None and group == springboards(guests(root), markers):
+        return amount
+    return None
+
+
 def measure(paths, root, *, compare=True):
-    identities, children, servers = guests(root)
+    before = guests(root)
+    identities, children, servers = before
     markers = [b"/Volumes/SystemRoot" + p.encode() + b"/data/var/run/launchd_bootstrap.plist" for p in paths]
     samples = phone_rollups(root, identities, children, servers, markers)
     result = [row for row, _ in samples]
     members = [group for _, group in samples]
-    overlap = None
-    if compare and len(result) >= 2 and len(set(markers)) == len(result) and all(result):
-        overlap = translated_overlap(root, identities, members)
+    selection = compare and len(result) >= 2 and len(set(markers)) == len(result) and all(result)
+    overlap = translated_overlap(root, identities, members) if selection else None
     # Reject a replacement, a reused PID or a phone that disappeared mid-sample.
-    current, children_after, after = guests(root)
-    result = [row if after.get(marker) == servers.get(marker) else None
+    after = guests(root)
+    current, children_after, servers_after = after
+    result = [row if servers_after.get(marker) == servers.get(marker) else None
               for marker, row in zip(markers, result)]
     if overlap is not None and all(result) and all(
             current.get(pid) == identities[pid] and set(children[pid]) == set(children_after[pid])
             for group in members for pid in group):
         for row in result:
             row["translated_overlap_kib"] = overlap
+    elif selection and all(result):
+        partial = springboard_overlap(root, markers, before, after)
+        if partial is not None:
+            for row in result:
+                row["springboard_overlap_kib"] = partial
     return result
 
 

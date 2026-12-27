@@ -436,6 +436,29 @@ test("Translated code is a single group overlap and needs agreement from every i
   }
 });
 
+test("SpringBoard-only evidence is kept separate from full guest sharing", async () => {
+  const members = ["iPhone λ", "iPhone 東京"].map((target, i) =>
+    ({ target, engine: "x86Sim", session: i + 1 }));
+  let second = 13;
+  const ui = await studio(0, () => Response.json(members.map((row, i) => ({
+    ...row, performance: {
+      state: "ready", memory_kind: "pss", memory_mib: 250,
+      springboard_overlap_mib: i ? second : 13,
+    },
+  }))), devices, members);
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  await $("groupMeasure").onclick();
+  const text = $("groupReadings").textContent;
+  assert.match(text, /13 MiB of shared code and indexes in SpringBoard only/);
+  assert.match(text, /500 MiB estimated/);
+  assert.doesNotMatch(text, /26 MiB|of translated code and indexes/);
+  for (second of [null, 14, -1]) {
+    await $("groupMeasure").onclick();
+    assert.doesNotMatch($("groupReadings").textContent, /SpringBoard/);
+  }
+});
+
 test("GPU helpers are apportioned across all users, including unselected phones", async () => {
   const members = ["iPhone A", "iPhone B", "iPhone C"].map((target, i) =>
     ({ target, engine: "x86Sim", session: i + 1 }));

@@ -70,6 +70,32 @@ done
 echo 0.20.0 > "$app/usr/share/x86sim/VERSION"
 if bash "$compat/stage.sh" "$app" "$tmp/custom" "$tmp/unsupported" 2>"$tmp/error"; then exit 1; fi
 test ! -e "$tmp/unsupported"
+# Only the low-memory launcher interprets this opt-in. Use an empty
+# environment so the user's launcher settings cannot affect the checks.
+low="$(dirname "$0")/../src/linux_engine/low_ram.sh"
+session_env() {
+    env -i PATH=/usr/bin:/bin X86SIM_KSM=0 "$@" /bin/sh "$low" /usr/bin/env
+}
+for flag in '' MOBILE_X86SIM_DENSITY=0; do
+    session_env ${flag:+"$flag"} >"$tmp/session"
+    if grep -Eq '^(X86SIM_JETSAM_|A64_DROP=|X86SIM_OS_LOG=|SIMFB_HZ=)' "$tmp/session"; then exit 1; fi
+done
+session_env MOBILE_X86SIM_DENSITY=1 >"$tmp/session"
+for item in X86SIM_JETSAM_IDLE=15 X86SIM_JETSAM_IDLE_HOT=90 X86SIM_JETSAM_DIRTY_IDLE=45 \
+    X86SIM_JETSAM_UISVC=20 X86SIM_JETSAM_APP=20 X86SIM_JETSAM_LAST=30 \
+    X86SIM_OS_LOG=off SIMFB_HZ=24 X86SIM_A64_FILETRIM=12 X86SIM_A64_FILETRIM_SETTLE=64 \
+    X86SIM_A64_AOT_HUGE=0 X86SIM_A64_AOT_LIVE=0 X86SIM_A64_AOT_SHARE=1 \
+    A64_GLIBC_TUNABLES_EXTRA=glibc.malloc.mmap_threshold=262144 \
+    X86SIM_ASSISTANTD=dictation 'A64_DROP=com.apple.corespeechd com.apple.campo'; do
+    grep -Fxq "$item" "$tmp/session"
+done
+if grep -Eq '^(X86SIM_MOBILE_RUNNER_DEFER_UPKEEP|X86SIM_AOT_AUTOUPDATE|X86SIM_APP_AOT|X86SIM_MEM_MAX)=' "$tmp/session"; then exit 1; fi
+session_env MOBILE_X86SIM_DENSITY=1 A64_DROP= X86SIM_OS_LOG=on SIMFB_HZ=60 \
+    X86SIM_JETSAM_IDLE_HOT=600 'A64_GLIBC_TUNABLES_EXTRA=literal λ $HOME' >"$tmp/session"
+for item in A64_DROP= X86SIM_OS_LOG=on SIMFB_HZ=60 X86SIM_JETSAM_IDLE_HOT=600 'A64_GLIBC_TUNABLES_EXTRA=literal λ $HOME'; do
+    grep -Fxq "$item" "$tmp/session"
+done
+
 # Exercise the systemd boundary without requiring systemd in CI.
 mkdir "$tmp/commands"
 cat > "$tmp/commands/systemd-run" <<'SCRIPT'

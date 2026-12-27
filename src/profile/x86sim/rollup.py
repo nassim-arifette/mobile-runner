@@ -156,34 +156,34 @@ popcount = getattr(int, "bit_count", lambda bits: bin(bits).count("1"))
 
 
 class ResidentPages:
-    """One flag byte per file page, sparse across files and large offsets."""
+    """A sparse union per phone, restricted to pages still common to all."""
 
-    def __init__(self):
+    def __init__(self, pending=None):
         self.blocks = {}
         self.count = 0
+        # The first phone must scan everything. Each subsequent phone
+        # consumes the previous intersection, which can only shrink. Once
+        # all candidates in a block are seen, skip its other readers.
+        self.pending = pending
 
-    def add(self, key, block, offset, entries):
-        # OR counts a page only once across readers in one phone. Each flag
-        # byte has one or zero bits set, so a population count totals pages.
+    def add(self, index, offset, entries):
         flags = entries[7::8].translate(RESIDENT)
         bits = int.from_bytes(flags, "little") << (offset * 8)
         if not bits:
             return
-        index = key, block
         previous = self.blocks.get(index, 0)
-        self.count += popcount(bits & ~previous)
-        self.blocks[index] = previous | bits
-        if self.count > 131072 or len(self.blocks) > 1024:
-            raise ValueError()
-
-    def intersect(self, other):
-        for key in list(self.blocks):
-            common = self.blocks[key] & other.blocks.get(key, 0)
-            if common:
-                self.blocks[key] = common
-            else:
-                del self.blocks[key]
-        self.count = sum(map(popcount, self.blocks.values()))
+        if self.pending is None:
+            bits &= ~previous
+        else:
+            missing = self.pending[index]
+            bits &= missing
+            if bits:
+                self.pending[index] = missing ^ bits
+        if bits:
+            self.blocks[index] = previous | bits
+            self.count += popcount(bits)
+            if self.count > 131072 or len(self.blocks) > 1024:
+                raise ValueError()
 
 
 def resident_offsets(proc, areas, shared, offsets, deadline):
@@ -193,16 +193,25 @@ def resident_offsets(proc, areas, shared, offsets, deadline):
                 continue
             if count > 1048576:
                 raise ValueError()
-            table.seek((address // 4096) * 8)
+            position = (address // 4096) * 8
+            seek = True
             while count:
                 if time.monotonic() >= deadline:
                     raise TimeoutError()
                 block, offset = divmod(file_page, BLOCK)
                 pages = min(count, BLOCK - offset)
-                data = table.read(pages * 8)
-                if len(data) != pages * 8:
-                    raise ValueError()
-                offsets.add(key, block, offset, data)
+                index = key, block
+                if offsets.pending is None or offsets.pending.get(index):
+                    if seek:
+                        table.seek(position)
+                        seek = False
+                    data = table.read(pages * 8)
+                    if len(data) != pages * 8:
+                        raise ValueError()
+                    offsets.add(index, offset, data)
+                else:
+                    seek = True
+                position += pages * 8
                 file_page += pages
                 count -= pages
 
@@ -230,7 +239,7 @@ def translated_overlap(root, identities, members):
             groups.append(group)
         common = None
         for group in groups:
-            pages = ResidentPages()
+            pages = ResidentPages(common)
             for pid, regions in group.items():
                 proc = root / str(pid)
                 if identity(proc) != identities[pid]:
@@ -238,11 +247,8 @@ def translated_overlap(root, identities, members):
                 resident_offsets(proc, regions, shared, pages, deadline)
                 if regions != translated_regions(proc) or identity(proc) != identities[pid]:
                     return None
-            if common is None:
-                common = pages
-            else:
-                common.intersect(pages)
-        return common.count * 4 if common is not None else None
+            common = pages.blocks
+        return sum(map(popcount, common.values())) * 4 if common is not None else None
     except (OSError, KeyError, ValueError, OverflowError, AttributeError):
         return None
 

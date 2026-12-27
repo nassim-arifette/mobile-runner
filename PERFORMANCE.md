@@ -947,8 +947,8 @@ allocate the space before the first block.
 
 #### Cost of the comparison
 
-The previous probe allocated a Python tuple for every distinct resident
-page. The new one combines flags in blocks and only keeps the intersection
+The first probe allocated a Python tuple for every distinct resident
+page. The version in `1c2ed9b` combines flags in blocks and keeps the intersection
 across phones. These are measurements of the **counter** with artificial
 proc files on Windows, Python 3.12.16. They exclude the guest, Python
 startup and WSL. Each phone had two readers, with distinct virtual
@@ -970,12 +970,40 @@ copy of the earlier probe.
 ```sh
 mkdir -p target
 git show 279e7a9:src/profile/x86sim/rollup.py > target/before-rollup.py
-for file in target/before-rollup.py src/profile/x86sim/rollup.py \
-            src/profile/x86sim/rollup.py target/before-rollup.py
+git show 1c2ed9b:src/profile/x86sim/rollup.py > target/block-rollup.py
+for file in target/before-rollup.py target/block-rollup.py \
+            target/block-rollup.py target/before-rollup.py
 do
   python3 -I -B tests/benchmark_x86sim_rollup.py "$file"
 done
 ```
+
+#### Skipping blocks that are already accounted for
+
+With many readers on a phone, comparing every mapping can reread the
+same offsets. Each additional phone now consumes a list of the offsets
+still common to all previous phones. Readers only need to examine blocks
+with at least one outstanding candidate. The probe still verifies file
+mappings and process identity, even when it skips a block. It retains
+at most 131,072 offsets in 1,024 sparse blocks. The comparison can
+finish with fewer reads on large and repetitive mappings.
+
+The same Windows protocol with **16 readers per phone** compared
+`1c2ed9b` with this change in A, B, B, A order. Each result is the
+median of 18 timed calls. Both versions produced the same intersection.
+The warm-up and tracing passes run outside the production time limit.
+
+| Profiles | Pages per reader | Common offsets | Before | After | Peak allocations before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 8,192 | 16 MiB | 37.62 ms | 41.93 ms | 98 KiB | 97 KiB |
+| 2 | 65,536 | 128 MiB | 60.30 ms | 54.07 ms | 220 KiB | 220 KiB |
+| 8 | 65,536 | 128 MiB | 242.59 ms | 161.61 ms | 662 KiB | 593 KiB |
+
+The largest case was 33% faster, while the smallest was 11% slower.
+These timings cover the Python comparison alone. Real groups also pay
+for reading process statistics and can exceed the two-second comparison
+window. Add `--readers 16` to the benchmark and use `1c2ed9b` as the
+baseline to repeat this comparison.
 
 ### A smaller translation cache for a test runtime
 

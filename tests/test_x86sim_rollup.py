@@ -1,5 +1,6 @@
 """Verify WSL measurements against a small synthetic proc filesystem."""
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -119,6 +120,45 @@ class PhoneMemory(unittest.TestCase):
                 self.assertGreater(len(common), 0)
                 for order in (groups[:count], groups[:count][::-1]):
                     self.assertEqual(probe.translated_overlap(self.root, identities, order), len(common) * 4)
+
+    def test_skip_resolved_blocks_and_resume_at_the_next_file_offset(self):
+        cache = "/data/jitcache/runtime.aot"
+        block = probe.BLOCK
+        # The second phone resolves only the middle block in its first
+        # reader. The next reader must skip that block and seek past it.
+        self.process(52, "App (λ)", 51)
+        self.process(53, "App (東京)", 51)
+        ids = {pid: probe.identity(self.root / str(pid)) for pid in (42, 51, 52, 53)}
+        flags = [0] * (2 * block + 5)
+        for i in (0, block + 1, 2 * block + 4):
+            flags[i] = 0xA0
+        self.mapped(42, cache, flags)
+        self.mapped(51, cache, [0xA0], offset=(block + 1) * 4096)
+        self.mapped(52, cache, flags)
+        self.mapped(53, cache, flags)
+        groups = [[42], [51, 52, 53]]
+        reads = []
+        original = Path.open
+
+        class TrackReads(io.BytesIO):
+            def read(self, size):
+                reads.append((self.tell(), size))
+                return super().read(size)
+
+        def tracked(path, *args, **kwargs):
+            if path.name == "pagemap" and path.parent.name in {"52", "53"}:
+                with original(path, *args, **kwargs) as src:
+                    return TrackReads(src.read())
+            return original(path, *args, **kwargs)
+
+        with patch.object(probe.os, "sysconf", return_value=4096, create=True):
+            with patch.object(Path, "open", tracked):
+                self.assertEqual(probe.translated_overlap(self.root, ids, groups), 12)
+            self.assertEqual(reads, [(9 * 8, block * 8), ((9 + 2 * block) * 8, 5 * 8)])
+            # A failed read of a required block must still omit the metric.
+            with (self.root / "52" / "pagemap").open("r+b") as table:
+                table.truncate((9 + 2 * block + 4) * 8)
+            self.assertIsNone(probe.translated_overlap(self.root, ids, groups))
 
     def test_overlap_limits_do_not_return_partial_results(self):
         cache = "/data/jitcache/code.aot.map"

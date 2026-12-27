@@ -353,30 +353,22 @@ jobs:
             export ANDROID_USER_HOME="$HOME/.android"
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-            export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_GPU=swiftshader
-            # Leave RAM for CoreSimulator and give adbd and the UI reader
-            # separate virtual CPUs when the Android 10 snapshot resumes.
-            export MOBILE_ANDROID_RAM_MB=1024 MOBILE_ANDROID_CORES=2 MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
-            export MOBILE_ANDROID_LCD_SCALE=0.3 MOBILE_ANDROID_VULKAN=0 LP_NUM_THREADS=1
+            # The template and its disposable copy share one set of compact
+            # launch options to keep the SDK from raising guest RAM to 2 GiB.
+            export MOBILE_ANDROID_ACCEL=on MOBILE_ANDROID_BOOT_TIMEOUT_SECS=600
             export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-pair.log"
             trap 'tail -100 "$MOBILE_ANDROID_LOG" || true' ERR
             # Only the disposable AVD created in this CI job is writable.
             # Keep CoreSimulator booted after installing WebDriverAgent.
             # Start XCTest before restoring the read-only Android copy.
             # Both guests must pass the same concurrent counter matrix.
-            export MOBILE_ANDROID_QUICKBOOT=1 MOBILE_IDLE_PAUSE_SECS=0 IOS_TEST_FIRST=1
+            export MOBILE_IDLE_PAUSE_SECS=0 IOS_TEST_FIRST=1
             export MOBILE_ANDROID_ADB_TIMEOUT_SECS=120
-            cat >"$RUNNER_TEMP/prepare-android.json" <<'JSON'
-          [
-            {"name":"start_android","arguments":{"avd":"MobileRunner","read_only":false}},
-            {"name":"install","arguments":{"path":"artifacts/mobile-runner-ui.apk"}},
-            {"name":"install","arguments":{"path":"artifacts/counter.apk"}},
-            {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
-            {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":120000}},
-            {"name":"stop","arguments":{}}
-          ]
-          JSON
-            target/release/mobile-runner run "$RUNNER_TEMP/prepare-android.json"
+            target/release/mobile-runner run tests/android-pair-template.json
+            # A Quick Boot image with mismatched SDK and QEMU RAM is unsafe to reuse.
+            snapshot="$ANDROID_AVD_HOME/MobileRunner.avd/snapshots/default_boot"
+            grep -Eq '^hw\.ramSize[[:space:]]*=[[:space:]]*1024[[:space:]]*$' "$snapshot/hardware.ini"
+            test -s "$snapshot/snapshot.pb"
             tail -15 "$MOBILE_ANDROID_LOG"
             # Keep one UiAutomation session open on the disposable copy.
             # Launching uiautomator for every read can stall under XCTest.

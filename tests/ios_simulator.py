@@ -36,6 +36,15 @@ def choose_phone(binary, env):
                                       s["device"].startswith("iPhone SE")))
 
 
+def android_template():
+    """Use the same compact launch settings when saving and restoring the test AVD."""
+    seed = Path(__file__).with_name("android-pair-template.json")
+    first = json.loads(seed.read_bytes())[0]
+    if first["name"] != "start_android" or first["arguments"]["read_only"] is not False:
+        raise ValueError("The Android template must start a writable test AVD")
+    return first["arguments"]
+
+
 def counter_steps(app, apk, udid, ios_first=False, prepared=False):
     scenario = Path(__file__).resolve().parents[1] / "examples/pair-counter.json"
     steps = [(s["name"], s["arguments"]) for s in json.loads(scenario.read_text())]
@@ -51,6 +60,10 @@ def counter_steps(app, apk, udid, ios_first=False, prepared=False):
             android = [("start_android", {"target": "android", "avd": steps[0][1]["avd"],
                                           "read_only": True})]
             if prepared:
+                template = android_template()
+                if template["avd"] != steps[0][1]["avd"]:
+                    raise ValueError("The pair and its prepared Android template must name the same AVD")
+                android[0][1]["options"] = template["options"]
                 # The template already contains the APK. Launch once per
                 # session, including when Quick Boot falls back to a cold boot.
                 launch, = (s["arguments"] for s in matrix["steps"] if s["name"] == "launch")
@@ -182,7 +195,11 @@ def exercise(binary, env, udid, app, apk=None, device=None):
             sessions = {r["target"]: r["session"] for r in replies[0]["results"]}
         assert sessions.keys() == {"android", "ios"} and sessions["android"]["owned"], sessions
         if (ios_first or prepared) and env.get("MOBILE_ANDROID_UI_APK") not in (None, "", "0"):
-            assert sessions["android"]["info"]["ui_reader"] == "instrumentation", sessions["android"]
+            info = sessions["android"]["info"]
+            assert info["ui_reader"] == "instrumentation", info
+            startup = info["ui_reader_startup"]
+            assert startup["socket_probes"] >= 1 and startup["elapsed_ms"] >= 0, startup
+            print("Android reader", startup, flush=True)
         session = sessions["ios"]
         matrix = next(replies[i] for i, (name, _) in enumerate(steps) if name == "run_matrix")
         pages = {r["target"]: r["snapshot"] for r in matrix["results"]}

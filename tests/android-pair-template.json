@@ -1,0 +1,11 @@
+[
+  {"name":"start_android","arguments":{
+    "avd":"MobileRunner","read_only":false,
+    "options":{"compact":true,"quick_boot":true,"memory_mb":1024,"gpu":"swiftshader","cores":2,"scale":0.3,"vulkan":"0"}
+  }},
+  {"name":"install","arguments":{"path":"artifacts/mobile-runner-ui.apk"}},
+  {"name":"install","arguments":{"path":"artifacts/counter.apk"}},
+  {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
+  {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":120000}},
+  {"name":"stop","arguments":{}}
+]

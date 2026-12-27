@@ -1,7 +1,12 @@
 // The tab scheduler in previews.js budgets concurrent requests. Each card
 // owns its frame tag, adaptive delay and at most one displayed object URL.
+function farmThumbnail(target) {
+  return Number($("fps").value) === FARM_REFRESH && cards.size > 1 && target !== currentTarget();
+}
+
 async function fetchCardPreview(c, view, previous) {
   const { el, target } = c;
+  const thumbnail = farmThumbnail(target);
   const pixels = (view.img.clientWidth || view.viewport.clientWidth) * Math.min(devicePixelRatio, 2);
   const res = await authFetch("/preview", {
     method: "POST",
@@ -12,7 +17,8 @@ async function fetchCardPreview(c, view, previous) {
       // In a grid, live previews only keep the focused device awake.
       live: Number($("fps").value) > 0 &&
         (cards.size <= 1 || el === document.activeElement || !!el.contains?.(document.activeElement)),
-      max_width: Math.min(8192, Math.max(64, Math.ceil(pixels / 64) * 64)),
+      thumbnail: thumbnail || undefined,
+      max_width: Math.min(thumbnail ? 192 : 8192, Math.max(64, Math.ceil(pixels / 64) * 64)),
     }),
   });
   if (!res.ok) throw new Error(await res.text());
@@ -53,6 +59,7 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
     const priority = manual || feedback;
     const adaptive = !priority && ms < 0;
     let interval = adaptive ? delay : ms;
+    if (adaptive && farmThumbnail(target)) interval = Math.max(2000, interval);
     if (adaptive && layout === "spotlight" && heroTarget !== target)
       interval = Math.max(1000, interval);
     if (note.dataset.failedShot) interval = Math.max(interval, 3000);

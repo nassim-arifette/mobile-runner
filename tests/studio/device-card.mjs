@@ -2,6 +2,47 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { action, cardNote, oneAndroid, studio, submit, thumbnail } from "./harness.mjs";
 
+test("Farm refresh gives the selected card full detail and caps the other previews", async () => {
+  const ui = await studio(-2, thumbnail);
+  const primary = ui.add("first");
+  const peer = ui.add("second");
+  primary.el[".viewport"].show(true);
+  peer.el[".viewport"].show(true);
+  await ui.tick(1950);
+  const requests = (id) => ui.requests.filter((r) => r.target === id);
+  assert.equal(requests("second").length, 1);
+  assert.equal(requests("second")[0].max_width, 192);
+  assert.equal(requests("second")[0].thumbnail, true);
+  assert.ok(requests("first").every((r) => !r.thumbnail));
+  assert.ok(requests("first").length > 4);
+  assert.ok(requests("first").every((r) => r.max_width === 320));
+  assert.ok(ui.requests.every((r) => !r.live));
+
+  peer.el.onfocus();
+  await ui.tick(400);
+  assert.equal(requests("second").at(-1).max_width, 320);
+  assert.ok(!requests("second").at(-1).thumbnail);
+  assert.equal(requests("first").at(-1).max_width, 192);
+  const started = requests("first").length;
+  await ui.tick(1200);
+  assert.equal(requests("first").length, started);
+  primary.setPaused(true);
+  primary.el.onfocus();
+  await ui.tick(2500);
+  assert.equal(requests("first").length, started);
+  assert.equal(primary.paused, true);
+});
+
+test("Farm refresh keeps one standalone device sharp and survives a reload", async () => {
+  const ui = await studio(-1, thumbnail, {}, [], { stored: { fps: -2 } });
+  assert.equal(ui.document.getElementById("fps").value, "-2");
+  const card = ui.add("only");
+  card.el[".viewport"].show(true);
+  await ui.tick(1000);
+  assert.ok(ui.requests.length > 3);
+  assert.ok(ui.requests.every((r) => r.max_width === 320 && !r.live));
+});
+
 test("Scrolling through a farm releases old automatic frames and refetches only on return", async () => {
   const ui = await studio(-1, (req) => req.previous ? unchanged() : thumbnail());
   const group = Array.from({ length: 16 }, (_, i) => ui.add(i));

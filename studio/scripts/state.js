@@ -5,6 +5,7 @@
 const token = /^[0-9a-f]{48}$/i.test(location.hash.slice(1)) ? location.hash.slice(1) : "";
 let linkExpired = !token;
 const $ = (id) => document.getElementById(id);
+const FARM_REFRESH = -2;
 const cards = new Map();
 // Modifier shown in shortcut hints: ⌘ on Apple platforms, Ctrl elsewhere.
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || "");

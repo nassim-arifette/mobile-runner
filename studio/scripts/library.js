@@ -489,7 +489,14 @@ function markRows() {
   }
 }
 function markSelected(target) {
+  const previous = currentTarget();
   selectedTarget = target && cards.has(target) ? target : null;
+  const current = currentTarget();
+  if (previous !== current && Number($("fps").value) === FARM_REFRESH) {
+    // Change both resolutions on selection, even after a long static frame.
+    cards.get(previous)?.requestPreview();
+    cards.get(current)?.requestPreview();
+  }
   for (const c of cards.values())
     c.el.classList.toggle("selected", c.target === selectedTarget);
   markRows();

@@ -106,6 +106,7 @@ command("layout-focus", "Focus layout", () => focusLayout(), "spotlight one larg
 });
 const RATES = [
   ["auto", "-1", "Automatic", "Shares capture time across visible devices"],
+  ["farm", String(FARM_REFRESH), "Farm", "Keep the selected device sharp and reduce work on the rest"],
   ["manual", "0", "Manual", "Only when you refresh"],
   ["1", "1000", "Live · 1 fps", ""],
   ["2", "500", "Live · 2 fps", ""],

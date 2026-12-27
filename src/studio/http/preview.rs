@@ -18,6 +18,8 @@ struct Preview {
     previous: Option<String>,
     max_width: Option<u32>,
     #[serde(default)]
+    thumbnail: bool,
+    #[serde(default)]
     live: bool,
 }
 
@@ -45,7 +47,7 @@ struct Frame {
 }
 
 // Session numbers are unique within this Studio, including across target reuse.
-type Key = (u64, Option<u32>);
+type Key = (u64, Option<u32>, bool);
 type Cache = Mutex<BTreeMap<Key, Arc<Frame>>>;
 
 struct Pending {
@@ -108,6 +110,10 @@ fn parse(req: &mut Request) -> Result<Preview> {
         preview.max_width.is_none_or(|w| (1..=8192).contains(&w)),
         "max_width must be between 1 and 8192"
     );
+    anyhow::ensure!(
+        !preview.thumbnail || matches!(preview.max_width, Some(1..=192)),
+        "a thumbnail requires max_width between 1 and 192"
+    );
     Ok(preview)
 }
 
@@ -144,7 +150,7 @@ fn capture(fleet: &Fleet, p: &Preview, cache: &Cache) -> Result<Option<Arc<Frame
     let Some(session) = fleet.session_id(&p.target) else {
         return Ok(None);
     };
-    let key = (session, p.max_width);
+    let key = (session, p.max_width, p.thumbnail);
     let previous = p.previous.as_deref();
     if !p.live {
         let cached = cache
@@ -161,7 +167,11 @@ fn capture(fleet: &Fleet, p: &Preview, cache: &Cache) -> Result<Option<Arc<Frame
         return Ok(None);
     };
     let captured = Instant::now();
-    let Some((tag, png, native)) = raw.preview(p.max_width, previous)? else {
+    let output = match p.max_width {
+        Some(width) if p.thumbnail => raw.thumbnail(width, previous)?,
+        _ => raw.preview(p.max_width, previous)?,
+    };
+    let Some((tag, png, native)) = output else {
         return Ok(None);
     };
     // A restart might have completed during encoding, outside the device lock.
@@ -215,9 +225,9 @@ mod tests {
         let sending = make(captured);
         let fresh = make(captured + Duration::from_millis(1));
         let cache = Mutex::new(BTreeMap::from([
-            ((1, None), stale),
-            ((2, None), sending.clone()),
-            ((2, Some(384)), fresh.clone()),
+            ((1, None, false), stale),
+            ((2, None, false), sending.clone()),
+            ((2, Some(384), false), fresh.clone()),
         ]));
         let now = captured + CACHE_TTL;
         let mut pending = Pending {
@@ -231,14 +241,14 @@ mod tests {
         assert_eq!(pending.sweep_at, now + CACHE_SWEEP);
         let entries = cache.lock().unwrap();
         assert_eq!(entries.len(), 1);
-        assert!(Arc::ptr_eq(&entries[&(2, Some(384))], &fresh));
+        assert!(Arc::ptr_eq(&entries[&(2, Some(384), false)], &fresh));
     }
 
     #[test]
     fn overdue_sweep_runs_even_without_another_preview_job() {
         let now = Instant::now();
         let cache = Mutex::new(BTreeMap::from([(
-            (1, None),
+            (1, None, false),
             Arc::new(Frame {
                 captured: now - CACHE_TTL,
                 tag: "old".into(),
@@ -294,7 +304,8 @@ mod tests {
         let mut p = Preview {
             target: "test".into(),
             previous: None,
-            max_width: Some(256),
+            max_width: Some(192),
+            thumbnail: false,
             live: false,
         };
         let first = fleet.test_runner(&p.target, Fleet::test_android("a", false, false));
@@ -309,7 +320,7 @@ mod tests {
         cache
             .lock()
             .unwrap()
-            .insert((id, p.max_width), frame.clone());
+            .insert((id, p.max_width, false), frame.clone());
         assert!(Arc::ptr_eq(
             &capture(&fleet, &p, &cache).unwrap().unwrap(),
             &frame
@@ -317,12 +328,15 @@ mod tests {
         p.previous = Some(frame.tag.clone());
         assert!(capture(&fleet, &p, &cache).unwrap().is_none());
         p.previous = None;
+        p.thumbnail = true;
+        assert!(capture(&fleet, &p, &cache).unwrap().is_none());
+        p.thumbnail = false;
         p.live = true;
         assert!(capture(&fleet, &p, &cache).unwrap().is_none());
         p.live = false;
         p.max_width = None;
         assert!(capture(&fleet, &p, &cache).unwrap().is_none());
-        p.max_width = Some(256);
+        p.max_width = Some(192);
         let next = fleet.test_runner(&p.target, Fleet::test_android("b", false, false));
         let _busy = next.lock().unwrap();
         assert!(capture(&fleet, &p, &cache).unwrap().is_none());

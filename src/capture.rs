@@ -1,3 +1,6 @@
+mod scale;
+
+use self::scale::{height_for, resize_rgb};
 use crate::proc::LIMIT;
 use anyhow::{ensure, Context, Result};
 use std::{fs::File, io::Read, path::Path};
@@ -97,8 +100,23 @@ impl Frame {
         }
     }
 
-    // Only downsample raw Studio frames. MCP screenshots always use png(), and
-    // already compressed frames do not warrant a decode + re-encode on the host.
+    // Only opt-in farm thumbnails resize compressed screenshots on the host.
+    // Compare the compressed bytes first so idle cards skip the decoder.
+    pub fn thumbnail(self, width: u32, previous: Option<&str>) -> Result<Option<Preview>> {
+        let Self::Png(bytes) = self else {
+            return self.preview(Some(width), previous);
+        };
+        let tag = format!("thumb-{width}-{:016x}", fingerprint(&bytes));
+        if previous == Some(tag.as_str()) {
+            return Ok(None);
+        }
+        Ok(Some(match scale::thumbnail(&bytes, width)? {
+            Some((png, native)) => (tag, png, Some(native)),
+            None => (tag, bytes, None),
+        }))
+    }
+
+    // Regular previews pass compressed frames through. MCP screenshots use png().
     pub fn preview(
         self,
         max_width: Option<u32>,
@@ -117,8 +135,7 @@ impl Frame {
             Self::Rgb { w, h, ref rgb } => checked_rgb(w, h, rgb)?,
         };
         let width = max_width.filter(|&n| n > 0 && n < w).unwrap_or(w);
-        let height =
-            ((u64::from(h) * u64::from(width) + u64::from(w / 2)) / u64::from(w)).max(1) as u32;
+        let height = height_for(w, h, width);
 
         // For small cards even resizing and hashing the visible pixels costs
         // less than hashing the entire dump. At larger sizes, first check if
@@ -137,40 +154,6 @@ impl Frame {
         drop(self);
         Ok(Some((tag, encode(width, height, &small)?, Some((w, h)))))
     }
-}
-
-// Bilinear sampling at pixel centres, with work proportional to the card
-// size even when a guest renders at 3x. Keep just one output buffer.
-fn resize_rgb(rgb: &[u8], w: u32, h: u32, width: u32, height: u32) -> Vec<u8> {
-    let sample = |i: u32, src: u32, dst: u32| {
-        let pos = (2 * u64::from(i) + 1) * u64::from(src) * 128 / u64::from(dst) - 128;
-        ((pos >> 8) as usize, (pos & 255) as u32)
-    };
-    let columns: Vec<_> = (0..width)
-        .map(|x| {
-            let (col, dx) = sample(x, w, width);
-            (col * 3, dx)
-        })
-        .collect();
-    let stride = w as usize * 3;
-    let mut out = vec![0; width as usize * height as usize * 3];
-    for (y, line) in out.chunks_exact_mut(width as usize * 3).enumerate() {
-        let (row, dy) = sample(y as u32, h, height);
-        let next = (row + 1).min(h as usize - 1);
-        let a = &rgb[row * stride..][..stride];
-        let b = &rgb[next * stride..][..stride];
-        for (pixel, &(offset, dx)) in line.as_chunks_mut::<3>().0.iter_mut().zip(&columns) {
-            // width < w guarantees the right-hand sample lies inside the row.
-            let a = &a[offset..offset + 6];
-            let b = &b[offset..offset + 6];
-            for i in 0..3 {
-                let top = (256 - dx) * u32::from(a[i]) + dx * u32::from(a[i + 3]);
-                let bottom = (256 - dx) * u32::from(b[i]) + dx * u32::from(b[i + 3]);
-                pixel[i] = (((256 - dy) * top + dy * bottom + 32768) >> 16) as u8;
-            }
-        }
-    }
-    out
 }
 
 pub fn directory() -> std::io::Result<tempfile::TempDir> {
@@ -214,14 +197,18 @@ fn checked_rgb(w: u32, h: u32, rgb: &[u8]) -> Result<(u32, u32, &[u8])> {
 }
 
 pub fn encode(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>> {
+    encode_pixels(w, h, rgb, png::ColorType::Rgb)
+}
+
+fn encode_pixels(w: u32, h: u32, pixels: &[u8], color: png::ColorType) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, w, h);
-        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_color(color);
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::FilterType::Sub);
         let mut writer = encoder.write_header()?;
-        writer.write_image_data(rgb)?;
+        writer.write_image_data(pixels)?;
         writer.finish()?;
     }
     Ok(bytes)
@@ -349,6 +336,25 @@ mod tests {
         assert_eq!(png, full);
         assert_eq!(native, None);
         assert!(Frame::Png(full).preview(None, Some(&tag))?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn png_farm_thumbnail_changes_with_size_and_keeps_native_coordinates() -> Result<()> {
+        let rgb: Vec<u8> = (0..324 * 576 * 3).map(|i| (i % 251) as u8).collect();
+        let original = encode(324, 576, &rgb)?;
+        let frame = || Frame::Png(original.clone());
+        let (full, _, _) = frame().preview(Some(448), None)?.unwrap();
+        let (tag, png, native) = frame().thumbnail(192, Some(&full))?.unwrap();
+        assert_eq!(native, Some((324, 576)));
+        assert_eq!(
+            png,
+            encode(192, 341, &resize_rgb(&rgb, 324, 576, 192, 341))?
+        );
+        assert!(frame().thumbnail(192, Some(&tag))?.is_none());
+        assert!(frame().thumbnail(128, Some(&tag))?.is_some());
+        assert_eq!(frame().preview(Some(448), Some(&tag))?.unwrap().1, original);
+        assert_eq!(frame().png()?, original);
         Ok(())
     }
 

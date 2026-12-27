@@ -349,7 +349,9 @@ jobs:
             # XCTest launch the already compiled WebDriverAgent
             # from DerivedData while Android is still off.
             unset MOBILE_WDA_INSTALL
-            export IOS_TEST_REBOOT=1
+            # Cold XCTest occasionally fails while initializing Accessibility.
+            # Permit one fresh WDA handshake inside the same pair deadline.
+            export IOS_TEST_REBOOT=1 IOS_TEST_RETRY_AX=1
             export ANDROID_USER_HOME="$HOME/.android"
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"

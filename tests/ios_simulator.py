@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def choose_phone(binary, env):
@@ -92,6 +93,10 @@ def counter_steps(app, apk, udid, ios_first=False, prepared=False):
             ("wait_for", {"label": "Count 1"})]
 
 
+class WdaLaunchFailed(RuntimeError):
+    """Xcode reported a failed WebDriverAgent launch on the first MCP call."""
+
+
 def exchange(proc, steps):
     replies = {}
     for i, (name, args) in enumerate(steps):
@@ -106,7 +111,13 @@ def exchange(proc, steps):
         if reply.get("id") != i:
             raise RuntimeError(f"Unexpected MCP reply during {name}: {reply.get('id')}")
         if "error" in reply or reply["result"].get("isError"):
-            raise RuntimeError(f"{name} failed: {str(reply)[:2000]}")
+            message = f"{name} failed: {str(reply)[:2000]}"
+            if (i == 0 and name == "start_ios" and args.get("udid")
+                    and "error" not in reply and reply["result"].get("isError")
+                    and "Unable to launch WebDriverAgent" in message
+                    and "xcodebuild failed with code 65." in message):
+                raise WdaLaunchFailed(message)
+            raise RuntimeError(message)
         item = reply["result"]["content"][0]
         result = item if name == "screenshot" else json.loads(item["text"])
         if name in ("start_pair", "run_matrix", "stop") and not result["ok"]:
@@ -118,15 +129,16 @@ def exchange(proc, steps):
     return replies
 
 
-def run_mcp(binary, env, steps):
+def run_mcp(binary, env, steps, *, timeout=None):
     # Keep one deadline across all blocking reads (including large screenshots)
     # and writes. Only send the next call after validating the preceding reply.
-    paired = any(name in ("start_pair", "start_android") for name, _ in steps)
+    if timeout is None:
+        timeout = 1800 if any(name in ("start_pair", "start_android") for name, _ in steps) else 1170
     with subprocess.Popen([binary, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           start_new_session=True) as proc, ThreadPoolExecutor(1) as pool:
         task = pool.submit(exchange, proc, steps)
         try:
-            return task.result(timeout=1800 if paired else 1170)
+            return task.result(timeout=timeout)
         except BaseException:
             if task.done():
                 # On a rejected call, let the runner release its owned sessions.
@@ -148,6 +160,31 @@ def run_mcp(binary, env, steps):
                     else:
                         proc.kill()
             raise
+
+
+def run_checked_pair(binary, env, steps):
+    """Allow one fresh XCTest handshake on the dedicated Intel CI pair."""
+    deadline = time.monotonic() + 1800
+    try:
+        return run_mcp(binary, env, steps, timeout=1800)
+    except WdaLaunchFailed:
+        # The first command failed before there was a WDA session. run_mcp
+        # has already reaped its worker. No install or input was sent.
+        log = env.get("MOBILE_APPIUM_LOG")
+        if env.get("IOS_TEST_RETRY_AX") != "1" or not log:
+            raise
+        path = Path(log)
+        if not path.is_file():
+            raise
+        text = path.read_text(errors="replace")
+        if not any("failed to initialize for ui testing" in line.lower()
+                   and "Timed out while loading Accessibility" in line for line in text.splitlines()):
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise
+        print("XCTest timed out loading Accessibility. Retrying the first WDA launch once.", flush=True)
+        return run_mcp(binary, env, steps, timeout=remaining)
 
 
 def verify_screen(page, image, engine, title, role):
@@ -185,7 +222,10 @@ def exercise(binary, env, udid, app, apk=None, device=None):
                 args["device"] = device
     # One MCP worker keeps the final, fleet-wide sessions request after both stops.
     steps.append(("sessions", {}))
-    replies = run_mcp(binary, env, steps)
+    if apk and ios_first and prepared:
+        replies = run_checked_pair(binary, env, steps)
+    else:
+        replies = run_mcp(binary, env, steps)
     assert replies[len(steps) - 1] == [], "MCP stop left a session active"
     if apk:
         if ios_first or prepared:

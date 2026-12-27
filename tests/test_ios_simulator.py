@@ -2,6 +2,9 @@
 import io
 import json
 import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
@@ -99,6 +102,60 @@ class SimulatorStartup(unittest.TestCase):
         start, = (args for name, args in steps if name == "start_android")
         self.assertNotIn("options", start)
         self.assertTrue(start["read_only"])
+
+    def test_only_the_initial_explicit_wda_build_failure_can_be_reconsidered(self):
+        message = "Appium 500: Unable to launch WebDriverAgent. Original error: xcodebuild failed with code 65."
+        for call, first, text, retry in [
+            ("start_ios", True, message, True),
+            ("start_ios", False, message, False),
+            ("run_matrix", True, message, False),
+            ("start_ios", True, "Appium 500: xcodebuild failed with code 65.", False),
+            ("start_ios", True, "Unable to launch WebDriverAgent. Connection closed", False),
+        ]:
+            with self.subTest(call=call, first=first, text=text):
+                steps = [] if first else [("sessions", {})]
+                rows = [] if first else [{"id": 0, "result": {"content": [{"text": "[]"}]}}]
+                steps.append((call, {"udid": "test-λ"}))
+                rows.append({"id": len(rows), "result": {"isError": True, "content": [{"text": text}]}})
+                child = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(
+                    b"\n".join(json.dumps(r).encode() for r in rows)))
+                with self.assertRaises(RuntimeError) as failure:
+                    ios_simulator.exchange(child, steps)
+                self.assertEqual(isinstance(failure.exception, ios_simulator.WdaLaunchFailed), retry)
+
+    def test_cold_accessibility_retry_is_scoped_and_bounded(self):
+        steps = ios_simulator.counter_steps("counter.app", "artifacts/counter.apk", "sim", True, True)
+        with tempfile.TemporaryDirectory() as home:
+            log = Path(home) / "appium.log"
+            env = dict(IOS_TEST_RETRY_AX="1", MOBILE_APPIUM_LOG=str(log))
+            timeout = "The test runner failed to initialize for UI testing. Timed out while loading Accessibility."
+            for detail, enabled, attempts in [(timeout, "1", 2), (timeout, "0", 1),
+                                               ("Build failed", "1", 1), ("", "1", 1),
+                                               (timeout.replace(". Timed", ".\nTimed"), "1", 1)]:
+                with self.subTest(detail=detail, enabled=enabled):
+                    log.write_text(detail, encoding="utf-8")
+                    env["IOS_TEST_RETRY_AX"] = enabled
+                    with (patch.object(ios_simulator, "run_mcp", side_effect=ios_simulator.WdaLaunchFailed) as call,
+                          patch.object(ios_simulator.sys, "stdout", new_callable=io.StringIO)):
+                        with self.assertRaises(ios_simulator.WdaLaunchFailed):
+                            ios_simulator.run_checked_pair("runner", env, steps)
+                    self.assertEqual(call.call_count, attempts)
+                    for args, kwargs in call.call_args_list:
+                        self.assertEqual(args, ("runner", env, steps))
+                        self.assertGreater(kwargs["timeout"], 0)
+                        self.assertLessEqual(kwargs["timeout"], 1800)
+
+    def test_successful_accessibility_handshake_uses_the_remaining_budget(self):
+        steps = ios_simulator.counter_steps("counter.app", "artifacts/counter.apk", "sim", True, True)
+        with tempfile.TemporaryDirectory() as home:
+            log = Path(home) / "appium.log"
+            log.write_text("Failed to initialize for UI testing. Timed out while loading Accessibility.")
+            env = dict(IOS_TEST_RETRY_AX="1", MOBILE_APPIUM_LOG=str(log))
+            with (patch.object(ios_simulator, "run_mcp", side_effect=[ios_simulator.WdaLaunchFailed, "ok"]) as call,
+                  patch.object(ios_simulator.sys, "stdout", new_callable=io.StringIO),
+                  patch.object(ios_simulator.time, "monotonic", side_effect=[100, 510])):
+                self.assertEqual(ios_simulator.run_checked_pair("runner", env, steps), "ok")
+            self.assertEqual([item.kwargs["timeout"] for item in call.call_args_list], [1800, 1390])
 
     def test_failed_warm_boot_still_shuts_down_the_selected_phone(self):
         self.assertEqual(self.commands(fail_at=3), ["bootstatus", "shutdown", "bootstatus", "shutdown"])

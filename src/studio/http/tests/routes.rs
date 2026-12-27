@@ -36,6 +36,15 @@ fn preview_requests_validate_input_and_respect_the_background_limit() {
     };
     assert_eq!(post(r#"{"target":"未接続","max_width":0}"#), 400);
     assert_eq!(post(r#"{"target":"未接続","max_width":8193}"#), 400);
+    assert_eq!(post(r#"{"target":"未接続","thumbnail":true}"#), 400);
+    assert_eq!(
+        post(r#"{"target":"未接続","thumbnail":true,"max_width":193}"#),
+        400
+    );
+    assert_eq!(
+        post(r#"{"target":"未接続","thumbnail":true,"max_width":192}"#),
+        204
+    );
     let body = r#"{"target":"未接続","max_width":512}"#;
     let running: Vec<_> = (0..CALLS_MAX)
         .map(|_| CallSlot::take(&desk).unwrap())

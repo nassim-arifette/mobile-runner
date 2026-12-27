@@ -143,6 +143,19 @@ fn lock_watch(watch: &Mutex<Watch>) -> MutexGuard<'_, Watch> {
     watch.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// A page tag describes content. Only a pinned session can identify the
+// device that produced it. Reject an explicitly missing tag before serde
+// can interpret null as an absent optional argument.
+fn guarded_tap(name: &str, args: &Value) -> Result<bool> {
+    if name != "tap_and_observe" || args.get("if_tag").is_none() {
+        return Ok(false);
+    }
+    if !args["if_tag"].is_string() {
+        return Err(tool_error::invalid("if_tag requires a snapshot tag"));
+    }
+    Ok(true)
+}
+
 /// A target name the fleet accepts: 1 to 80 bytes, no control characters.
 pub(crate) fn valid_target(key: &str) -> bool {
     !key.is_empty() && key.len() <= 80 && !key.chars().any(char::is_control)
@@ -367,6 +380,11 @@ impl Fleet {
             ),
             None => None,
         };
+        if guarded_tap(name, &args)? && expected.is_none() {
+            return Err(tool_error::invalid(
+                "if_tag requires the session number from sessions",
+            ));
+        }
         self.dispatch_target(key, name, args, gate, expected)
     }
 

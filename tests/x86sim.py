@@ -280,6 +280,8 @@ def serve():
                                            frame=[10, 20, 20, 20], layer="app", app=app,
                                            pid=19, oid="btn", window="UIWindow")])
                 text = f'@e1 button "{label}"'
+                if (Path.home() / "truncated").is_file():
+                    data["truncated"] = True
                 if changing:
                     data["elements"].append(dict(role="button", label="Next ✓", ref="e2"))
                     data["truncated"] = True
@@ -307,6 +309,8 @@ def serve():
                         label, changing = "Not Saved", True
                     else:
                         label = "Confirmed ✓"
+                elif args.get("x") == 20 and args.get("y") == 30:
+                    label = "Confirmed ✓"
                 elif args.get("x") == 13:
                     text, error = "tap rejected by simulator", True
                 else:
@@ -911,6 +915,34 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual(page["elements"], [{"role": "button", "label": "Next ✓", "action": True}])
         self.assertEqual([name for _, name, _ in self.calls()[start:]], ["snapshot"])
         self.assertEqual(self.value("snapshot")["elements"][0]["label"], "Saved")
+
+    def test_guarded_tap_matrix_checks_truncation_and_refuses_a_second_gesture(self):
+        self.ok("start_ios", x86sim="qa")
+        session = self.value("sessions")[0]["session"]
+        runs = dict(targets=["main"], sessions={"main": session}, snapshot={})
+        for truncated in (True, False):
+            marker = self.root / "truncated"
+            if truncated:
+                marker.touch()
+            else:
+                marker.unlink()
+            page = self.value("snapshot", session=session)
+            self.assertEqual(bool(page.get("truncated")), truncated)
+            args = dict(if_tag=page["tag"], selector={"id": "submit", "occurrence": 0},
+                        expect={"visible": {"label": "Confirmed ✓"}}, timeout_ms=0)
+            step = dict(name="tap_and_observe", arguments=args)
+            start = len(self.calls())
+            report = self.value("run_matrix", steps=[step], **runs)
+            if truncated:
+                self.assertEqual(report["results"][0]["code"], "INCOMPLETE_SNAPSHOT", report)
+                self.assertEqual([name for _, name, _ in self.calls()[start:]], ["snapshot"])
+                continue
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["results"][0]["snapshot"]["elements"][0]["label"], "Confirmed ✓")
+            stale = self.value("run_matrix", steps=[step], **runs)
+            self.assertEqual(stale["results"][0]["code"], "SNAPSHOT_CHANGED", stale)
+            self.assertEqual([name for _, name, _ in self.calls()[start:]],
+                             ["snapshot", "tap", "snapshot", "snapshot"])
 
     def test_matrix_wait_never_supplies_a_tap_reference_or_survives_an_action(self):
         self.ok("start_ios", x86sim="qa")

@@ -153,7 +153,18 @@ impl Matrix {
             step.validate_targets(&self.targets)?;
             step.validate_install()?;
             let validate = actions::matrix_step(&step.name)?;
-            if self.preflight {
+            let guarded = super::guarded_tap(&step.name, &step.arguments)?;
+            if guarded {
+                ensure!(
+                    self.sessions.as_ref().is_some_and(|pins| self
+                        .targets
+                        .iter()
+                        .filter(|target| step.applies_to(target))
+                        .all(|target| pins.contains_key(target))),
+                    "if_tag requires sessions for all targets of this step"
+                );
+            }
+            if self.preflight || guarded {
                 validate(&step.arguments)
                     .with_context(|| format!("step {} ({})", i + 1, step.name))?;
             }

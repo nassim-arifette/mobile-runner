@@ -69,6 +69,73 @@ class SelectorFlow(unittest.TestCase):
         self.assertEqual(reply["structuredContent"], value)
         return value
 
+    def test_guarded_tap_rejects_a_changed_page_and_uses_one_fresh_tree_for_the_hit(self):
+        session = json.loads(self.agent.tool("sessions")["content"][0]["text"])[0]["session"]
+        projection = {"selector": {"role": "button"}, "offset": 1, "limit": 2}
+        page = self.ok("snapshot", session=session, **projection)
+        self.assertIn("second", [row["id"] for row in page["elements"]])
+        before = self.fixture.reads
+        args = dict(selector={"id": "second"}, session=session, if_tag=page["tag"], snapshot=projection,
+                    expect={"visible": {"label": "Saved ✓ 東京"}}, timeout_ms=0)
+        self.fixture.frames = [screen("Cart").replace('x="30"', 'x="44"')]
+        failure = self.agent.tool("tap_and_observe", **args)
+        self.assertTrue(failure["isError"])
+        self.assertEqual(failure["structuredContent"]["error"]["code"], "SNAPSHOT_CHANGED")
+        self.assertEqual(self.fixture.taps, [])
+        self.assertEqual(self.fixture.reads, before + 1)
+        self.fixture.frames = [screen("Cart"), screen("Saved ✓ 東京")]
+        receipt = self.ok("tap_and_observe", **args)
+        self.assertTrue(receipt["tapped"] and receipt["matched"])
+        self.assertFalse(receipt["changed"])
+        self.assertEqual(self.fixture.reads, before + 3)
+        self.assertEqual(len(self.fixture.taps), 1)
+
+    def test_guarded_tap_never_uses_an_unseen_match_or_an_unpinned_session(self):
+        session = json.loads(self.agent.tool("sessions")["content"][0]["text"])[0]["session"]
+        page = self.ok("snapshot", limit=1)
+        args = dict(selector={"id": "second"}, if_tag=page["tag"], snapshot={"limit": 1})
+        previous_reads = self.fixture.reads
+        for changes in ({"session": session + 1}, {}, {"session": session, "if_tag": "BAD"},
+                        {"session": session, "if_tag": None}, {"session": session, "selector": None, "x": 1, "y": 2},
+                        {"session": session, "snapshot": {"previous": "ffffffffffffffff"}}):
+            reply = self.agent.tool("tap_and_observe", **{**args, **changes})
+            self.assertTrue(reply.get("isError"), reply)
+        step = {"name": "tap_and_observe", "arguments": args}
+        for pins in ({}, {"sessions": {}}):
+            reply = self.agent.tool("run_matrix", targets=["main"], steps=[step], **pins)
+            self.assertTrue(reply.get("isError"), reply)
+        self.assertEqual(self.fixture.reads, previous_reads)
+        result = self.ok("run_matrix", targets=["main"], steps=[step], sessions={"main": session})
+        self.assertEqual(result["results"][0]["code"], "ELEMENT_OUTSIDE_SNAPSHOT")
+        self.assertEqual(self.fixture.reads, previous_reads + 1)
+        self.assertEqual(self.fixture.taps, [])
+
+    def test_guarded_tap_checks_the_requested_occurrence_even_when_rows_are_identical(self):
+        session = json.loads(self.agent.tool("sessions")["content"][0]["text"])[0]["session"]
+        row = '<Button type="XCUIElementTypeButton" name="item" x="30" y="12" width="10" height="10"/>'
+        self.fixture.frames = [f"<App>{row}{row}</App>"]
+        view = {"selector": {"id": "item"}, "offset": 1, "limit": 1}
+        page = self.ok("snapshot", session=session, **view)
+        self.assertEqual(len(page["elements"]), 1)
+        args = dict(session=session, if_tag=page["tag"], snapshot=dict(view, previous=page["tag"]), timeout_ms=0)
+        error = self.agent.tool("tap_and_observe", selector={"id": "item", "occurrence": 0}, **args)
+        self.assertEqual(error["structuredContent"]["error"]["code"], "ELEMENT_OUTSIDE_SNAPSHOT")
+        self.assertEqual(self.fixture.taps, [])
+        result = self.ok("tap_and_observe", selector={"id": "item", "occurrence": 1}, **args)
+        self.assertTrue(result["tapped"])
+        self.assertEqual(len(self.fixture.taps), 1)
+
+    def test_invalid_guard_on_a_later_step_prevents_the_entire_matrix(self):
+        session = json.loads(self.agent.tool("sessions")["content"][0]["text"])[0]["session"]
+        earlier = {"name": "tap", "arguments": {"x": 1, "y": 2}}
+        for tag in (None, "BAD", "CAFEBABEABCDABCD"):
+            guarded = {"name": "tap_and_observe", "arguments": {"if_tag": tag, "selector": {"id": "second"}}}
+            reply = self.agent.tool("run_matrix", targets=["main"], sessions={"main": session},
+                                    steps=[earlier, guarded], preflight=False)
+            self.assertTrue(reply.get("isError"), reply)
+        self.assertEqual(self.fixture.reads, 0)
+        self.assertEqual(self.fixture.taps, [])
+
     def test_strict_across_pages_and_explicit_occurrence(self):
         error = self.agent.tool("snapshot", limit=0)
         self.assertEqual(error["structuredContent"]["error"]["code"], "INVALID_ARGUMENT")

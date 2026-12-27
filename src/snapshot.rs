@@ -188,6 +188,7 @@ impl Snapshot {
         let mut count = 0usize;
         let mut matches = 0usize;
         let mut matched = None;
+        let mut on_page = false;
         let occurrence = match &self.probe {
             Some(Probe::Tap(s)) => s.occurrence.unwrap_or_default(),
             _ => 0,
@@ -200,8 +201,10 @@ impl Snapshot {
             if let Some(hash) = &mut screen {
                 row.hash(hash);
             }
+            let mut selected = false;
             if self.probe.as_ref().is_some_and(|p| p.matches(&row)) {
                 if matches == occurrence {
+                    selected = true;
                     matched = Some(row.clone());
                 }
                 matches += 1;
@@ -219,6 +222,7 @@ impl Snapshot {
                     break;
                 }
             } else {
+                on_page |= selected;
                 elements.push(row);
             }
         }
@@ -242,6 +246,9 @@ impl Snapshot {
             let mut observation = json!({"matches":matches});
             if let Some(hash) = screen {
                 observation["screen_tag"] = json!(format!("{:016x}", hash.finish()));
+            }
+            if matches!(self.probe, Some(Probe::Tap(_))) {
+                observation["on_page"] = json!(on_page);
             }
             if let Some(row) = matched {
                 observation["element"] = row;

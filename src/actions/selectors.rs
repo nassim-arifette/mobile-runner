@@ -59,14 +59,30 @@ impl TapAndObserve {
         }
         if let Some(page) = &self.snapshot {
             page.validate()?;
-            if let Some(tag) = &page.previous {
-                if tag.len() != 16
-                    || !tag
-                        .bytes()
-                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-                {
-                    return Err(invalid("use the tag returned by snapshot as previous"));
-                }
+        }
+        let previous = self
+            .snapshot
+            .as_ref()
+            .and_then(|page| page.previous.as_deref());
+        for tag in [self.if_tag.as_deref(), previous].into_iter().flatten() {
+            if tag.len() != 16
+                || !tag
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            {
+                return Err(invalid(
+                    "use the tag returned by snapshot as if_tag or previous",
+                ));
+            }
+        }
+        if let Some(tag) = &self.if_tag {
+            if self.selector.is_none() {
+                return Err(invalid("if_tag requires a selector on the inspected page"));
+            }
+            if previous.is_some_and(|p| p != tag) {
+                return Err(invalid(
+                    "snapshot.previous and if_tag must use the same tag",
+                ));
             }
         }
         if let Some(expect) = &self.expect {
@@ -134,6 +150,7 @@ impl Runner {
         &mut self,
         selector: Selector,
         page: &mut Snapshot,
+        if_tag: Option<&str>,
     ) -> Result<Tap> {
         if matches!(self.current()?, Device::Vphone(_)) {
             return Err(preflight(
@@ -147,7 +164,28 @@ impl Runner {
         if page.previous.is_none() {
             page.previous = Some(before["tag"].as_str().context("missing UI tag")?.to_owned());
         }
-        coordinates(&selector, &before["observation"])
+        if let Some(expected) = if_tag {
+            if before["tag"].as_str() != Some(expected) {
+                return Err(preflight(
+                    "SNAPSHOT_CHANGED",
+                    "the selected page changed. Inspect it again before tapping",
+                ));
+            }
+            if before["observation"]["truncated"] == true {
+                return Err(preflight(
+                    "INCOMPLETE_SNAPSHOT",
+                    "cannot guard a tap on a truncated UI tree",
+                ));
+            }
+        }
+        let coords = coordinates(&selector, &before["observation"])?;
+        if if_tag.is_some() && before["observation"]["on_page"] != true {
+            return Err(preflight(
+                "ELEMENT_OUTSIDE_SNAPSHOT",
+                "inspect a page containing the selected control before tapping",
+            ));
+        }
+        Ok(coords)
     }
 
     pub(super) fn tap_result(
@@ -159,7 +197,7 @@ impl Runner {
         self.resume_if_paused()?;
         let mut page = a.snapshot.unwrap_or_default();
         if let Some(selector) = a.selector {
-            let coords = self.resolve_selector(selector, &mut page)?;
+            let coords = self.resolve_selector(selector, &mut page, a.if_tag.as_deref())?;
             self.tap(coords)?;
         } else {
             // An Android label hit and the initial page can share one dump.

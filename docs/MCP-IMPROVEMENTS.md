@@ -18,6 +18,37 @@ The examples below show the `params` for individual `tools/call` requests. Repla
 
 Filters combine exact `id`, `label`, `value`, `role`, `actionable` and `focused` criteria. Role matching ignores ASCII case. Filtering precedes pagination. On `tap_element` and `tap_and_observe`, `selector` requires one visible match by default. A disabled element or an ambiguous result stops the tap. Narrow the selector or choose an explicit zero-based `occurrence`. Use `strict:false` only when the first match is acceptable. On vphone, use a label or pixel coordinates for taps.
 
+### Check the selected page before tapping
+
+Use the numeric `session` from `sessions` for both calls. Copy the first
+response's `tag` into `if_tag` and repeat the same snapshot options,
+including the filter and any offset and limit. Replace the sample tag.
+
+```json
+{"name":"snapshot","arguments":{"target":"pixel","session":17,"selector":{"role":"button"},"limit":20}}
+```
+
+```json
+{"name":"tap_and_observe","arguments":{"target":"pixel","session":17,"if_tag":"0123456789abcdef","snapshot":{"selector":{"role":"button"},"limit":20},"selector":{"id":"checkout"},"expect":{"visible":{"id":"order_confirmation"}}}}
+```
+
+The runner checks the page and resolves the exact selector hit from one
+fresh UI read. It refuses to tap on `SESSION_CHANGED`, `SNAPSHOT_CHANGED`,
+`INCOMPLETE_SNAPSHOT` or `ELEMENT_OUTSIDE_SNAPSHOT`. Inspect the device
+again before choosing another action. A repeated row is eligible only
+when the chosen occurrence is in the page. A changed clock outside a
+filtered page will not invalidate it. Include any relevant context such
+as a price in the inspected page. Unexposed values, screen pixels and
+changes after the read remain outside this check.
+
+The guard requires a selector. A label or coordinate pair alone cannot
+identify a row. `snapshot.previous` only reduces response size and, if
+provided, must match `if_tag`. In `run_matrix`, pin `sessions` for every
+recipient of a guarded step. Use separate steps with `only` when devices
+have different tags. Malformed guards are rejected before the first
+step even with `preflight:false`. A later UI change can stop a device
+after earlier steps have run. It does not roll them back.
+
 ### Find an item and confirm an action
 
 ```json

@@ -146,6 +146,7 @@ impl Swipe {
 
 params!(Element { label: Option<String>, selector: Option<Selector> });
 params!(TapAndObserve {
+    if_tag: Option<String>,
     label: Option<String>,
     selector: Option<Selector>,
     expect: Option<Expectation>,
@@ -329,7 +330,7 @@ catalog! {
     logcat(Logs, Action) => "Read the latest Android logcat lines. Defaults to 80, capped at 1000.",
     device_logs(DeviceLogs, Action) => "Read the latest device or application logs for this session. Defaults to 80 lines, capped at 1000 and 64 KiB. Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. vphone requires process and samples for two seconds.",
     tap_element(Element, CheckedAction, matrix(validate)) => "Tap by legacy exact label or by selector matching snapshot fields. Selector taps require coordinates and exactly one enabled match by default. Use occurrence (zero-based) or strict=false to select among duplicates. On vphone use label.",
-    tap_and_observe(TapAndObserve, CheckedAction, matrix(validate)) => "Tap once by label, selector or x,y. Without expect, wait for the page to change. With expect, wait for visible, absent, enabled or disabled with a snapshot filter, even outside the returned page. Returns tapped, changed, snapshot and, with expect, matched and observation. Never replay a tap after an observation_error. Default timeout_ms 3000, max 15000.",
+    tap_and_observe(TapAndObserve, CheckedAction, matrix(validate)) => "Tap once by label, selector or x,y. With selector and a pinned session, if_tag requires the same fresh snapshot page and a match on that page. Without expect, wait for the page to change. With expect, wait for visible, absent, enabled or disabled with a snapshot filter, even outside the returned page. Returns tapped, changed, snapshot and, with expect, matched and observation. Never replay a tap after an observation_error. Default timeout_ms 3000, max 15000.",
     wait_for(Wait, CheckedAction, matrix(validate)) => "Wait for an exact label or use expect with one of visible, absent, enabled or disabled and a snapshot filter. Default timeout 10s. Poll at 100–500 ms or fixed poll_ms (50–5000). Android label waits also support stable_ms, actionable and focused. vphoned label waits use guest polling and a maximum 60s timeout.",
     stop(Empty, Passive) => "Close a session. Shut down disposable vphones and discard their changes. Attached devices and persistent vphones stay running. Shut down Android and x86Sim devices started by this session."
 }

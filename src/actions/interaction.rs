@@ -172,7 +172,7 @@ impl Runner {
         a.validate()?;
         self.resume_if_paused()?;
         if let Some(selector) = a.selector {
-            let coords = self.resolve_selector(selector, &mut Snapshot::default())?;
+            let coords = self.resolve_selector(selector, &mut Snapshot::default(), None)?;
             return self.tap(coords);
         }
         let label = a.label.context("missing label")?;

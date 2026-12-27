@@ -106,7 +106,7 @@ pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Res
         return Ok(client);
     }
     if let Some(rpc) = fresh.rpc.downgrade() {
-        if fresh.features.stock_021 {
+        if fresh.features.reviewed_stock {
             fresh.inventory = Some(Arc::default());
         }
         entries.push(Entry {
@@ -132,12 +132,18 @@ mod tests {
             "protocolVersion":"2025-06-18",
             "capabilities":{"tools":{}, "prompts":{}, "resources":{}},
         });
-        let official = Features::from_hello(&hello);
-        assert!(official.stock_021 && official.shareable());
-        assert!(!official.exact_tap && !official.wave2 && !official.single_status);
+        for version in ["0.21.0", "0.22.0"] {
+            let mut release = hello.clone();
+            release["serverInfo"]["version"] = json!(version);
+            let official = Features::from_hello(&release);
+            assert!(official.reviewed_stock && official.shareable(), "{version}");
+            assert!(!official.exact_tap && !official.wave2 && !official.single_status);
+        }
         for (field, value) in [
             ("/serverInfo/name", json!("other")),
             ("/serverInfo/version", json!("0.21.1")),
+            ("/serverInfo/version", json!("0.22.1")),
+            ("/serverInfo/version", json!("0.22.0-rc.1")),
             ("/serverInfo/version", json!("0.18.0")),
             ("/protocolVersion", Value::Null),
             ("/capabilities/resources", Value::Null),
@@ -152,7 +158,7 @@ mod tests {
         fork["capabilities"]["experimental"]["mobileRunnerM2"] = json!(true);
         let extended = Features::from_hello(&fork);
         assert!(extended.shareable() && extended.single_status && extended.wave2);
-        assert!(!extended.stock_021);
+        assert!(!extended.reviewed_stock);
     }
 
     #[test]

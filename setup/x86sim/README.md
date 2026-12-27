@@ -2,7 +2,7 @@
 
 Use the [mobile-runner branch](https://github.com/nassim-arifette/x86sim/tree/mobile-runner) for the launcher, `libarm64jit` and `mtlvk` changes. The fork follows upstream on its own `main` branch. See the [integration guide](../../docs/GUIDE.md#use-the-optimized-x86sim-fork) to register an existing build on Linux or WSL2. The CLI negotiates the available operations with each launcher.
 
-## Optional iOS service routing for 0.21.0
+## Optional iOS service routing for 0.21.0 and 0.22.0
 
 Keep the standard launcher for comparison. On some WSL 2 hosts the iOS
 simulator can hang while looking up an IOKit service. A phone may reach
@@ -11,7 +11,7 @@ its home screen while an app launched from it remains blank. The
 describe one confirmed case. A blank screen alone does not establish
 the cause.
 
-The 0.21.0 patch carries over the
+The 0.21.0 and 0.22.0 patches carry over the
 [fork's iOS service routing](https://github.com/nassim-arifette/x86sim/commit/523c4171ea3b6d4892b991fe499774701d59134f).
 It sets `IOS_SIMULATOR_IOKITSIMD=1` in the boot environment before
 x86Sim derives the launchd and app environments. This changes which
@@ -24,14 +24,14 @@ on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
 GNU tar and patch. The script checks the source archive and AppRun
 digests, builds with locked dependencies and stages a launcher in a new
 directory. Keep the original extracted AppImage in place. The following
-example assumes you have installed 0.21.0 with Mobile Runner.
+example assumes you have installed 0.22.0 with Mobile Runner.
 
 ```bash
-ref=4b09f881a817cbd7f8c091b3017c6e23ea4c4896
+ref=e9df69f01a9a8306bd61009e889051a80a685e6b
 work=$(mktemp -d "$HOME/x86sim-test.XXXXXX")
 curl -fL "https://codeload.github.com/x86sim/x86sim/tar.gz/$ref" -o "$work/source.tgz"
 bash setup/x86sim/build.sh "$work/source.tgz" \
-  "$HOME/.local/lib/x86sim/0.21.0" "$work/build"
+  "$HOME/.local/lib/x86sim/0.22.0" "$work/build"
 export MOBILE_X86SIM_BIN="$work/build/launcher/x86sim"
 export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
 export X86SIM_MOBILE_RUNNER=1
@@ -77,6 +77,43 @@ the increment for additional profiles under the same workload. Configure
 the [farm estimates](../../PERFORMANCE.md) on the host. A smaller
 estimate only changes admission. Verify sharing and responsiveness again
 after installing the apps. Avoid accounts and sensitive data in templates.
+
+## Keep one phone pausable within a shared budget
+
+The optional 0.22.0 build can place the MCP worker, helper and individual
+device scopes under the same user slice, `mobilerunner022.slice`. A pause
+then freezes one phone at a time. This mode requires user systemd, cgroup
+v2, the memory and swap controllers, and the staged **0.22.0** launcher.
+Keep `pool.sh` and `slice.sh` together. In a separate Linux wrapper,
+configure the isolated catalog, then run the following command.
+
+```bash
+export MOBILE_X86SIM_POOL_CORES=4
+exec bash /path/to/setup/x86sim/pool.sh --scopes 1792 2064 4608 \
+  /path/to/build/launcher/x86sim "$@"
+```
+
+All launches through this wrapper share one budget per Linux user.
+Start with a higher limit for larger apps. A new worker can join an
+active group only with matching caps. Stop the group before changing
+its limits. Omit `MOBILE_X86SIM_POOL_CORES` for no CPU quota. Keep
+`X86SIM_IO_MAX` nonzero so x86Sim creates the device scopes. A per-device
+limit can only reduce the memory available to that device.
+
+On [x86Sim 0.22.0](https://github.com/x86sim/x86sim/releases/tag/v0.22.0),
+a phone that remains paused for a minute can move inactive pages to
+compressed RAM. This requires zram-only swap, a kernel supporting
+`memory.reclaim` with a swappiness argument, swap permission on the phone
+and enough free swap. The first screen after resuming can take longer.
+The wrapper recognizes the short `/zram0` path that WSL can report,
+checking the device type, zram metadata and size before accepting it.
+Keep disk swap out of this experiment. Nothing here creates a swap
+device or changes global kernel settings.
+
+Use `pause_device` and `resume_device` on a pinned session. Verify an
+action after resuming. Paused devices do not count as active capacity.
+To keep pages in place, set `X86SIM_PAUSED_SWAP=off` for that launcher.
+Memory pressure can still cause normal kernel paging.
 
 ## Legacy launcher patch
 

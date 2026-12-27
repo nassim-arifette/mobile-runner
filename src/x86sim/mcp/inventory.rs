@@ -1,4 +1,4 @@
-//! Stock 0.21 holds one monitor lock across a one-second CPU sample for
+//! Official launchers take a one-second CPU sample for
 //! phones_list. Combine simultaneous boot reads before issuing that RPC.
 //! A read arriving after dispatch must observe a new sample. In particular
 //! sim_start, sim_resume and cleanup must never rely on a pre-action result.
@@ -15,8 +15,8 @@ use std::{
 const GATHER: Duration = Duration::from_millis(5);
 
 /// The device list and one admission decision for exactly this sample.
-/// Stock 0.21.0 can only reuse a compatible GPU helper after the first
-/// phone has opened its socket. Separate launchers never share a sample.
+/// On 0.21.0, stagger the first starts until the GPU socket opens.
+/// Separate launchers never share a sample.
 #[derive(Debug)]
 pub(in crate::x86sim) struct Snapshot {
     pub(in crate::x86sim) list: Value,

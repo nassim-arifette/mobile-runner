@@ -1,4 +1,4 @@
-"""Measure the 0.21.0 launcher in an empty Linux profile, without an Apple runtime.
+"""Measure a reviewed x86Sim launcher in an empty Linux profile, without an Apple runtime.
 
 Pass the extracted AppRun and a disk-backed scratch directory. Optionally add
 the Linux Rust test binary for the pooled inventory trials. See PERFORMANCE.md.
@@ -34,8 +34,10 @@ def prepare(root, launcher):
         env[key] = str(root / key)
     version = subprocess.check_output([launcher, "--version"], env=env, cwd=root,
                                       text=True, timeout=120)
-    if version.split()[:2] != ["x86Sim", "0.21.0"]:
-        raise RuntimeError("Use the official 0.21.0 AppRun")
+    release = version.split()[:2]
+    if release not in (["x86Sim", "0.21.0"], ["x86Sim", "0.22.0"]):
+        raise RuntimeError("Use the official 0.21.0 or 0.22.0 AppRun")
+    env["MOBILE_BENCH_VERSION"] = release[1]
     for i in range(1, 9):
         profile = root / "X86SIM_DATA/var" / f"device-a64-bench-{i}"
         profile.mkdir(parents=True)
@@ -74,7 +76,7 @@ def inventory(probe, env, n, shared):
                             check=True, text=True, capture_output=True)
     row, = [json.loads(line.split("M2_MEASUREMENT ", 1)[1])
             for line in report.stderr.splitlines() if "M2_MEASUREMENT " in line]
-    assert row["profiles"] == 8 and row["version"] == "0.21.0"
+    assert row["profiles"] == 8 and row["version"] == env["MOBILE_BENCH_VERSION"]
     assert row["processes"] == (1 if shared else n)
     return row
 
@@ -106,7 +108,7 @@ def server(env, low):
             signal.alarm(90)
             hello = request(p, 1, "initialize", protocolVersion="2025-06-18", capabilities={},
                             clientInfo={"name": "performance-test", "version": "1"})
-            assert hello["serverInfo"]["version"] == "0.21.0"
+            assert hello["serverInfo"]["version"] == env["MOBILE_BENCH_VERSION"]
             request(p, None, "notifications/initialized")
             yield p
         finally:
@@ -164,7 +166,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.scratch.resolve(strict=True)) as temp:
         env = prepare(Path(temp), launcher)
         order = ORDER[:2] if args.smoke else ORDER
-        report = {"version": "0.21.0", "profiles": 8, "trials": [], "captures": []}
+        report = {"version": env["MOBILE_BENCH_VERSION"], "profiles": 8, "trials": [], "captures": []}
         if probe:
             report["warmup"] = inventory(probe, env, 1, False)
             for n in (2, 8):

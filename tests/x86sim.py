@@ -2,7 +2,7 @@
 """Exercise mobile-runner mcp against a local x86Sim stdio fixture on Linux.
 
 python3 tests/x86sim.py PATH_TO_BINARY
-Wire format from x86sim/x86sim v0.13.2, v0.18.0 and v0.21.0, docs/JSON.md and mcp_parts/mod.rs.
+Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0 and v0.22.0, docs/JSON.md and mcp_parts/mod.rs.
 """
 import contextlib
 import json
@@ -31,7 +31,8 @@ FIRMWARE = "iPhone14-7_27.3.1_24C101"
 
 
 def serve():
-    stock = (Path.home() / "stock-021").exists()
+    modern = (Path.home() / "stock-022").exists()
+    stock = modern or (Path.home() / "stock-021").exists()
     installed = Path.home() / "firmware-installed"
     retail = Path.home() / "firmware-device"
     if sys.argv[1:2] == ["example"]:
@@ -101,7 +102,7 @@ def serve():
             result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                       "serverInfo": {"name": "x86sim", "version": "0.13.2"}}
             if stock:
-                result["serverInfo"]["version"] = "0.21.0"
+                result["serverInfo"]["version"] = "0.22.0" if modern else "0.21.0"
                 result["capabilities"].update(prompts={}, resources={})
             if exact_tap:
                 result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
@@ -533,6 +534,14 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([args for _, name, args in self.calls() if name == "sim_add_device"],
                          [{"name":"Test watch λ", "model":watch, "ios":"24R99"}])
         self.assertNotIn("sim_start", [name for _, name, _ in self.calls()])
+
+    def test_reviewed_022_inventory_supports_copy_and_firmware_without_a_boot(self):
+        (self.root / "stock-022").touch()
+        inventory = self.value("list_x86sim", live=True, include_firmware=True)
+        self.assertEqual(inventory["version"], "0.22.0")
+        self.assertTrue(inventory["supports_clone"] and inventory["supports_firmware"])
+        self.assertTrue(inventory["firmwares"])
+        self.assertFalse(any(tool in ("sim_start", "sim_stop") for _, tool, _ in self.calls()))
 
     def test_clone_stopped_simulator_checks_inventory_and_hides_paths(self):
         (self.root / "stock-021").touch()

@@ -160,7 +160,7 @@ jobs:
           import json
           with open("phones.json") as source:
               data = json.load(source)
-          assert data["version"] == "0.21.0" and data["supports_firmware"]
+          assert data["version"] == "0.22.0" and data["supports_firmware"]
           assert len(data["models"]) == 85 and len(data["firmwares"]) == 6
           assert not any(row.get("installed") for row in data["phones"] + data["firmwares"])
           assert all("url" not in row and "devices" not in row for row in data["firmwares"])

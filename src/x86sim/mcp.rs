@@ -41,7 +41,7 @@ pub(super) struct Features {
     pub(super) exact_tap: bool,
     pub(super) wave2: bool,
     single_status: bool,
-    stock_021: bool,
+    reviewed_stock: bool,
 }
 
 impl Features {
@@ -52,10 +52,13 @@ impl Features {
             exact_tap: ext["mobileRunnerExactTap"] == true,
             wave2: ext["mobileRunnerWave2"] == true,
             single_status: ext["mobileRunnerM2"] == true,
-            // v0.21.0 mcp_parts/mod.rs dispatches requests by ID and locks
+            // Both reviewed mcp_parts/mod.rs dispatch requests by ID and lock
             // actions by device. Recheck that contract before adding releases.
-            stock_021: hello["serverInfo"]["name"] == "x86sim"
-                && hello["serverInfo"]["version"] == "0.21.0"
+            reviewed_stock: hello["serverInfo"]["name"] == "x86sim"
+                && matches!(
+                    hello["serverInfo"]["version"].as_str(),
+                    Some("0.21.0" | "0.22.0")
+                )
                 && hello["protocolVersion"] == "2025-06-18"
                 && caps["prompts"].is_object()
                 && caps["resources"].is_object()
@@ -65,7 +68,7 @@ impl Features {
     }
 
     fn shareable(self) -> bool {
-        self.single_status || self.stock_021
+        self.single_status || self.reviewed_stock
     }
 }
 
@@ -88,7 +91,7 @@ impl Mcp {
     // Both launchers understand settle=false. Conditional previews and
     // native resizing are separate extensions on the optimized launcher.
     pub(super) fn preview_support(&mut self) -> Option<PreviewSupport> {
-        if self.features.stock_021 {
+        if self.features.reviewed_stock {
             return Some(PreviewSupport::default());
         }
         if !self.features.wave2 {
@@ -203,7 +206,7 @@ impl Mcp {
     pub(super) fn profile_controls(&mut self) -> Result<ProfileControls> {
         // The pinned release offers both tools. Query other launchers once
         // per admission and always refresh the actual pairs when supported.
-        let (pairs, can_clone) = if self.features.stock_021 {
+        let (pairs, can_clone) = if self.features.reviewed_stock {
             (true, true)
         } else {
             let tools = self.tools()?;
@@ -240,13 +243,13 @@ impl Mcp {
     }
 
     pub(super) fn supports_firmware(&self) -> bool {
-        self.features.stock_021
+        self.features.reviewed_stock
     }
 
     pub(super) fn firmware_launcher(&self) -> Result<std::process::Command> {
         ensure!(
             self.supports_firmware(),
-            "select the official x86Sim 0.21.0 launcher for experimental firmware"
+            "select the official x86Sim 0.21.0 or 0.22.0 launcher for experimental firmware"
         );
         // Use the installation that produced this client's inventory even
         // if a different launcher is registered while the panel is open.

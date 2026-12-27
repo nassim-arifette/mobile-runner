@@ -1,4 +1,4 @@
-"""Measure x86Sim 0.21.0 translations for a trained, offline test runtime on Linux.
+"""Measure x86Sim 0.21.0 and 0.22.0 translations for a trained, offline test runtime on Linux.
 
 The default prints a plan. --build compiles into a fresh output directory.
 This experiment never installs an image or starts a phone. See PERFORMANCE.md.
@@ -83,7 +83,7 @@ def stage(source, output):
 
 
 def planned_placement(table):
-    """Match x86Sim 0.21's appcache::without_apps before asking for the image ID."""
+    """Match the launcher's appcache::without_apps before asking for the image ID."""
     if os.environ.get("X86SIM_APP_AOT", "").strip() in ("1", "sync"):
         return table
     # The fifth field is the entire path, including any spaces. Keep every
@@ -108,8 +108,9 @@ def footprint(output, image):
 
 
 def measure(launcher, phone, source, output, build):
-    if subprocess.check_output([launcher, "--version"], text=True).split()[:2] != ["x86Sim", "0.21.0"]:
-        raise ValueError("Use the official 0.21.0 launcher")
+    release = subprocess.check_output([launcher, "--version"], text=True).split()[:2]
+    if release not in (["x86Sim", "0.21.0"], ["x86Sim", "0.22.0"]):
+        raise ValueError("Use the official 0.21.0 or 0.22.0 launcher")
     device = profile(launcher, phone, source)
     cache = stage(source, output)
     staged = cache / "placement.txt"

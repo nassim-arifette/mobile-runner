@@ -325,10 +325,13 @@ impl X86Sim {
                 }
             }
             match phase.observe(device, phone, Instant::now())? {
-                // Give a simultaneous stock launcher start one fresh status
-                // round to register its helper. Recheck ownership and state
-                // before acting. Metal can be disabled, so wait at most once.
-                Next::Start if !deferred_for_gpu && sample.defer_for_gpu(device) => {
+                // 0.22 locks helper allocation in the launcher. Only 0.21
+                // needs an extra sample between simultaneous cold starts.
+                Next::Start
+                    if self.client.version == "0.21.0"
+                        && !deferred_for_gpu
+                        && sample.defer_for_gpu(device) =>
+                {
                     deferred_for_gpu = true;
                 }
                 Next::Start => {

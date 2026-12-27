@@ -83,10 +83,14 @@ impl Prepared<'_> {
         }
     }
 
-    pub(super) fn boot(&self, runner: &mut Runner) -> Result<Reply> {
+    pub(super) fn boot(
+        &self,
+        runner: &mut Runner,
+        wait_load: impl FnMut(std::time::Duration) -> Result<bool>,
+    ) -> Result<Reply> {
         match self {
             Self::Android { avd, options, .. } => runner.farm_android(avd, options.clone()),
-            Self::X86Sim { phone, low_ram, .. } => runner.farm_x86sim(phone, *low_ram),
+            Self::X86Sim { phone, low_ram, .. } => runner.farm_x86sim(phone, *low_ram, wait_load),
         }
     }
 

@@ -345,6 +345,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
           if [[ "$(uname -m)" == x86_64 ]]; then
+            # The preinstalled WDA repeatedly timed out on Intel. Have
+            # XCTest launch the already compiled WebDriverAgent
+            # from DerivedData while Android is still off.
+            unset MOBILE_WDA_INSTALL
             export ANDROID_USER_HOME="$HOME/.android"
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"

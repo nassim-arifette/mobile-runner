@@ -192,6 +192,10 @@ def serve():
                     return  # Drop a status reply after acknowledging sim_start.
                 # The first running device is deliberately not the requested phone.
                 data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                if (Path.home() / "busy-host").exists():
+                    data["phones"][0] = phone("busy", "off")
+                    data["limits"] = dict(can_boot=False, reasons=["load"], limits={"max_load": 16},
+                                          usage={"load1": 17.1})
                 if stock:
                     for device in data["phones"]:
                         device["kind"] = "simulator"
@@ -207,6 +211,8 @@ def serve():
                         device.update(updates.pop(0))
                 if state == "starting":
                     state = "running"
+            elif name == "sim_start" and target == "busy" and (Path.home() / "busy-host").exists():
+                text, error = "not starting busy: host limit reached: load 17.1, a boot needs it under 16.0", True
             elif name == "sim_start":
                 assert target == "qa" and state == "off"
                 state = "starting"
@@ -1159,6 +1165,39 @@ class X86SimTest(unittest.TestCase):
                     self.assertEqual([r["estimated_mib"] for r in started], [1024, expected], started)
                     self.assertEqual(started[1]["retained_mib"], expected)
                     self.assertNotIn("isError", agent.tool("stop", target="qa"))
+
+    def test_live_farm_waits_before_start_and_never_replays_a_refusal(self):
+        (self.root / "stock-021").touch()
+        (self.root / "busy-host").touch()
+        devices = {k: {"x86sim": k} for k in ("qa", "busy")}
+        env = dict(HOME=str(self.root), MOBILE_X86SIM_SHARED_MCP="1",
+                   MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"),
+                   MOBILE_X86SIM_LOW_RAM="1", MOBILE_X86SIM_FARM_ESTIMATE_MIB="1024",
+                   MOBILE_X86SIM_FARM_ADDITIONAL_MIB="512")
+        for wait in (0, 50):
+            with self.subTest(wait=wait), contextlib.closing(Agent("--studio", env)) as agent:
+                agent.studio_url()
+
+                def group(plan):
+                    response = agent.tool("run_matrix", targets=list(devices), steps=[], parallelism=1,
+                                          farm=dict(devices=devices, keep_running=True, reserve_mib=0,
+                                                    pressure_wait_ms=wait, plan_only=plan))
+                    self.assertNotIn("isError", response, response)
+                    return json.loads(response["content"][0]["text"])
+
+                if not all(row["fits_live_group"] for row in group(True)["results"]):
+                    self.skipTest("Insufficient headroom for two test devices")
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                report = group(False)
+                self.assertEqual([r["ok"] for r in report["results"]], [True, False], report)
+                self.assertIn("host limit reached", report["results"][1]["error"])
+                self.assertEqual(report["farm"]["pressure_waited_ms"], wait)
+                self.assertEqual(report["farm"].get("x86sim_load_waited_ms", 0), wait)
+                self.assertEqual(report["farm"]["pressure_holds"], int(bool(wait)))
+                calls = self.calls()[before:]
+                self.assertEqual([args for _, op, args in calls if op == "sim_start"],
+                                 [{"phone": "qa"}, {"phone": "busy"}])
+                self.assertNotIn("isError", agent.tool("stop", target="qa"))
 
     def test_stock_farm_rechecks_kind_under_lock_before_boot(self):
         (self.root / "stock-021").touch()

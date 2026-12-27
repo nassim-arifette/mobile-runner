@@ -15,6 +15,7 @@ struct State {
     refused_at_mib: Option<u64>,
     pressure_holds: u64,
     pressure_waited_ms: u64,
+    load_waited_ms: u64,
 }
 
 pub(super) struct Admission {
@@ -28,6 +29,7 @@ pub(super) struct Admission {
 pub(super) struct Permit<'a> {
     gate: &'a Admission,
     estimate: u64,
+    held: bool,
     booting: bool,
 }
 
@@ -47,9 +49,13 @@ impl Admission {
         self
     }
 
-    pub(super) fn pressure(&self) -> (u64, u64) {
+    pub(super) fn pressure(&self) -> (u64, u64, u64) {
         let state = self.state.lock().unwrap();
-        (state.pressure_holds, state.pressure_waited_ms)
+        (
+            state.pressure_holds,
+            state.pressure_waited_ms,
+            state.load_waited_ms,
+        )
     }
 
     pub(super) fn peak(&self) -> usize {
@@ -124,6 +130,7 @@ impl Admission {
                 return Ok(Permit {
                     gate: self,
                     estimate,
+                    held: delay_ms != 250,
                     booting: true,
                 });
             }
@@ -166,6 +173,46 @@ impl Admission {
 }
 
 impl Permit<'_> {
+    /// A busy x86Sim host may need time between live boots. Use only the
+    /// group's remaining pressure allowance and release the lock over I/O.
+    pub(super) fn wait_for_load(
+        &mut self,
+        timeout: std::time::Duration,
+        wait: impl FnOnce(std::time::Duration),
+        read: impl FnOnce() -> Option<u64>,
+    ) -> Result<bool, (&'static str, String)> {
+        let needed = self.estimate + self.gate.reserve_mib;
+        let mut state = self.gate.state.lock().unwrap();
+        let remaining = self.gate.pressure_wait_ms - state.pressure_waited_ms;
+        let pause = timeout.min(std::time::Duration::from_millis(remaining.min(2000)));
+        let ms = pause.as_millis() as u64;
+        if ms == 0
+            || state.kept == 0
+            || self
+                .gate
+                .initial
+                .is_none_or(|budget| state.retained + needed > budget)
+        {
+            return Ok(false);
+        }
+        if !self.held {
+            state.pressure_holds += 1;
+            self.held = true;
+        }
+        state.pressure_waited_ms += ms;
+        state.load_waited_ms += ms;
+        drop(state);
+        wait(std::time::Duration::from_millis(ms));
+        // A load delay must never turn a stale RAM sample into admission.
+        match read() {
+            Some(free) if free >= needed => Ok(true),
+            Some(free) => Err(("FARM_LOW_MEMORY", format!(
+                "After waiting for x86Sim host load, {needed} MiB required including reserve, {free} MiB available. No device started."
+            ))),
+            None => Err(("FARM_MEMORY_UNKNOWN", "Memory reading lost while waiting for x86Sim host load. No device started.".into())),
+        }
+    }
+
     /// A successful boot may use more RAM than estimated. Give short startup
     /// allocations time to drain before deciding whether to publish a guest.
     /// The permit still serializes boots. No admission lock is held over I/O.
@@ -243,6 +290,51 @@ mod tests {
     use std::{sync::mpsc::channel, time::Duration};
 
     #[test]
+    fn memory_and_load_waits_share_time_and_count_one_target_once() {
+        let gate = Admission::new(768, Some(4200)).with_pressure_wait(3000);
+        let mut first = gate.enter(1500, || Some(4200)).unwrap();
+        let prevent = |_| panic!("Unexpected hold");
+        let timeout = Duration::from_secs(10);
+        assert!(!first.wait_for_load(timeout, prevent, || None).unwrap());
+        first.keep(1500, true);
+        let mut memory = [900, 1180].into_iter();
+        let mut next = gate.enter_with(400, || memory.next(), |_| {}).unwrap();
+        let mut pauses = Vec::new();
+        for stay in [true, true, false] {
+            assert_eq!(
+                next.wait_for_load(
+                    timeout,
+                    |d| {
+                        assert_eq!(gate.kept(), 1);
+                        pauses.push(d.as_millis());
+                    },
+                    || Some(1168)
+                )
+                .unwrap(),
+                stay
+            );
+        }
+        assert_eq!(pauses, [2000, 750]);
+        assert_eq!(gate.pressure(), (1, 3000, 2750));
+    }
+
+    #[test]
+    fn load_wait_respects_the_boot_deadline_and_requires_fresh_headroom() {
+        let gate = Admission::new(768, Some(4200)).with_pressure_wait(2000);
+        gate.enter(1500, || Some(4200)).unwrap().keep(1500, true);
+        for (free, code) in [
+            (None, "FARM_MEMORY_UNKNOWN"),
+            (Some(1167), "FARM_LOW_MEMORY"),
+        ] {
+            let mut next = gate.enter(400, || Some(3000)).unwrap();
+            let timeout = Duration::from_millis(321);
+            let failure = next.wait_for_load(timeout, |d| assert_eq!(d, timeout), || free);
+            assert_eq!(failure.unwrap_err().0, code);
+        }
+        assert_eq!(gate.pressure(), (2, 642, 642));
+    }
+
+    #[test]
     fn a_live_group_can_wait_for_ram_without_restarting_a_device_or_holding_the_gate() {
         let gate = Admission::new(768, Some(4800)).with_pressure_wait(1200);
         gate.enter(1280, || Some(4800)).unwrap().keep(768, false);
@@ -260,7 +352,7 @@ mod tests {
             .unwrap();
         permit.keep(768, false);
         assert_eq!(delays, [250, 500]);
-        assert_eq!(gate.pressure(), (1, 750));
+        assert_eq!(gate.pressure(), (1, 750, 0));
 
         // The next two devices can use only the last 450 ms between them.
         for _ in 0..2 {
@@ -271,7 +363,7 @@ mod tests {
             assert_eq!(error.0, "FARM_LOW_MEMORY");
         }
         assert_eq!(delays, [250, 500, 250, 200]);
-        assert_eq!(gate.pressure(), (2, 1200));
+        assert_eq!(gate.pressure(), (2, 1200, 0));
         assert_eq!(gate.kept(), 2);
     }
 
@@ -288,7 +380,7 @@ mod tests {
         gate.enter(1280, || Some(3600)).unwrap().keep(768, false);
         assert_eq!(denied(1280, None), "FARM_MEMORY_UNKNOWN");
         assert_eq!(denied(2304, Some(3000)), "FARM_LOW_MEMORY");
-        assert_eq!(gate.pressure(), (0, 0));
+        assert_eq!(gate.pressure(), (0, 0, 0));
     }
 
     #[test]

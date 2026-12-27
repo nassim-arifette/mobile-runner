@@ -229,7 +229,7 @@ impl Started {
 impl X86Sim {
     pub fn start(phone: &str, low_ram: Option<bool>) -> Result<Self> {
         let (mut sim, timeout) = Self::claim(phone, low_ram)?;
-        sim.boot(timeout, false)?;
+        sim.boot(timeout, false, |_| Ok(false))?;
         Ok(sim)
     }
 
@@ -260,15 +260,26 @@ impl X86Sim {
         Ok((sim, timeout))
     }
 
-    pub(crate) fn boot(&mut self, timeout: Duration, exclusive: bool) -> Result<()> {
+    fn require_independent(&mut self) -> Result<()> {
+        ensure!(
+            !self.client.profile_controls()?.linked_boots.contains(&self.phone),
+            "farm requires an independent profile. Disable starting and stopping the pair together in x86Sim or choose another profile"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn boot(
+        &mut self,
+        timeout: Duration,
+        exclusive: bool,
+        mut wait_load: impl FnMut(Duration) -> Result<bool>,
+    ) -> Result<()> {
         let name = self.phone.clone();
         let phone = name.as_str();
         if exclusive {
-            ensure!(
-                !self.client.profile_controls()?.linked_boots.contains(phone),
-                "farm requires an independent profile. Disable starting and stopping the pair together in x86Sim or choose another profile"
-            );
+            self.require_independent()?;
         }
+        let mut delayed_id: Option<String> = None;
         let mut phase = BootPhase::Initial;
         let mut deferred_for_gpu = false;
         let began = Instant::now();
@@ -297,6 +308,21 @@ impl X86Sim {
             // attach, resume or install an app into someone else's session.
             if exclusive && matches!(phase, BootPhase::Initial) {
                 require_stopped_simulator(device, self.client.supports_firmware(), "farm")?;
+                ensure!(
+                    delayed_id.as_deref().is_none_or(|id| device["id"] == id),
+                    "x86Sim profile changed while waiting for host load"
+                );
+                // Use the status we already fetched. Never queue another holder's
+                // device for eviction or replay a sim_start after a failure.
+                if let Some(id) = device["id"].as_str().filter(|id| !id.is_empty()) {
+                    if super::limits::load_limited(&sample.list)
+                        && wait_load(deadline.saturating_duration_since(Instant::now()))?
+                    {
+                        delayed_id.get_or_insert_with(|| id.to_owned());
+                        self.require_independent()?;
+                        continue;
+                    }
+                }
             }
             match phase.observe(device, phone, Instant::now())? {
                 // Give a simultaneous stock launcher start one fresh status

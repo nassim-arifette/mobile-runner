@@ -133,10 +133,15 @@ impl Runner {
         })
     }
 
-    pub(crate) fn farm_x86sim(&mut self, phone: &str, low_ram: bool) -> Result<Reply> {
+    pub(crate) fn farm_x86sim(
+        &mut self,
+        phone: &str,
+        low_ram: bool,
+        wait_load: impl FnMut(std::time::Duration) -> Result<bool>,
+    ) -> Result<Reply> {
         self.free()?;
         let (mut session, timeout) = X86Sim::claim(phone, Some(low_ram))?;
-        let ready = session.boot(timeout, true);
+        let ready = session.boot(timeout, true, wait_load);
         // Keep ownership even when readiness fails. The farm always closes
         // this slot and must see a failed shutdown before admitting more work.
         self.device = Some(Device::X86Sim(Box::new(session)));

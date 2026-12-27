@@ -30,8 +30,8 @@ pub(super) struct Farm {
     /// Leave this much physical memory and Windows commit free. Defaults to 768 MiB.
     #[schemars(range(min = 0, max = 1048576))]
     reserve_mib: Option<u64>,
-    /// For keep_running only. Total time to wait for transient memory
-    /// pressure between boots. Defaults to 4000 ms per group. Zero disables it.
+    /// For keep_running only. Wait for RAM or x86Sim host load between
+    /// boots. Defaults to 4000 ms per group. Zero disables it.
     #[schemars(range(min = 0, max = 60000))]
     pressure_wait_ms: Option<u64>,
     /// Windows live groups only. Try one trim per restored compact Android 11
@@ -190,9 +190,12 @@ impl Farm {
                     lease.publish(name);
                 }
             }
-            let (holds, waited) = admission.pressure();
+            let (holds, waited, load) = admission.pressure();
             summary["pressure_holds"] = json!(holds);
             summary["pressure_waited_ms"] = json!(waited);
+            if load > 0 {
+                summary["x86sim_load_waited_ms"] = json!(load);
+            }
             summary["started"] = json!(admission.kept());
             if density.is_some() {
                 summary["trimmed"] = json!(rows
@@ -245,11 +248,20 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn boot(&self, runner: &mut Runner) -> Result<()> {
+    fn boot(&self, runner: &mut Runner, permit: &mut Permit<'_>) -> Result<()> {
         let fleet = self.run.fleet;
         self.check()?;
         fleet.watch().begin_session(self.name);
-        let reply = context::reserving(fleet, self.name, || self.device.boot(runner))?;
+        let reply = context::reserving(fleet, self.name, || {
+            self.device.boot(runner, |timeout| {
+                self.check()?;
+                let waited = permit
+                    .wait_for_load(timeout, std::thread::sleep, || headroom(self.density))
+                    .map_err(|(code, why)| tool_error::preflight(code, why))?;
+                self.check()?;
+                Ok(waited)
+            })
+        })?;
         fleet.register(self.name, devices::started_devices(runner, &[], &reply))?;
         if let Some(session) = fleet.watch().sessions.get_mut(self.name) {
             session.profile = Arc::new(runner.profile_source());
@@ -262,7 +274,7 @@ impl Job<'_> {
         let mut runner = slot.lock().unwrap();
         let started = Instant::now();
         let mut trimmed = false;
-        let ready = self.boot(&mut runner).and_then(|()| {
+        let ready = self.boot(&mut runner, &mut permit).and_then(|()| {
             if self.keep_running {
                 permit
                     .check_live(|| headroom(self.density), std::thread::sleep)

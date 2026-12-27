@@ -30,6 +30,18 @@ fn setting(name: &str) -> Result<Option<String>> {
         .transpose()
 }
 
+/// Treat host load as a transient refusal only when the launcher reports
+/// both a blocked boot and a live threshold. Leave other gates to x86Sim.
+pub(super) fn load_limited(inventory: &serde_json::Value) -> bool {
+    let host = &inventory["limits"];
+    host["can_boot"] == false
+        && host["reasons"].as_array().is_some_and(|r| r.len() == 1)
+        && host["usage"]["load1"]
+            .as_f64()
+            .zip(host["limits"]["max_load"].as_f64())
+            .is_some_and(|(load, max)| max > 0.0 && load >= max)
+}
+
 pub(crate) struct SharedSession {
     _client: super::Mcp,
 }
@@ -77,6 +89,28 @@ fn parse(first: Option<&str>, next: Option<&str>) -> Result<Budget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_live_load_refusal_can_defer_a_boot() {
+        let reply = |load, max, can_boot, reasons: &[&str]| {
+            serde_json::json!({
+                "limits": {
+                    "limits": {"max_load": max},
+                    "usage": {"load1": load},
+                    "can_boot": can_boot,
+                    "reasons": reasons,
+                }
+            })
+        };
+        assert!(load_limited(&reply(17.1, 16., false, &["load"])));
+        assert!(load_limited(&reply(16., 16., false, &["load"])));
+        assert!(!load_limited(&reply(16., 16., true, &["load"])));
+        assert!(!load_limited(&reply(2., 16., false, &["memory"])));
+        assert!(!load_limited(&reply(18., 16., false, &["load", "count"])));
+        assert!(!load_limited(&reply(18., 0., false, &["memory"])));
+        assert!(!load_limited(&serde_json::json!({"limits": null})));
+        assert!(!load_limited(&serde_json::json!({})));
+    }
 
     #[test]
     fn only_a_bounded_host_estimate_changes_the_farm_budget() {

@@ -286,6 +286,14 @@ function showFarmProgress(sessions) {
 
 // Launch controls do not submit or retain the form's test steps, evidence,
 // or typed app settings. The live sessions are managed like ordinary cards.
+function farmWaitSummary(farm) {
+  const ms = farm?.pressure_waited_ms;
+  if (!(ms > 0)) return "";
+  const cpu = farm.x86sim_load_waited_ms || 0;
+  const reason = !cpu ? "free memory" : cpu === ms ? "x86Sim CPU load" : "free memory and x86Sim CPU load";
+  return " Waited " + (ms / 1000).toFixed(2) + " s for " + reason + " between starts.";
+}
+
 async function startFarmGroup() {
   if (farmState.launching || matrixBusy || groupUploading || !farmState.enabled) return;
   const label = $("farmSummary");
@@ -304,12 +312,11 @@ async function startFarmGroup() {
     farmState.pending = null;
     const failed = result.results.filter((r) => !r.ok);
     const started = result.results.filter((r) => r.ok && r.kept_awake).length;
-    const waited = result.farm?.pressure_waited_ms;
     const trims = result.farm?.trimmed;
     const message = started + " of " + targets.length + " started and kept awake." +
       (Number.isInteger(trims) && started ? " Trimmed " + trims + " of " + started + " after boot." +
         (trims < started ? " Other copies kept the full RAM estimate." : "") : "") +
-      (waited > 0 ? " Waited " + (waited / 1000).toFixed(2) + " s for free memory between starts." : "") +
+      farmWaitSummary(result.farm) +
       (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
     await refresh(false);
     if (revision === farmState.revision && $("matrixDialog").open && !failed.length)

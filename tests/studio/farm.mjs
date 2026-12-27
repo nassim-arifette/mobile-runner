@@ -197,6 +197,19 @@ test("Switching to live sessions drops the farm recipe and keeps an explicit con
   assert.equal(args.farm, undefined);
 });
 
+test("Report x86Sim CPU delays separately from RAM and count each delay once", async () => {
+  for (const [load, reason] of [[750, "x86Sim CPU load"], [500, "free memory and x86Sim CPU load"]]) {
+    const ui = await studio(0, ({ arguments: args }) => Response.json({
+      ok: false, farm: { started: 0, keep_running: true, pressure_waited_ms: 750, x86sim_load_waited_ms: load },
+      results: args.targets.map((target) => ({ target, ok: false, error: "Host busy" })),
+    }), devices);
+    const $ = ui.document.getElementById;
+    $("emptyFarm").onclick();
+    await $("farmStart").onclick();
+    assert.ok($("farmSummary").textContent.includes("Waited 0.75 s for " + reason + " between starts."));
+  }
+});
+
 test("Only a live group can change the total time spent waiting for RAM", async () => {
   for (const wait of ["0", "15000", "30000", "60000"]) {
     const ui = await studio(0, ({ arguments: args }) => Response.json({

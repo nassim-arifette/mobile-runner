@@ -17,6 +17,14 @@ mkdir -- "$dest"
 mkdir "$dest/bin"
 install -m 700 "$bin" "$dest/bin/x86sim"
 ln -s "$app/usr" "$dest/usr"
+# The launcher looks for firmware helpers beside its own executable.
+# Keep the release's files in place and preserve incomplete catalogs.
+for name in ikernel fwprep guest guest-mac gpu; do
+    helper="usr/share/x86sim/bin/$name"
+    if [[ -e "$app/$helper" ]]; then
+        ln -s "../$helper" "$dest/bin/$name"
+    fi
+done
 sed 's|^B=\$APP/tools/launcher/target/release$|B="$HERE/bin"|' "$app/AppRun" > "$dest/x86sim"
 grep -Fqx 'B="$HERE/bin"' "$dest/x86sim"
 chmod 700 "$dest/x86sim"

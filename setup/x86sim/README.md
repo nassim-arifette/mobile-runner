@@ -23,8 +23,13 @@ Use a separate test catalog without accounts or personal data. Build
 on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
 GNU tar and patch. The script checks the source archive and AppRun
 digests, builds with locked dependencies and stages a launcher in a new
-directory. Keep the original extracted AppImage in place. The following
-example assumes you have installed 0.22.0 with Mobile Runner.
+directory. Keep the original extracted AppImage in place. The staging
+script links its installed firmware tools and guest helpers beside the
+new executable. The launcher checks those paths before it offers
+firmware. A release without the helpers keeps its original restrictions.
+Run `firmware list --json` on both launchers to compare the offered IDs
+without downloading anything. The following example assumes you have
+installed 0.22.0 with Mobile Runner.
 
 ```bash
 ref=e9df69f01a9a8306bd61009e889051a80a685e6b

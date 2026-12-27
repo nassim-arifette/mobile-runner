@@ -58,6 +58,15 @@ for version in 0.16.0 0.21.0 0.22.0; do
     test -s "$compat/mobile-runner-$version.patch"
     echo "$version" > "$app/usr/share/x86sim/VERSION"
     dest="$tmp/alternative $version"
+    helpers="$app/usr/share/x86sim/bin"
+    if [[ $version == 0.22.0 ]]; then
+        mkdir -p "$helpers/guest" "$helpers/guest-mac" "$helpers/gpu"
+        for name in ikernel fwprep; do
+            printf '#!/bin/sh\nexit 0\n' > "$helpers/$name"
+            chmod 700 "$helpers/$name"
+        done
+        touch "$helpers/unrelated"
+    fi
     if bash "$compat/build.sh" "$bad" "$app" "$dest" >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
     grep -q 'Unexpected SHA-256' "$tmp/error"
     test ! -e "$dest"
@@ -65,6 +74,15 @@ for version in 0.16.0 0.21.0 0.22.0; do
     test "$("$dest/x86sim" 'two words')" = 'staged two words'
     test "$(readlink "$dest/usr")" = "$(realpath "$app/usr")"
     test "$("$app/AppRun")" = stock
+    if [[ $version == 0.22.0 ]]; then
+        # The launcher checks its own directory before offering firmware.
+        for name in ikernel fwprep guest guest-mac gpu; do
+            [[ -L "$dest/bin/$name" && "$dest/bin/$name" -ef "$helpers/$name" ]]
+        done
+        [[ ! -e "$dest/bin/unrelated" ]]
+    else
+        [[ ! -e "$dest/bin/ikernel" && ! -L "$dest/bin/ikernel" ]]
+    fi
     if bash "$compat/stage.sh" "$app" "$tmp/custom" "$dest" 2>"$tmp/error"; then exit 1; fi
 done
 echo 0.20.0 > "$app/usr/share/x86sim/VERSION"

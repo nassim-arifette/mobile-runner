@@ -5,7 +5,7 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod sharing;
 
-use super::{Reading, MIN_INTERVAL};
+use super::{Reading, Source, MIN_INTERVAL};
 use crate::{linux_engine, proc};
 use serde::Deserialize;
 use std::{
@@ -86,9 +86,48 @@ impl Phones {
         since: Instant,
         collect: impl FnOnce() -> Option<Report>,
     ) -> Reading {
-        let Ok(mut cache) = self.0.try_lock() else {
-            return Reading::empty("busy");
-        };
+        self.with_batch(since, collect, |batch| batch.read(name))
+            .unwrap_or_else(|| Reading::empty("busy"))
+    }
+
+    pub(super) fn selected(&self, sources: &[&Source], readings: &mut [Reading]) {
+        self.selected_with(sources, readings, read_report)
+    }
+
+    fn selected_with(
+        &self,
+        sources: &[&Source],
+        readings: &mut [Reading],
+        collect: impl FnOnce() -> Option<Report>,
+    ) {
+        // A slow device list can outlive its own cache window. Check freshness
+        // once against the newest session, then keep one report for every row.
+        let newest = sources
+            .iter()
+            .filter_map(|s| match s {
+                Source::Phone { since, .. } => Some(*since),
+                _ => None,
+            })
+            .max();
+        let Some(since) = newest else { return };
+        self.with_batch(since, collect, |batch| {
+            for (source, reading) in sources.iter().zip(readings.iter_mut()) {
+                if let Source::Phone { name, .. } = source {
+                    *reading = batch.read(name);
+                }
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            batch.complete(sources, readings);
+        });
+    }
+
+    fn with_batch<T>(
+        &self,
+        since: Instant,
+        collect: impl FnOnce() -> Option<Report>,
+        read: impl FnOnce(&mut Batch) -> T,
+    ) -> Option<T> {
+        let mut cache = self.0.try_lock().ok()?;
         // A session opened after collection began cannot inherit a previous
         // phone's sample, even if it reused the same x86Sim profile.
         if cache
@@ -104,13 +143,18 @@ impl Phones {
                 readings: BTreeMap::new(),
             });
         }
-        let batch = cache.as_mut().unwrap();
+        cache.as_mut().map(read)
+    }
+}
+
+impl Batch {
+    fn read(&mut self, name: &str) -> Reading {
         // The Linux fallback walks the phone's process tree. Do this once
         // per reported phone even when several tabs show the same device.
-        if let Some(reading) = batch.readings.get(name) {
+        if let Some(reading) = self.readings.get(name) {
             return reading.clone();
         }
-        let mut matches = batch
+        let mut matches = self
             .report
             .iter()
             .flat_map(|r| &r.phones)
@@ -128,7 +172,7 @@ impl Phones {
         // read their mappings. A Linux host may still be able to account
         // for its own guests across sibling user namespaces.
         let mut sample = Reading {
-            sampled_at_ms: Some(batch.at_ms),
+            sampled_at_ms: Some(self.at_ms),
             cpu_pct: p.cpu_pct.filter(|v| *v >= 0.),
             memory_mib: p.memory_mb.filter(|v| *v > 0.),
             gpu_helper_mib: p.gpu_memory_mb.filter(|v| *v > 0.),
@@ -144,7 +188,7 @@ impl Phones {
                 super::linux::phone_memory(path, &mut sample);
             }
         }
-        batch.readings.insert(name.to_owned(), sample.clone());
+        self.readings.insert(name.to_owned(), sample.clone());
         sample
     }
 }
@@ -161,6 +205,40 @@ mod tests {
         serde_json::from_value(json!({"schema":1,"phones":[phone]})).unwrap()
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn one_report_covers_new_and_old_sessions_in_any_order() {
+        let phones = Phones::default();
+        let early = Source::phone("qa λ".into());
+        let load = |mb| {
+            let mut r = fixture();
+            r.phones[0].memory_mb = Some(mb);
+            // No host probe needed to exercise device-list caching.
+            r.phones[0].path = None;
+            let mut second = fixture().phones.remove(0);
+            second.name = "東京".into();
+            second.path = None;
+            r.phones.push(second);
+            Some(r)
+        };
+        let mut rows = vec![Reading::empty("busy"); 3];
+        phones.selected_with(&[&early], &mut rows[..1], || load(20.));
+        assert_eq!(rows[0].memory_mib, Some(20.));
+        let late = Source::Phone {
+            name: "東京".into(),
+            since: phones.0.lock().unwrap().as_ref().unwrap().started + Duration::from_nanos(1),
+        };
+        rows[1] = Reading::empty("pending");
+        phones.selected_with(&[&early, &Source::Pending, &late], &mut rows, || load(30.));
+        assert_eq!(rows[0].memory_mib, Some(30.));
+        assert_eq!(rows[1].state, "pending");
+        assert_eq!(rows[2].memory_mib, Some(1536.5));
+        assert_eq!(rows[0].sampled_at_ms, rows[2].sampled_at_ms);
+        let mut busy = vec![Reading::empty("busy"); 2];
+        let _held = phones.0.lock().unwrap();
+        phones.selected_with(&[&late, &early], &mut busy, || unreachable!());
+        assert!(busy.iter().all(|row| row.state == "busy"));
+    }
     #[test]
     fn keeps_shared_helper_separate_and_reuses_one_snapshot() {
         let phones = Phones::default();

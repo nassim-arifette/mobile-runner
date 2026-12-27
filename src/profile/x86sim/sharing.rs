@@ -1,41 +1,28 @@
 //! Add a resident breakdown for explicitly selected phones. The path is an
 //! identity marker, never a path for the profiler to open or send to Studio.
-use super::{Phones, Reading};
+use super::{Batch, Reading};
 use crate::profile::Source;
 
-impl Phones {
-    pub(in crate::profile) fn complete(&self, sources: &[&Source], readings: &mut [Reading]) {
+impl Batch {
+    pub(in crate::profile) fn complete(&mut self, sources: &[&Source], readings: &mut [Reading]) {
         self.complete_with(sources, readings, guest_rollups)
     }
 
     fn complete_with(
-        &self,
+        &mut self,
         sources: &[&Source],
         readings: &mut [Reading],
         probe: impl FnOnce(&[&str], bool) -> Option<Vec<Option<Rollup>>>,
     ) {
-        if !sources
-            .iter()
-            .any(|source| matches!(source, Source::Phone { .. }))
-        {
-            return;
-        }
-        let Ok(mut cache) = self.0.try_lock() else {
-            return;
-        };
-        let Some(batch) = cache.as_mut() else { return };
-        let Some(report) = &batch.report else { return };
-
-        // Don't combine details from one device-list sample with another.
-        // This cache is independent of the fleet and uses try_lock throughout.
+        let Some(report) = &self.report else { return };
         let group = sources.len() > 1 && sources.iter().all(|s| matches!(s, Source::Phone { .. }));
         let mut requests = Vec::new();
         for (source, reading) in sources.iter().zip(readings) {
             let Source::Phone { name, since } = source else {
                 continue;
             };
-            if batch.started < *since
-                || reading.sampled_at_ms != Some(batch.at_ms)
+            if self.started < *since
+                || reading.sampled_at_ms != Some(self.at_ms)
                 || reading.state != "ready"
                 || (!group && reading.resident.is_some())
             {
@@ -97,7 +84,7 @@ impl Phones {
         }
         for (phone, _, reading) in requests {
             if reading.resident.is_some() {
-                batch.readings.insert(phone.name.clone(), reading.clone());
+                self.readings.insert(phone.name.clone(), reading.clone());
                 // Never cache a group intersection in a per-phone sample.
                 reading.translated_overlap_mib = translated;
             }
@@ -178,7 +165,7 @@ mod tests {
 
     #[test]
     fn only_a_full_selection_gets_a_fresh_intersection() {
-        let phones = Phones::default();
+        let phones = super::super::Phones::default();
         let since = std::time::Instant::now();
         let source = |name: &str| Source::Phone {
             name: name.into(),
@@ -193,6 +180,8 @@ mod tests {
         };
         let first = phones.sample("Équipe", since, load);
         let mut pair = [first, phones.sample("東京", since, || unreachable!())];
+        let mut guard = phones.0.lock().unwrap();
+        let batch = guard.as_mut().unwrap();
         let row = |overlap| {
             Some(Rollup {
                 processes: 2,
@@ -205,7 +194,7 @@ mod tests {
                 translated_overlap_kib: Some(overlap),
             })
         };
-        phones.complete_with(&[&a, &b], &mut pair, |paths, compare| {
+        batch.complete_with(&[&a, &b], &mut pair, |paths, compare| {
             assert!(compare);
             assert_eq!(paths, ["/lab/one", "/lab/two"]);
             Some(vec![row(512), row(512)])
@@ -216,14 +205,13 @@ mod tests {
         }
         assert_eq!(pair[0].gpu_helper_mib, Some(5.));
 
-        let cached = |name| phones.sample(name, since, || unreachable!());
-        let mut one = [cached("Équipe")];
-        phones.complete_with(&[&a], &mut one, |_, _| unreachable!());
+        let mut one = [batch.read("Équipe")];
+        batch.complete_with(&[&a], &mut one, |_, _| unreachable!());
         assert_eq!(one[0].translated_overlap_mib, None);
         assert!(one[0].resident.is_some());
 
-        let mut again = [cached("東京"), cached("Équipe")];
-        phones.complete_with(&[&b, &a], &mut again, |paths, compare| {
+        let mut again = [batch.read("東京"), batch.read("Équipe")];
+        batch.complete_with(&[&b, &a], &mut again, |paths, compare| {
             assert!(compare);
             assert_eq!(paths, ["/lab/two", "/lab/one"]);
             Some(vec![row(0), row(0)])
@@ -231,8 +219,8 @@ mod tests {
         assert!(again.iter().all(|r| r.translated_overlap_mib == Some(0.)));
 
         for rows in [None, Some(vec![row(4)]), Some(vec![row(4), None])] {
-            let mut partial = [cached("Équipe"), cached("東京")];
-            phones.complete_with(&[&a, &b], &mut partial, |_, _| rows);
+            let mut partial = [batch.read("Équipe"), batch.read("東京")];
+            batch.complete_with(&[&a, &b], &mut partial, |_, _| rows);
             assert!(partial.iter().all(|r| r.translated_overlap_mib.is_none()));
             assert!(partial.iter().all(|r| r.memory_mib == Some(1.)));
         }

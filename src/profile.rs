@@ -74,15 +74,14 @@ impl Profiler {
         let mut sample = |pid| batch.measure(pid);
         #[cfg(not(windows))]
         let mut sample = measure;
-        readings.extend(
-            sources
-                .iter()
-                .map(|source| self.read_with(source, &mut sample)),
-        );
+        readings.extend(sources.iter().map(|source| match source {
+            // Fill all phones together. A concurrent reader leaves the whole set busy.
+            Source::Phone { .. } => Reading::empty("busy"),
+            _ => self.read_with(source, &mut sample),
+        }));
         #[cfg(windows)]
         batch.complete(&sources, &mut readings);
-        #[cfg(any(windows, target_os = "linux"))]
-        self.phones.complete(&sources, &mut readings);
+        self.phones.selected(&sources, &mut readings);
         readings
     }
 

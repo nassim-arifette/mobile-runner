@@ -159,6 +159,11 @@ impl Session {
 fn session_timeout(caps: &Value) -> Option<Duration> {
     let preinstalled = caps["appium:usePreinstalledWDA"] == true;
     let local = caps.get("appium:derivedDataPath").is_some();
+    let headless_xctest =
+        caps["appium:usePrebuiltWDA"] == true && caps["appium:isHeadless"] == true;
+    if local && headless_xctest {
+        return Some(Duration::from_secs(900));
+    }
     let seconds = match (preinstalled, local) {
         (true, true) => 900,
         (true, false) => 600,
@@ -207,6 +212,15 @@ mod tests {
                 caps["appium:derivedDataPath"] = json!("local");
             }
             assert_eq!(session_timeout(&caps), expected.map(Duration::from_secs));
+        }
+        let mut caps = json!({"appium:usePrebuiltWDA":true, "appium:isHeadless":true});
+        assert_eq!(session_timeout(&caps), None);
+        caps["appium:derivedDataPath"] = json!("local");
+        assert_eq!(session_timeout(&caps), Some(Duration::from_secs(900)));
+        for key in ["appium:isHeadless", "appium:usePrebuiltWDA"] {
+            let mut plain = caps.clone();
+            plain[key] = json!(false);
+            assert_eq!(session_timeout(&plain), Some(Duration::from_secs(420)));
         }
     }
 }

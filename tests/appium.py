@@ -119,7 +119,7 @@ def serve():
         server.serve_forever()
 
 
-def run_calls(*steps, parallel=False, predicates=True, headless=False, install_wda=False,
+def run_calls(*steps, parallel=False, predicates=True, headless=False, install_wda=False, prebuilt=False,
               installed_udid="", simctl=False):
     frames = [{"jsonrpc": "2.0", "id": index, "method": "tools/call",
                "params": {"name": name, "arguments": args}}
@@ -146,9 +146,11 @@ sys.exit(1 if sys.argv[-1] == "test.fail" else 0)
 """)
             tool.chmod(0o700)
             env["PATH"] = str(root) + os.pathsep + env["PATH"]
-        if install_wda:
+        for key in ("MOBILE_WDA_PREBUILT", "MOBILE_WDA_INSTALL", "MOBILE_WDA_INSTALLED_UDID"):
+            env.pop(key, None)
+        if install_wda or prebuilt:
             (root / "Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app").mkdir(parents=True)
-            env.update(MOBILE_WDA_PREBUILT=str(root), MOBILE_WDA_INSTALL="1",
+            env.update(MOBILE_WDA_PREBUILT=str(root), MOBILE_WDA_INSTALL=str(int(install_wda)),
                        MOBILE_WDA_INSTALLED_UDID=installed_udid)
         try:
             proc = subprocess.run([BINARY, "mcp"], env=env, cwd=folder, capture_output=True,
@@ -282,6 +284,23 @@ for line in sys.stdin:
         caps, = [e["body"]["capabilities"]["alwaysMatch"] for e in events if e["route"] == "/session"]
         self.assertIs(caps["appium:isHeadless"], True)
         self.assertEqual(caps["appium:simulatorStartupTimeout"], 240000)
+
+    def test_prebuilt_wda_has_a_single_extended_launch_only_in_headless_mode(self):
+        for headless in (True, False):
+            with self.subTest(headless=headless):
+                replies, events = run_calls(("start_ios", {"device": "sim"}), ("stop", {}),
+                                            headless=headless, prebuilt=True)
+                self.assertFalse(any(r.get("isError") for r in replies), replies)
+                caps, = [e["body"]["capabilities"]["alwaysMatch"] for e in events if e["route"] == "/session"]
+                self.assertIs(caps["appium:usePrebuiltWDA"], True)
+                self.assertNotIn("appium:usePreinstalledWDA", caps)
+                self.assertEqual(caps["appium:wdaLaunchTimeout"], 480000 if headless else 120000)
+                if headless:
+                    self.assertEqual(caps["appium:wdaStartupRetries"], 1)
+                    self.assertIs(caps["appium:skipLogCapture"], True)
+                else:
+                    self.assertNotIn("appium:wdaStartupRetries", caps)
+                    self.assertNotIn("appium:skipLogCapture", caps)
 
     def test_install_wda_skips_xcodebuild(self):
         replies, events = run_calls(("start_ios", {"device": "sim"}), ("stop", {}), install_wda=True)

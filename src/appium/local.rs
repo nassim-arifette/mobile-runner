@@ -30,6 +30,10 @@ pub(super) struct LocalSession {
     pub(super) installed_at: Option<Instant>,
 }
 
+fn headless() -> bool {
+    env::var("MOBILE_IOS_HEADLESS").as_deref() == Ok("1")
+}
+
 impl LocalServer {
     fn acquire() -> Result<Arc<Self>> {
         static SHARED: Mutex<Weak<LocalServer>> = Mutex::new(Weak::new());
@@ -65,7 +69,7 @@ impl LocalServer {
             "--log-level",
             if log.is_some() { "info" } else { "warn" },
         ]);
-        if env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1")
+        if (headless() || env::var("MOBILE_WDA_INSTALL").as_deref() == Ok("1"))
             && env::var_os("MOBILE_WDA_PREBUILT").is_some()
         {
             // Appium also applies its keep-alive timeout to active requests.
@@ -281,16 +285,24 @@ fn configure_wda(
     }
     caps["appium:wdaBindingIP"] = json!("127.0.0.1");
     caps["appium:wdaBaseUrl"] = json!("http://127.0.0.1");
-    caps["appium:wdaLaunchTimeout"] = if caps["appium:usePreinstalledWDA"] == true {
-        // Simulator startup and WDA launch run inside the same 900 s POST.
-        json!(480000)
-    } else {
-        json!(120000)
-    };
+    let headless_xctest = headless() && prebuilt.is_some();
+    if headless_xctest {
+        // On a constrained host the first XCTest launch can still be
+        // making progress when a shorter timeout would restart it.
+        caps["appium:wdaStartupRetries"] = json!(1);
+        caps["appium:skipLogCapture"] = json!(true);
+    }
+    caps["appium:wdaLaunchTimeout"] =
+        if headless_xctest || caps["appium:usePreinstalledWDA"] == true {
+            // Simulator startup and WDA launch run inside the same 900 s POST.
+            json!(480000)
+        } else {
+            json!(120000)
+        };
     // Appium can restart an already booted, headless simulator just to
     // display its window. Opt in only on dedicated test hosts because
     // XCUITest may close other Simulator UI windows in headless mode.
-    if env::var("MOBILE_IOS_HEADLESS").as_deref() == Ok("1") {
+    if headless() {
         caps["appium:isHeadless"] = json!(true);
         caps["appium:simulatorStartupTimeout"] = json!(240000);
     }

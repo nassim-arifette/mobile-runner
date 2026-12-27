@@ -41,7 +41,7 @@ jobs:
         # Use the Intel host for the combined Android + Apple Simulator run.
         os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 57
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 75 || 57 }}
     env:
       PYTHONUTF8: '1'
       CARGO_TERM_COLOR: never
@@ -315,7 +315,7 @@ jobs:
           df -h "$HOME"
       - name: Test MCP on a local Xcode iPhone Simulator
         if: "!cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' && (matrix.os != 'macos-15-intel' || steps.android_pair.outcome == 'success')"
-        timeout-minutes: 48
+        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 54 || 48 }}
         env:
           DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
           IOS_TEST_SCREENSHOT: artifacts/pair/ios-simulator.png
@@ -349,6 +349,7 @@ jobs:
             # XCTest launch the already compiled WebDriverAgent
             # from DerivedData while Android is still off.
             unset MOBILE_WDA_INSTALL
+            export IOS_TEST_REBOOT=1
             export ANDROID_USER_HOME="$HOME/.android"
             export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
             export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"

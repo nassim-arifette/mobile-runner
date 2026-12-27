@@ -206,6 +206,32 @@ def exercise(binary, env, udid, app, apk=None, device=None):
         proof.write_bytes(png)
 
 
+def preboot(udid, env, pair):
+    """Prepare a previously stopped test device before the Appium timeout."""
+    first = env.get("IOS_TEST_FIRST") == "1"
+    boot = ["xcrun", "simctl", "bootstatus", udid, "-b"]
+    stop = ["xcrun", "simctl", "shutdown", udid]
+    print("Waiting for CoreSimulator first-boot migrations", flush=True)
+    subprocess.run(boot, stdout=subprocess.DEVNULL, check=True, timeout=900)
+    if pair and first and env.get("IOS_TEST_REBOOT") == "1":
+        # Release first-boot services before asking XCTest to attach.
+        print("Rebooting the migrated test simulator before XCTest", flush=True)
+        subprocess.run(stop, check=True, timeout=150)
+        subprocess.run(boot, stdout=subprocess.DEVNULL, check=True, timeout=600)
+    if pair and env.get("MOBILE_WDA_INSTALL") == "1" and env.get("MOBILE_WDA_PREBUILT"):
+        runner = (Path(env["MOBILE_WDA_PREBUILT"]) / "Build/Products"
+                  / "Debug-iphonesimulator/WebDriverAgentRunner-Runner.app")
+        subprocess.run(["xcrun", "simctl", "install", udid, str(runner)], check=True, timeout=360)
+        env["MOBILE_WDA_INSTALLED_UDID"] = udid
+        print("WebDriverAgent installed before starting Android", flush=True)
+    if pair and not first:
+        # Keep the migrated data but free memory for the first Android boot.
+        subprocess.run(stop, check=True, timeout=150)
+        print("Simulator prepared. Starting Android first.", flush=True)
+    else:
+        print("Simulator ready for Appium", flush=True)
+
+
 def main(binary, app=None, apk=None):
     if sys.platform != "darwin":
         raise SystemExit("This smoke test requires Xcode on macOS")
@@ -222,28 +248,7 @@ def main(binary, app=None, apk=None):
         print(f"Testing {phone['device']} on iOS {phone['version']}", flush=True)
         try:
             if env.get("IOS_TEST_PREBOOT") == "1":
-                # Let first-boot migrations finish before starting Appium's
-                # session timeout or booting another guest on constrained CI.
-                print("Waiting for CoreSimulator first-boot migrations", flush=True)
-                subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"],
-                               stdout=subprocess.DEVNULL, check=True, timeout=900)
-                if apk:
-                    if env.get("MOBILE_WDA_INSTALL") == "1" and env.get("MOBILE_WDA_PREBUILT"):
-                        runner = (Path(env["MOBILE_WDA_PREBUILT"]) / "Build/Products"
-                                  / "Debug-iphonesimulator/WebDriverAgentRunner-Runner.app")
-                        subprocess.run(["xcrun", "simctl", "install", udid, str(runner)],
-                                       check=True, timeout=360)
-                        env["MOBILE_WDA_INSTALLED_UDID"] = udid
-                        print("WebDriverAgent installed before starting Android", flush=True)
-                if apk and env.get("IOS_TEST_FIRST") != "1":
-                    # CoreSimulator and its background services can starve the
-                    # first Android boot on a small Intel VM. Keep the migrated
-                    # data, release the simulator, then start both via MCP.
-                    subprocess.run(["xcrun", "simctl", "shutdown", udid],
-                                   check=True, timeout=150)
-                    print("Simulator prepared. Starting Android first.", flush=True)
-                else:
-                    print("Simulator ready for Appium", flush=True)
+                preboot(udid, env, bool(apk))
             log = Path(home) / "appium.log"
             env["MOBILE_APPIUM_LOG"] = str(log)
             try:

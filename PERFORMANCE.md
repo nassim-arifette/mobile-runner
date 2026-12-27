@@ -1214,6 +1214,103 @@ screen within 236 seconds. A separate 1,920 MiB target experiment was
 stopped by the Windows headroom guard. Neither trial counts as a working
 phone. All settings were temporary and confined to the lab profiles.
 
+### Live groups on x86Sim 0.21.0
+
+#### Linux with a Tesla T4
+
+These trials used 8 vCPUs, 31.3 GiB visible RAM, no swap, no KSM and
+iOS 27.2 (24B8117). Each phone used an independent iPhone 17 Pro
+profile, fast display fidelity, slim jobs and shared graphics. We
+disabled nine background features and automatic image rebuilds.
+We measured resident phone memory as PSS. The GPU helper is counted
+once and reported separately. Video memory and the system page cache
+are outside the PSS comparison.
+
+We ran the same two prepared profiles four times per experiment in
+A, B, B, A order. Each run installed the test counter on both devices,
+verified ten increments each, one extra on the first phone, separate
+screens and a clean stop. Each result below averages two runs. For each
+run we took the median of two startup times and three PSS measurements
+per phase. We excluded image compilation. The targeted system build used
+90 local recordings and took 39.8 s to produce 703 components.
+
+| Baseline and comparison | Boot per phone | Install both | Idle PSS | Active PSS | GPU helper |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No prebuilt system image | 21.21 s | 5.56 s | 3,074 MiB | 3,431 MiB | 134 MiB |
+| Targeted in the first test | 10.26 s | 4.11 s | 1,383 MiB | 1,575 MiB | 135 MiB |
+| Full local build with 1,728 components | 10.73 s | 4.71 s | 1,349 MiB | 1,521 MiB | 139 MiB |
+| Targeted in the second test | 10.33 s | 4.17 s | 1,392 MiB | 1,570 MiB | 143 MiB |
+
+Pretranslation cut active PSS by 54.1% against the missing-image
+baseline. The targeted image used 3.2% more PSS than the full build in
+the second test. A smaller file is useful for storage. Measure memory
+and latency with the intended app before replacing a full cache.
+
+The following groups used the targeted image. Larger tests used
+prepared copies. We checked installation separately. During one
+eight-phone trial, four profiles already had the app. A group install
+on profiles 1 through 6 left 7 and 8 untouched. Installing on 7 and 8
+individually then took the receipt count from 6 to 7 to 8. Profile
+copies used distinct file identities for the counter executable.
+
+| Live | Active PSS | Shared GPU helper | Verified taps | Minimum available at checks |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 1,575 MiB | 135 MiB | 21 | 27,981 MiB |
+| 4 | 3,084 MiB | 165 MiB | 41 | 26,218 MiB |
+| 8 | 5,938 MiB | 215 MiB | 81 | 22,537 MiB |
+| 16 | 10,198 MiB | 290 MiB | 177 | 17,112 MiB |
+| 24 | 13,905 MiB | 381 MiB | 265 | 12,367 MiB |
+| 32 | 17,468 MiB | 458 MiB | 353 | 7,886 MiB |
+| 35 | 19,025 MiB | 482 MiB | 386 | 5,745 MiB |
+
+At 16 and above we verified an extra tap per device after four
+15-second rest periods. Every row required all selected devices ready
+on one launcher sample, three active readings and an empty inventory
+of live sessions after shutdown. The 32-phone run with a full system
+build passed the same 353 inputs with 17,829 MiB active PSS and a 456
+MiB helper. The groups had different first-boot histories.
+
+A probe can time out on groups this large. Missing overlap data is
+unknown even when all PSS readings are complete. Keep the memory
+reserve and x86Sim load limit in place. The live farm can wait between
+starts for a transient load spike using its shared pressure budget.
+It refreshes the device and memory readings before attempting a start.
+It never replays an unconfirmed start.
+
+#### Windows 11 with WSL 2
+
+We used one group budget for the worker and its children. The profiles
+ran iOS 27.3 (24C64) with iOS service routing enabled, CPU graphics,
+fast display fidelity, slim jobs and a local system image built from
+45 recordings. The quota of four CPUs and the memory limits applied to the
+group. The WSL column is the increase in the Windows working set of the
+**whole VM** from the start of that trial to its sampled peak. It
+includes kernel work and compressed swap. The PSS values describe the
+three active samples. They exclude the GPU helper and swapped-out pages.
+
+| Live | High / max MiB | WSL increase MiB | Windows minimum free MiB | Active PSS MiB | Common translation offsets MiB | Verified taps |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1,536 / 1,664 | 1,917 | 2,008 | 350 | 13.99 | 23 |
+| 3 | 2,000 / 2,240 | 2,728 | 1,415 | 471 | 14.03 | 34 |
+| 4 | 1,856 / 2,112 | 2,806 | 1,020 | 437 | 17.54 | 45 |
+| 5 | 1,792 / 2,064 | 3,358 | 838 | 671 | 9.43 | 56 |
+
+The group of five used a single 134 MiB GPU helper. Its median round
+of five taps took 1.90 s. After more than a minute at rest, all five
+accepted input with their counters intact. The group's logical swap
+charge reached 3,077 MiB. The WSL zram device used up to 939 MiB of
+physical memory at the checks. Those are different counters, and the
+zram device is shared by the VM. Never add either one to the Windows
+working set. The shared offsets are a lower bound for translated
+runtime files, separate from PSS and independent app data.
+
+Two early trials with separate budgets hit the 790 MiB host guard.
+At a 1,472 MiB high threshold and 1,792 MiB maximum the five home screens
+appeared but the first app failed its accessibility check. A six-phone
+run was interrupted. The table counts only verified groups. These
+figures depend on other Windows apps, file cache and boot history.
+A smaller admission estimate cannot make a memory-limited host faster.
+
 ## Checking performance before merge
 
 The Linux job in [test.yml](.github/workflows/test.yml) compares the release

@@ -41,9 +41,12 @@ fi
 if (( scopes )); then
     [[ ${X86SIM_IO_MAX-} != 0 ]] || { echo "A separate phone scope requires nonzero X86SIM_IO_MAX" >&2; exit 2; }
     here=$(cd -- "$(dirname -- "$0")" && pwd -P)
-    exec systemd-run --user --scope --quiet --collect --unit="mobile-runner-x86sim-$$" \
+    # Keep the WSL caller attached to its original session while the
+    # worker joins the user slice. A scope alone can outlive that session.
+    systemd-run --user --scope --quiet --collect --unit="mobile-runner-x86sim-$$" \
         --slice=mobilerunner022.slice -p TimeoutStopSec=5s -- /bin/bash "$here/slice.sh" \
         "$high" "$max" "$swap" "${MOBILE_X86SIM_POOL_CORES:-0}" "$launcher"
+    exit $?
 fi
 # A scope keeps stdin and stdout on the original pipes. The user manager
 # reclaims the cgroup when its last member exits. Never fall back to an

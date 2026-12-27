@@ -1,8 +1,9 @@
 """Exercise the hosted iPhone boot sequence without requiring Xcode."""
 import io
+import json
 import os
 import unittest
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
 
 import ios_simulator
@@ -35,6 +36,37 @@ class SimulatorStartup(unittest.TestCase):
                 ios_simulator.main("runner", "counter.app", "counter.apk" if pair else None)
         self.assertIn("iPhone λ", log.getvalue())
         return events
+
+    def test_slow_shutdown_needs_proof_that_only_the_requested_phone_stopped(self):
+        expired = TimeoutExpired(["xcrun", "simctl", "shutdown", "selected"], 360)
+        for states, ok in [(["Shutdown"], True), (["Booted"], False), ([], False),
+                           (["Shutdown", "Booted"], False)]:
+            phones = [{"udid": "other", "state": "Shutdown"}]
+            phones.extend({"udid": "selected", "state": state} for state in states)
+            listing = json.dumps({"devices": {"runtime": phones}}).encode()
+            with (self.subTest(states=states), patch.object(ios_simulator.subprocess, "run",
+                                                          side_effect=expired) as stop,
+                  patch.object(ios_simulator.subprocess, "check_output", return_value=listing) as query):
+                if ok:
+                    ios_simulator.shutdown_simulator("selected")
+                else:
+                    with self.assertRaises(TimeoutExpired):
+                        ios_simulator.shutdown_simulator("selected")
+                stop.assert_called_once_with(["xcrun", "simctl", "shutdown", "selected"],
+                                             capture_output=True, text=True, timeout=360)
+                query.assert_called_once_with(["xcrun", "simctl", "list", "devices", "--json"], timeout=45)
+
+    def test_shutdown_only_accepts_success_or_an_already_stopped_simulator(self):
+        for rc, detail in [(0, ""), (1, "current state: Shutdown"), (1, "service unavailable")]:
+            with (self.subTest(detail=detail), patch.object(ios_simulator.subprocess, "run",
+                                                           return_value=CompletedProcess([], rc, stderr=detail)),
+                  patch.object(ios_simulator.subprocess, "check_output") as query):
+                if detail == "service unavailable":
+                    with self.assertRaisesRegex(RuntimeError, detail):
+                        ios_simulator.shutdown_simulator("selected")
+                else:
+                    ios_simulator.shutdown_simulator("selected")
+                query.assert_not_called()
 
     def test_only_migrated_iphone_first_pair_reboots_before_the_matrix(self):
         self.assertEqual(self.commands(), ["bootstatus", "shutdown", "bootstatus", "matrix", "shutdown"])

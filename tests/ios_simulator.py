@@ -223,17 +223,35 @@ def exercise(binary, env, udid, app, apk=None, device=None):
         proof.write_bytes(png)
 
 
+def shutdown_simulator(udid):
+    """Wait for this test phone, including a slow first-boot shutdown on Intel."""
+    try:
+        stopped = subprocess.run(["xcrun", "simctl", "shutdown", udid],
+                                 capture_output=True, text=True, timeout=360)
+    except subprocess.TimeoutExpired:
+        # Killing the CLI does not cancel CoreSimulator's work. Only move to
+        # the next boot if a fresh listing confirms the exact phone stopped.
+        listing = subprocess.check_output(["xcrun", "simctl", "list", "devices", "--json"], timeout=45)
+        states = [phone["state"] for devices in json.loads(listing)["devices"].values()
+                  for phone in devices if phone["udid"] == udid]
+        if states != ["Shutdown"]:
+            raise
+        print("Verified the simulator stopped after simctl timed out", flush=True)
+        return
+    if stopped.returncode and "current state: Shutdown" not in stopped.stderr:
+        raise RuntimeError(f"simulator shutdown failed: {stopped.stderr[:400]}")
+
+
 def preboot(udid, env, pair):
     """Prepare a previously stopped test device before the Appium timeout."""
     first = env.get("IOS_TEST_FIRST") == "1"
     boot = ["xcrun", "simctl", "bootstatus", udid, "-b"]
-    stop = ["xcrun", "simctl", "shutdown", udid]
     print("Waiting for CoreSimulator first-boot migrations", flush=True)
     subprocess.run(boot, stdout=subprocess.DEVNULL, check=True, timeout=900)
     if pair and first and env.get("IOS_TEST_REBOOT") == "1":
         # Release first-boot services before asking XCTest to attach.
         print("Rebooting the migrated test simulator before XCTest", flush=True)
-        subprocess.run(stop, check=True, timeout=150)
+        shutdown_simulator(udid)
         subprocess.run(boot, stdout=subprocess.DEVNULL, check=True, timeout=600)
     if pair and env.get("MOBILE_WDA_INSTALL") == "1" and env.get("MOBILE_WDA_PREBUILT"):
         runner = (Path(env["MOBILE_WDA_PREBUILT"]) / "Build/Products"
@@ -243,7 +261,7 @@ def preboot(udid, env, pair):
         print("WebDriverAgent installed before starting Android", flush=True)
     if pair and not first:
         # Keep the migrated data but free memory for the first Android boot.
-        subprocess.run(stop, check=True, timeout=150)
+        shutdown_simulator(udid)
         print("Simulator prepared. Starting Android first.", flush=True)
     else:
         print("Simulator ready for Appium", flush=True)
@@ -280,10 +298,7 @@ def main(binary, app=None, apk=None):
                 raise
         finally:
             # Only shut down the simulator that was stopped when this test began.
-            stopped = subprocess.run(["xcrun", "simctl", "shutdown", udid],
-                                     capture_output=True, text=True, timeout=150)
-            if stopped.returncode and "current state: Shutdown" not in stopped.stderr:
-                raise RuntimeError(f"simulator shutdown failed: {stopped.stderr[:400]}")
+            shutdown_simulator(udid)
 
 
 if __name__ == "__main__":

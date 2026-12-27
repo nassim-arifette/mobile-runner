@@ -121,3 +121,26 @@
          c
      } else {
          Command::new(bin)
+--- a/tools/launcher/core/src/boot/mod.rs
++++ b/tools/launcher/core/src/boot/mod.rs
+@@ -761,7 +761,19 @@
+                 watches.push(std::thread::spawn(move || mtlvk::watch(&bin, Path::new(sock.strip_suffix(".sock").unwrap_or(&sock)), &p, &env, &log)));
+             }
+         }
+-        watches.push(self.start_upkeep(&dev, &st, &prefix, &jc));
++        // A prepared test group can maintain its shared image between
++        // runs. Even with updates off, each idle phone normally runs
++        // maintain and status after 90 s, reading the same training data.
++        let prepared = self.cfg.var("X86SIM_MOBILE_RUNNER_DEFER_UPKEEP") == "1"
++            && self.cfg.var("X86SIM_AOT_AUTOUPDATE") == "0"
++            && self.cfg.var("X86SIM_APP_AOT") == "0"
++            && std::fs::read_dir(&jc).is_ok_and(|mut dir| dir.any(|entry| {
++                entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "aot")
++                    && e.file_type().is_ok_and(|t| t.is_file()))
++            }));
++        if !prepared {
++            watches.push(self.start_upkeep(&dev, &st, &prefix, &jc));
++        }
+         if prefetch {
+             watches.push(self.prefetch_record(&st, &dev, &jc));
+         }

@@ -78,6 +78,34 @@ the [farm estimates](../../PERFORMANCE.md) on the host. A smaller
 estimate only changes admission. Verify sharing and responsiveness again
 after installing the apps. Avoid accounts and sensitive data in templates.
 
+## Run cache maintenance between groups
+
+The staged 0.22.0 launcher has a separate option for a prepared group.
+First check the shared system image with `xsim aot --device mr-template
+status --json` using your template name and the same cache as the group.
+Keep automatic upkeep for new runtimes or while collecting training data.
+
+For repeated tests using an existing image, export all three variables
+to the launcher before starting the group.
+
+```bash
+export X86SIM_AOT_AUTOUPDATE=0 X86SIM_APP_AOT=0
+export X86SIM_MOBILE_RUNNER_DEFER_UPKEEP=1
+```
+
+With those settings and a regular `.aot` file in the translation cache,
+the launcher skips the background maintenance worker on each boot. This
+avoids repeated scans of one cache by idle phones. It also skips the
+worker's resident-program inventory, cleanup and status check. File
+presence alone cannot establish compatibility. Verify the image after a
+runtime or launcher change.
+
+To resume normal housekeeping on the next boot, unset
+`X86SIM_MOBILE_RUNNER_DEFER_UPKEEP`. To run maintenance manually, stop all
+test devices sharing that cache, then run `xsim aot --device mr-template
+maintain` and check status again. A maintenance pass can change the
+image, so keep it outside timed comparisons.
+
 ## Keep one phone pausable within a shared budget
 
 The optional 0.22.0 build can place the MCP worker, helper and individual
@@ -169,8 +197,11 @@ xsim aot --device mr-template update --workers 1 --json
 xsim aot --device mr-template status --json
 ```
 
-The switch enables a memory-optimized profile for constrained hosts (every knob
-remains overridable via environment variables and preserves the shared AOT image):
+The following settings describe the **full mobile-runner fork**. The
+separate 0.21.0 and 0.22.0 launcher patches above apply only the changes
+listed in their sections. On the full fork, `X86SIM_MOBILE_RUNNER=1`
+selects these defaults for constrained hosts. You can override them in
+the environment while keeping the shared AOT image.
 
 - Sets `IOS_SIMULATOR_IOKITSIMD=1` in `sim.env`, `Bootstrap.Self` and
   `Bootstrap.Child` at generation time, selects the slim iOS job list plus

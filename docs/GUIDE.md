@@ -133,6 +133,14 @@ For repeated tests of one build, you can install the test APK on a separate writ
 
 When restoring several disposable copies, ADB can disconnect an earlier copy’s instrumentation reader. On Quick Boot, Mobile Runner can reconnect it once per request. A later interruption can be handled on a later request. The runner checks that it owns the emulator and the installed reader still matches the original APK. A lost connection during a snapshot or an exact-label wait can trigger one new read within the remaining time. It never resends an input after a lost reply. If delivery is uncertain, check the current screen before acting again.
 
+### Count verified shared RAM on Linux
+
+In **Device farm**, select three or more copies of one Android 11 or 15 AOSP ATD. Use **Compact · Quick Boot** with the preset settings and a matching file-backed RAM image. Leave the iOS selection empty. If Studio offers **Count verified shared RAM**, you can enable it for this live group.
+
+**Check capacity** shows how many copies fit before measuring any shared pages. **Start live group** can admit more. When the initial estimate runs out, Mobile Runner measures the earlier copies before each additional start. It counts at most half the savings from pages that remain shared by every copy. It still checks the full boot cost and **RAM to keep free** against current host memory.
+
+Leave the option off for unpredictable workloads. A guest that writes a shared page needs a private copy. After installation, run your app on every device and measure the group again. Mobile Runner does not enable experimental emulator features or convert existing snapshots.
+
 ### Trim Windows copies at startup
 
 In **Device farm**, select one prepared Android 11 or 15 AOSP ATD, **Compact · Quick Boot** and the preset settings. On Windows, choose **Trim each copy after boot**. You can also select x86Sim profiles in the same live group. Only the restored Android copies are trimmed. Each x86Sim profile keeps its own launcher estimate. Use it for small, measured workloads. The option starts unchecked and applies only to **Check capacity** and **Start live group**. Changing to an incompatible configuration clears the check.
@@ -511,7 +519,11 @@ Use `mobile-runner list-x86sim --firmware` for the offered firmware IDs and size
 
 ### Create and run an Apple simulator
 
-1. On **Start a device**, choose **Apple simulators · x86Sim**. This opens the **Devices** panel in Studio. You can also open **Apple simulators** in the sidebar, including while another device is running. An **iPhone VM · vphone** uses a separate system image. Studio reads the x86Sim catalog on request, so opening the home screen does not start WSL. Choose **Refresh** to scan again. **Check x86Sim requirements** reports graphics, missing runtimes, memory and other limits. For agents, `check_x86sim` can succeed with `ready: false`. Read the individual checks.
+Already have a saved simulator? Under **Ready to start**, look for **Apple simulator · x86Sim** and choose **Start**. The screen opens on the Studio grid. A row labeled **iPhone VM · vphone** starts a different engine.
+
+![Studio shortcut for a saved iPhone 17 Pro. The row reads Apple simulator · x86Sim (WSL 2) and has a Start button.](../assets/screenshots/studio-x86sim-start.png)
+
+1. On **Start a device**, choose **Apple simulators · x86Sim**. This opens the **Devices** panel in Studio. You can also open **Apple simulators** in the sidebar, including while another device is running. Studio reads the x86Sim catalog on request, so opening the home screen does not start WSL. Choose **Refresh** to scan again. **Check x86Sim requirements** reports graphics, missing runtimes, memory and other limits. For agents, `check_x86sim` can succeed with `ready: false`. Read the individual checks.
 2. In **Devices**, choose a family and model. The configured engine supplies the list, resolution and scale. The standard 0.22.0 and 0.22.1 catalogs have 85 variants across iPhone, iPad, Apple Watch, Apple TV and Apple Vision Pro. The compatible OS family is iOS, watchOS, tvOS or visionOS. A listed model still needs a compatible runtime.
 3. Choose **Get runtimes** or **Versions**. Select a platform and build. Review the download size and confirm **Download** to fetch that build from Apple. Downloads can take several gigabytes and need additional space for extraction. Use **Manage versions** to follow native progress, manage caches or delete a runtime.
 4. Choose **Back to devices**, leave the runtime on **Automatic** or select an installed build, then enter a unique name and choose **Create device**. Choose **Start in Studio** under **Saved devices** to put its screen on the grid. **Open in hub ↗** opens a separate tab for the native interface. Studio remembers the name of the last simulator you created or started and offers **Start** on the home screen alongside Android and vphone. If a simulator was removed outside Studio, refresh the panel to update the shortcut. A device with a missing runtime stays visible in the panel.
@@ -529,7 +541,9 @@ Open the wrench on a running card or select a device under **Controls**. While v
 
 In **Pair**, choose an iPhone and an Apple Watch. **Pair devices** applies the pairing on their next boot and starts them together. **Show both in Studio** opens the two Studio sessions in order. The other pairing actions can list, activate, reconfigure or remove pairs. Some changes restart running devices. Use an unpaired device for independent tests.
 
-**Full screen and tools** opens the selected device in the official local hub, which requires its own tab. Use it for live audio and stream quality, interactive Web Inspector, the 3D view, device sharing and full browser input. **Open hub** starts or reuses the local server on `127.0.0.1:7380`. It never starts a tunnel. Keep the hub's control URL private. The hub and Studio have independent session lifetimes. To stop the hub explicitly, run `mobile-runner x86sim serve stop`.
+**Full screen and tools** opens the selected device in the official local hub, which requires its own tab. Use it for live audio and stream quality, interactive Web Inspector, the 3D view, device sharing and full browser input. Before opening a device page, Studio checks its folder and name against the current list. If the device changed, refresh **Devices**. Avoid giving a profile the same name as another profile’s folder. Older hubs can show the wrong header in this case.
+
+**Open hub** starts or reuses the local server on `127.0.0.1:7380`. It never starts a tunnel. Keep the hub's control URL private. The hub and Studio have independent session lifetimes. To stop the hub explicitly, run `mobile-runner x86sim serve stop`.
 
 ### Managed and native automation
 

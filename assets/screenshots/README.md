@@ -1,5 +1,9 @@
 # Studio screenshots
 
+## Starting an x86Sim device
+
+[The Start row](studio-x86sim-start.png) shows an installed iPhone 17 Pro profile in Studio on Windows with WSL 2. We captured this shortcut before boot. The profile name includes the test engine version. See [how to start an Apple simulator](../../docs/GUIDE.md#create-and-run-an-apple-simulator).
+
 ## Live device farm
 
 The [dark](studio-farm-dark.png) and [light](studio-farm-light.png) views are browser screenshots from the same Studio session. We switched themes while all twelve devices were running. Each PNG captures the entire interface in one frame.

@@ -177,6 +177,12 @@ To check the cost of selected live sessions, pass their current session numbers 
 {"name":"sessions","arguments":{"measure":{"pixel-a":1,"pixel-b":2}}}
 ```
 
+**Optional shared RAM budget on Linux.** Set `farm.budget_shared_ram` and `farm.keep_running` to `true` for three or more copies of one Android 11 or 15 AOSP ATD. Use compact Quick Boot with the default RAM, software graphics and a matching file-backed RAM image. Exclude other devices and omit `trim_after_boot`. For the same check in `tests/benchmark_farm.py`, use `--budget-shared-ram` with `--quick-boot`.
+
+Planning stays conservative. At a live start that would exceed the original estimate, the runner rechecks every earlier copy. It needs complete PSS readings, zero swap and resident pages common to the whole group. If an earlier start failed or a session changed, the estimate stays unchanged. A row’s `shared_allowance_mib` applies only to that one decision. Never add these values across rows or subtract them from PSS.
+
+The allowance covers at most half the potential savings. For the earlier copies the runner still budgets at least their total guest RAM or their measured PSS plus 64 MiB per device, whichever is higher. The new device needs its full boot budget and the host reserve. Recheck the group under load to catch growth from private writes.
+
 **Optional startup trim for a live Windows group.** Use `farm.trim_after_boot` with `keep_running` on a prepared Android 11 or Android 15 AOSP ATD. Every copy must use the same template, the preset RAM (512 or 640 MiB), software graphics, two cores, a 30% display and Vulkan off. The compact settings below supply these defaults. Use this for small, known apps. The first actions can take longer and heavier workloads can grow beyond the estimate.
 
 ```json

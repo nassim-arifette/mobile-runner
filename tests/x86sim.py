@@ -1288,6 +1288,7 @@ class X86SimTest(unittest.TestCase):
                 report = group(False)
                 self.assertEqual([r["ok"] for r in report["results"]], [True, False], report)
                 self.assertIn("host limit reached", report["results"][1]["error"])
+                self.assertEqual(report["farm"]["retry_targets"], ["busy"])
                 self.assertEqual(report["farm"]["pressure_waited_ms"], wait)
                 self.assertEqual(report["farm"].get("x86sim_load_waited_ms", 0), wait)
                 self.assertEqual(report["farm"]["pressure_holds"], int(bool(wait)))
@@ -1347,6 +1348,7 @@ class X86SimTest(unittest.TestCase):
         report = self.farm(devices, [], keep_running=True)
         self.assertFalse(report["ok"])
         self.assertIn("stop_error", report["results"][0])
+        self.assertNotIn("retry_targets", report["farm"])
         self.assertEqual(report["results"][1]["code"], "FARM_STOP_FAILED")
         self.assertEqual([action for _, action, _ in self.calls()].count("sim_stop"), 1)
         self.assertEqual(self.value("sessions"), [])
@@ -1370,6 +1372,7 @@ class X86SimTest(unittest.TestCase):
         started = self.farm(devices, [], keep_running=True)
         self.assertTrue(started["ok"], started)
         self.assertEqual(started["farm"]["started"], 1)
+        self.assertNotIn("retry_targets", started["farm"])
         self.assertEqual(started["farm"]["peak_active"], 1)
         row = started["results"][0]
         self.assertTrue(row["kept_awake"])

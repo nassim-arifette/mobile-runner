@@ -60,10 +60,70 @@ pub(super) fn preview(
         .collect()
 }
 
+/// Only called for live starts with empty steps. Once cleanup is uncertain,
+/// the whole group needs inspection, including any queued admissions.
+pub(super) fn retry_targets(rows: &[Value]) -> Vec<&str> {
+    let mut targets = Vec::new();
+    for row in rows {
+        if row.get("stop_error").is_some() {
+            return Vec::new();
+        }
+        if row["ok"] == true {
+            continue;
+        }
+        let phase = row["phase"].as_str();
+        let code = row["code"].as_str();
+        let safe = match (phase, code) {
+            (Some("admission"), Some("FARM_LOW_MEMORY" | "FARM_MEMORY_UNKNOWN")) => true,
+            (
+                Some("boot"),
+                Some("FARM_BOOT_FAILED" | "FARM_LOW_MEMORY" | "FARM_MEMORY_UNKNOWN"),
+            ) => row["stop_ms"].is_u64(),
+            _ => false,
+        };
+        if !safe
+            || row["completed"] != 0
+            || row.get("session").is_some()
+            || row["kept_awake"] == true
+        {
+            return Vec::new();
+        }
+        let Some(target) = row["target"].as_str() else {
+            return Vec::new();
+        };
+        targets.push(target);
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{android::BootOptions, x86sim::limits::Budget};
+
+    #[test]
+    fn only_a_clean_live_start_failure_can_be_selected_again() {
+        let good = json!({"target":"first", "ok":true, "kept_awake":true, "session":12});
+        let failed = json!({"target":"second", "ok":false, "completed":0, "phase":"boot",
+                            "code":"FARM_BOOT_FAILED", "stop_ms":12});
+        let pending = json!({"target":"third", "ok":false, "completed":0, "phase":"admission",
+                             "code":"FARM_LOW_MEMORY"});
+        let mut rows = vec![good, failed.clone(), pending];
+        assert_eq!(retry_targets(&rows), ["second", "third"]);
+        for (field, value) in [
+            ("stop_error", json!("Still running")),
+            ("session", json!(1)),
+            ("kept_awake", json!(true)),
+            ("phase", json!("execution")),
+            ("completed", json!(1)),
+            ("code", json!("FARM_STOP_FAILED")),
+            ("stop_ms", Value::Null),
+        ] {
+            rows[1] = failed.clone();
+            rows[1][field] = value;
+            assert!(retry_targets(&rows).is_empty(), "{field}");
+        }
+    }
 
     fn phone(name: &str) -> Prepared<'_> {
         Prepared::X86Sim {

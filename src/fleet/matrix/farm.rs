@@ -46,6 +46,8 @@ pub(super) struct Farm {
     pub(super) plan_only: bool,
     /// With steps=[], start a live group in order, keep successful sessions
     /// awake for interactive use, and leave all existing sessions untouched.
+    /// On partial failure, farm.retry_targets may list names for a fresh
+    /// start with just those recipes. No retry is performed automatically.
     #[serde(default)]
     pub(super) keep_running: bool,
 }
@@ -167,6 +169,10 @@ impl Farm {
                 summary["x86sim_load_waited_ms"] = json!(load);
             }
             summary["started"] = json!(admission.kept());
+            let retry = group::retry_targets(&rows);
+            if !retry.is_empty() {
+                summary["retry_targets"] = json!(retry);
+            }
             if density.is_some() {
                 summary["trimmed"] = json!(rows
                     .iter()

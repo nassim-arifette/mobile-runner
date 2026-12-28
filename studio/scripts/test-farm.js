@@ -1,6 +1,6 @@
 // Device sources are per test. Keep profiles and generated jobs out of saved
 // preferences. Loading the x86Sim inventory is opt-in because it may start WSL.
-const farmState = { enabled: false, revision: 0, loading: false, launching: false, pending: null, saved: null };
+const farmState = { enabled: false, revision: 0, loading: false, launching: false, pending: null, retry: null, saved: null };
 const compactRamSizes = () => [512, 544, 576, 640, 768, 896].map((n) => [String(n), n + " MiB"]);
 function farmGuestRam(name) {
   const image = discovered.avdDetails?.[name];
@@ -172,8 +172,45 @@ function farmLaunch(choices, preview = false) {
   return args;
 }
 
+// A retry is a new, explicit live start. Keep its exact target names so
+// that another session claiming one of them will block the request.
+function pendingFarmStarts(args, report) {
+  const targets = report.farm?.retry_targets;
+  const rows = report.results;
+  if (!Array.isArray(targets) || !targets.length || !report.farm.keep_running ||
+      rows.length !== args.targets.length || rows.some((r, i) => r.target !== args.targets[i] || r.stop_error))
+    return null;
+  const failed = rows.filter((r) => !r.ok);
+  if (failed.length !== targets.length || failed.some((r, i) => r.ok !== false || r.target !== targets[i] ||
+      r.completed !== 0 || r.session != null || r.kept_awake || !["boot", "admission"].includes(r.phase)))
+    return null;
+  const devices = Object.fromEntries(targets.map((t) => [t, args.farm.devices[t]]));
+  const farm = { ...args.farm, devices };
+  if (!Object.values(devices).some((d) => d.avd)) delete farm.trim_after_boot;
+  if (targets.length < 2) delete farm.pressure_wait_ms;
+  return { targets, steps: [], parallelism: 1, farm };
+}
+
+function liveFarmRequest(preview = false) {
+  const retry = farmState.retry;
+  if (!retry) return farmLaunch(farmChoices(true), preview);
+  if (retry.targets.some((t) => cards.has(t)))
+    throw new Error("A failed target is now in use. Review running devices before starting another group.");
+  return preview ? { ...retry, farm: { ...retry.farm, plan_only: true } } : retry;
+}
+
+function updateFarmStart() {
+  const names = farmState.retry?.targets;
+  const button = $("farmStart");
+  button.textContent = names ? "Retry " + names.length + (names.length === 1 ? " failed start" : " failed starts")
+    : "Start live group";
+  button.title = names ? "Start only " + names.join(", ") + ". Change the device settings to start a new group." : "";
+}
+
 function refreshFarm() {
   farmState.revision++;
+  farmState.retry = null;
+  if (!farmState.launching) updateFarmStart();
   $("farmSummary").textContent = "";
   $("farmCheck").disabled = false;
   const avd = $("farmAvd").value;
@@ -239,8 +276,7 @@ $("farmCheck").onclick = async () => {
   label.textContent = "Checking available memory…";
   $("farmCheck").disabled = true;
   try {
-    const choices = farmChoices(true);
-    const args = farmLaunch(choices, true);
+    const args = liveFarmRequest(true);
     const result = JSON.parse(await call("run_matrix", args));
     if (revision !== farmState.revision) return;
     const { available_mib: free, reserve_mib: reserve, parallelism: width } = result.farm;
@@ -261,7 +297,7 @@ $("farmCheck").onclick = async () => {
       " may fit in a live group. Memory is checked again before each start. ";
     if (args.farm.trim_after_boot && planned !== null) {
       const copy = result.results.find((r) => args.farm.devices[r.target]?.avd);
-      const mixed = choices.some((item) => item.device.x86sim);
+      const mixed = Object.values(args.farm.devices).some((d) => d.x86sim);
       label.textContent = live + gibText(free) + " GiB available. Each verified trim budgets " +
         copy.retained_mib + " MiB of RAM and " + result.farm.commit_per_copy_mib +
         " MiB of commit per Android copy. A cold boot keeps the full RAM estimate." +
@@ -313,7 +349,7 @@ async function startFarmGroup() {
   button.textContent = "Starting…";
   label.dataset.warning = "false";
   try {
-    const args = farmLaunch(farmChoices(true));
+    const args = liveFarmRequest();
     const { targets } = args;
     label.textContent = "Starting " + devicesText(targets.length) + " in order. Each will stay awake.";
     farmState.pending = new Set(targets);
@@ -330,11 +366,12 @@ async function startFarmGroup() {
       farmWaitSummary(result.farm) +
       (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
     await refresh(false);
+    if (revision === farmState.revision) farmState.retry = pendingFarmStarts(args, result);
     if (revision === farmState.revision && $("matrixDialog").open && !failed.length)
       $("matrixDialog").close();
     if (revision === farmState.revision && $("matrixDialog").open) {
       label.dataset.warning = String(failed.length > 0);
-      label.textContent = message;
+      label.textContent = message + (farmState.retry ? " Retry starts only the missing devices." : "");
     } else notify(message, failed.length > 0);
   } catch (error) {
     if (revision === farmState.revision && $("matrixDialog").open) {
@@ -345,7 +382,7 @@ async function startFarmGroup() {
     farmState.pending = null;
     farmState.launching = $("matrixInputs").disabled = $("copyScenario").disabled = $("submitMatrix").disabled = false;
     $("farmCheck").disabled = button.disabled = false;
-    button.textContent = "Start live group";
+    updateFarmStart();
     refreshFarmEntry();
   }
 }

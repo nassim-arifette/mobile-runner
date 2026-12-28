@@ -9,6 +9,12 @@ The [dark](studio-farm-dark.png) and [light](studio-farm-light.png) views are br
 
 We started the group with Mobile Runner `0dfb995` on a Linux host with eight vCPUs and 32,096 MiB of RAM. We gave the devices short names using Studio’s rename control. The final column shows the iOS and Android versions of our counter app. On each device we checked the value after each of three taps. All twelve sessions stayed active through both screenshots and closed after the check.
 
+## A group of 44 iPhones
+
+[Open the full 3600 × 2060 capture](studio-farm-44.png) to see all 44 iPhone 17 Pro simulators in one window. We launched the same counter on ten devices, checked 19 taps, then read all ten values again. The other 34 stayed on the Home Screen. The dark wallpaper on most devices comes from the test profiles.
+
+The Performance panel shows the selected iPhone’s share of host memory and a separate GPU helper shared by all 44 sessions. A group sample on this Linux host measured 16,378 MiB of proportional memory across the phones and 572 MiB for that helper, counted once. All 44 sessions remained active for over six minutes after startup. This measurement covers a light workload with x86Sim 0.22.1 and iOS 27.2 in density mode. Larger apps can use more memory.
+
 ## Other screenshots and recordings
 
 The [side-by-side view](studio-live-dark.png), [Performance panel](studio-performance-dark.png) and [video demo](../demo/mobile-runner-showcase.mp4) show an Android 15 emulator and an x86Sim iPhone running together on a Linux host. See the [recording notes](../../PERFORMANCE.md#live-studio-recordings) for details.

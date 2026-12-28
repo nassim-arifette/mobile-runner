@@ -272,6 +272,90 @@ test("A live group uses ATD defaults, keeps existing sessions and sends no appli
 });
 
 
+test("A partial live group can check and retry only the missing iPhone", async () => {
+  const ui = await studio(0, ({ name, arguments: args }) => {
+    if (name === "list_x86sim") return Response.json(inventory);
+    if (args.farm.plan_only) {
+      return Response.json({
+        farm: { available_mib: 5730, reserve_mib: 2048, parallelism: 1 },
+        results: args.targets.map((target) => ({ target, fits_live_group: true, estimated_mib: 1792 })),
+      });
+    }
+    const partial = args.targets.length !== 1;
+    return Response.json({
+      ok: !partial,
+      farm: { keep_running: true, started: partial ? 2 : 1,
+        retry_targets: partial ? ["farm-ios-1"] : undefined },
+      results: args.targets.map((target, i) => partial && target === "farm-ios-1"
+        ? { target, ok: false, phase: "boot", code: "FARM_BOOT_FAILED", completed: 0, stop_ms: 15, error: "Boot stopped" }
+        : { target, ok: true, kept_awake: true, session: i + 10 }),
+    });
+  }, { ...devices, avds: { ok: true, output: "Tiny" },
+    avd_details: [{ name: "Tiny", api: 30, image_tag: "aosp_atd", quick_boot: true, quick_boot_memory_mb: 512 }] });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmBoot").value = "quick";
+  $("farmBoot").onchange();
+  $("farmTrim").checked = true;
+  $("farmTrim").onchange();
+  await $("farmLoadPhones").onclick();
+  const phone = $("farmPhones").querySelectorAll("input")[0];
+  phone.checked = true;
+  phone.onchange();
+  $("farmReserve").value = "2048";
+  $("farmWait").value = "15000";
+  $("matrixAndroidId").value = "com.ignored";
+  await $("farmStart").onclick();
+  const calls = () => ui.requests.filter((r) => r.name === "run_matrix").map((r) => r.arguments);
+  assert.equal(calls().length, 1);
+  assert.equal(calls()[0].farm.trim_after_boot, true);
+  assert.equal($("farmStart").textContent, "Retry 1 failed start");
+  assert.match($("farmSummary").textContent, /2 of 3.*Boot stopped/);
+  await $("farmCheck").onclick();
+  assert.equal(calls()[1].farm.plan_only, true);
+  assert.match($("farmSummary").textContent, /1 of 1/);
+  await $("farmStart").onclick();
+  assert.equal(calls().length, 3);
+  assert.equal(calls()[2].farm.plan_only, undefined);
+  for (const args of calls().slice(1)) {
+    assert.deepEqual(args.targets, ["farm-ios-1"]);
+    assert.deepEqual(args.farm.devices, { "farm-ios-1": calls()[0].farm.devices["farm-ios-1"] });
+    assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
+    assert.equal(args.farm.reserve_mib, 2048);
+    assert.equal(args.farm.pressure_wait_ms, undefined);
+    assert.equal(args.farm.trim_after_boot, undefined);
+    assert.equal(args.farm.keep_running, true);
+    assert.equal(args.parallelism, 1);
+    assert.deepEqual(args.steps, []);
+    assert.equal(args.sessions, undefined);
+  }
+  assert.equal($("farmStart").textContent, "Start live group");
+});
+
+test("Changing farm choices discards retries and incomplete cleanup never offers one", async () => {
+  for (const fault of ["none", "stopping", "mismatch", "unconfirmed", "malformed"]) {
+    const ui = await studio(0, ({ arguments: args }) => Response.json({
+      ok: false, farm: { keep_running: true, started: 1,
+        retry_targets: fault === "mismatch" ? args.targets.slice(0, 1) : args.targets.slice(1) },
+      results: args.targets.map((target, i) => !i
+        ? { target, ok: true, session: 11, kept_awake: true }
+        : { target, ok: false, completed: 0, phase: "admission", code: "FARM_LOW_MEMORY",
+            error: "Memory is low", stop_error: fault === "stopping" ? "Still running" : undefined,
+            session: fault === "unconfirmed" ? 9 : undefined,
+            kept_awake: fault === "malformed" ? true : undefined }),
+    }), devices);
+    const $ = ui.document.getElementById;
+    $("emptyFarm").onclick();
+    $("farmCopies").value = "3";
+    await $("farmStart").onclick();
+    assert.equal($("farmStart").textContent, fault === "none" ? "Retry 2 failed starts" : "Start live group");
+    $("farmCopies").value = "2";
+    $("farmCopies").oninput();
+    assert.equal($("farmStart").textContent, "Start live group");
+    assert.equal(ui.requests.length, 1);
+  }
+});
+
 test("The farm ignores a stale capacity response after a selection change", async () => {
   let answer;
   const ui = await studio(0, () => new Promise((resolve) => { answer = resolve; }), devices);

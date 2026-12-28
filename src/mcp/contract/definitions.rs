@@ -133,6 +133,7 @@ fn for_tool(name: &str) -> Definition {
             json!({"ok":boolean,"parallelism":integer,"farm":{"type":"object","properties":{
                 "parallelism":integer,"plan_only":boolean,"peak_active":integer,
                 "keep_running":boolean,"started":integer,
+                "retry_targets":{"type":"array","items":string,"uniqueItems":true},
                 "trim_after_boot":boolean,"trimmed":integer,
                 "commit_available_mib":integer,"commit_per_copy_mib":integer,
                 "reserve_mib":integer,"duration_ms":integer,

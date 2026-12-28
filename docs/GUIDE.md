@@ -94,7 +94,7 @@ Studio keeps display names, the theme, the layout, the preview rate and the guid
 
 ## Start a device group
 
-Click **Device groups** on the empty stage, or choose **Run test → Device groups** when devices are already running.
+Click **Device groups** on the empty stage, or choose **Run test → Device groups** when devices are already running. You can also search for **Device groups** in the command palette with **Ctrl+K** or **⌘K** on Mac.
 
 AVDs provide reusable Android templates. For Apple devices, **List devices** reads the actual x86Sim inventory, which may start WSL. Choose a separate powered-off profile for each job. Firmware profiles have a different memory budget and can only start individually. A group also excludes an active iPhone and Watch pair configured to start and stop together. To use one of them independently, turn off joint startup in the x86Sim pair settings first. See [Using x86Sim](#using-x86sim) to create profiles or install a missing runtime.
 

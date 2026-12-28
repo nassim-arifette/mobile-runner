@@ -125,7 +125,7 @@ Use [**Controls**](docs/GUIDE.md#inspect-control-and-pair-devices) for logs, net
 
 ## Device groups
 
-Choose **Device groups** next to **New device** on the start screen. If a device is already running, open **Run test → Device groups**.
+Choose **Device groups** next to **New device** on the start screen. If a device is already running, open **Run test → Device groups**. You can also press <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>⌘</kbd>+<kbd>K</kbd> on Mac) and search for **Device groups**.
 
 Start with two devices. Pick an Android template and a copy count, or use **List devices** to select powered-off x86Sim profiles. You can mix Android and Apple devices in one group.
 

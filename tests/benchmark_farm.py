@@ -328,6 +328,8 @@ def check_rows(result, targets):
             step_name = row.get("tool") or row.get("phase") or "install"
             failure = re.search(r"\bINSTALL_(?:PARSE_)?FAILED_[A-Z0-9_]+\b", str(row.get("error", "")))
             code = failure[0] if failure else row.get("code") or "unknown"
+            if step_name == "launch" and "Status: timeout" in str(row.get("error", "")):
+                code = "Android launch timeout"
             raise RuntimeError(f"{row['target']} failed at {step_name} ({code})")
 
 
@@ -407,7 +409,12 @@ def run_checks(agent, sessions, steps, input_workers):
                     steps=steps, snapshot={"limit": 32}, preflight=True, **options)
     elapsed = time.perf_counter() - start
     check_rows(response, names)
-    return elapsed, response["results"]
+    width = response.get("parallelism")
+    if width is not None:
+        require(type(width) is int and 1 <= width <= min(8, len(names)), "Invalid live worker count")
+        if input_workers is not None:
+            require(width == min(input_workers, len(names)), "Runner ignored the requested worker count")
+    return elapsed, response
 
 
 def verify_after_idle(agent, selected, adb, count, seconds, *, input_workers=None):
@@ -417,7 +424,7 @@ def verify_after_idle(agent, selected, adb, count, seconds, *, input_workers=Non
     previous = {}
     time.sleep(seconds)
     resting, _, _ = fresh_group(agent, pins, previous, active=True)
-    elapsed, _ = run_checks(agent, pins, [
+    elapsed, response = run_checks(agent, pins, [
         counter(count), step("tap_element", label=f"Count {count}"), counter(count + 1),
     ], input_workers)
     # A cached pre-input sample would hide the cost of the new action.
@@ -426,7 +433,8 @@ def verify_after_idle(agent, selected, adb, count, seconds, *, input_workers=Non
     require([counter_pid(adb, row) for row in selected] == processes,
             "A counter process changed after idle")
     return {"idle_seconds": seconds, "count_before": count, "count_after": count + 1,
-            "input_seconds": round(elapsed, 6), "resting": resting, "resumed": resumed}
+            "input_seconds": round(elapsed, 6), "workers": response.get("parallelism"),
+            "resting": resting, "resumed": resumed}
 
 
 def exercise(agent, live, rounds, *, selected=None, trim_after_warmup=False,
@@ -439,22 +447,24 @@ def exercise(agent, live, rounds, *, selected=None, trim_after_warmup=False,
         return run_checks(agent, sessions, steps, input_workers)
 
     # Only the first guest receives the initial tap. Check every other counter.
-    run([step("launch", id=PACKAGE), counter(0),
-         dict(step("tap_element", label="Count 0"), only=names[:1]),
-         dict(counter(1), only=names[:1])])
+    _, launch = run([step("launch", id=PACKAGE), counter(0),
+                     dict(step("tap_element", label="Count 0"), only=names[:1]),
+                     dict(counter(1), only=names[:1])])
     if len(names) > 1:
         run([dict(counter(1), only=names[:1]), dict(counter(0), only=names[1:])])
         run([dict(step("tap_element", label="Count 0"), only=names[1:]), counter(1)])
-    checks = {"isolated_counts": [1] + [0] * (len(names) - 1)}
+    checks = {"isolated_counts": [1] + [0] * (len(names) - 1),
+              "launch_workers": launch.get("parallelism"), "batch_workers": []}
     seconds = []
 
     def batch(r):
         steps = []
         for i in range(1 + r * 10, 11 + r * 10):
             steps.extend([step("tap_element", label=f"Count {i}"), counter(i + 1)])
-        elapsed, results = run(steps)
+        elapsed, response = run(steps)
         seconds.append(round(elapsed, 4))
-        for row in results:
+        checks["batch_workers"].append(response.get("parallelism"))
+        for row in response["results"]:
             values = [e.get("label") for e in row["snapshot"]["elements"]]
             require(f"Count {11 + r * 10}" in values, "Missing final counter value")
         return seconds[-1]

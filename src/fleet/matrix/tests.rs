@@ -51,6 +51,61 @@ fn matrix(value: Value) -> Matrix {
 }
 
 #[test]
+fn live_width_accounts_for_owned_android_launches_only() -> Result<()> {
+    let fleet = Fleet::default();
+    let names: Vec<_> = (0..=crate::fleet::MAX_PARALLEL)
+        .map(|i| format!("测试-{i}"))
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        fleet.test_runner(
+            name,
+            Fleet::test_android(&format!("emulator-{}", 5554 + 2 * i), false, true),
+        );
+    }
+    // A gate refusal lets us inspect dispatch without ever running adb.
+    let width = |request: Value| -> Result<u64> {
+        let reply = fleet.matrix(
+            matrix(request),
+            Some(&|_, _| anyhow::bail!("blocked before input")),
+        )?;
+        let Reply::Text(text) = reply else {
+            anyhow::bail!("expected a matrix report")
+        };
+        let report: Value = serde_json::from_str(&text)?;
+        assert!(report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["blocked"] == true));
+        report["parallelism"].as_u64().context("missing live width")
+    };
+    let launch = json!({"name":"launch","arguments":{"id":"org.example.demo"}});
+    let wait = json!({"name":"wait_for","arguments":{"label":"起動"}});
+    let mut batch = json!({"targets":names, "steps":[launch, wait]});
+    let default = crate::fleet::MAX_PARALLEL as u64;
+    let limit = if cfg!(target_os = "linux") {
+        2
+    } else {
+        default
+    };
+    assert_eq!(width(batch.clone())?, limit);
+    batch["preflight"] = json!(true);
+    assert_eq!(width(batch.clone())?, limit);
+    batch["parallelism"] = json!(5);
+    assert_eq!(width(batch.clone())?, 5);
+    batch.as_object_mut().unwrap().remove("parallelism");
+    batch["steps"][0]["only"] = json!(&names[..5]);
+    assert_eq!(width(batch.clone())?, default);
+    batch["steps"] = json!([wait]);
+    assert_eq!(width(batch.clone())?, default);
+    fleet.test_runner(&names[0], Fleet::test_android("usb", false, false));
+    batch["steps"] = json!([launch, launch]);
+    assert_eq!(width(batch)?, default);
+    assert_eq!(width(json!({"targets":[names[1]],"steps":[wait]}))?, 1);
+    Ok(())
+}
+
+#[test]
 fn matrix_schema_lists_only_steps_that_accept_preflight() {
     let catalog = crate::fleet::catalog();
     let tools = catalog.as_array().unwrap();

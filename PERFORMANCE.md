@@ -373,7 +373,9 @@ launches and input checks to two recipients at a time. Use 1 through
 8 workers or omit the option to use the runner's default. All selected
 devices stay live. The benchmark boots one at a time, and the upload
 uses its own worker limit. Keep the input setting fixed across timing
-comparisons.
+comparisons. The results include `checks.launch_workers`,
+`checks.batch_workers` and, with the idle check, `stability.workers`.
+Older runners return no live width, which the benchmark records as null.
 
 Use `--idle-seconds 90` to check the same group after a quiet interval
 of 2 to 600 seconds. This leaves the devices awake and the app in the

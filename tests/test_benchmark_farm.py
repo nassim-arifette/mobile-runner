@@ -317,6 +317,13 @@ class SelectionTests(unittest.TestCase):
             run.assert_not_called()
             self.assertIn("apksigner", str(warning.write.call_args_list))
 
+    def test_launch_timeout_does_not_expose_the_activity_command(self):
+        result = {"results": [{"target": "farm-1", "ok": False, "tool": "launch",
+                               "error": "launch failed: Starting: Intent /private/path\nStatus: timeout\n"}]}
+        with self.assertRaisesRegex(RuntimeError, "Android launch timeout") as failure:
+            bench.check_rows(result, ["farm-1"])
+        self.assertNotIn("/private", str(failure.exception))
+
     def test_android_install_failure_keeps_the_code_and_omits_raw_paths(self):
         result = {"results": [{"target": "farm-3", "ok": False,
                                "error": "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: /private/test.apk]"}]}
@@ -354,12 +361,14 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(name, "run_matrix")
             self.assertEqual(request["targets"], names)
             calls.append(request["parallelism"])
-            return {"results": [{"target": t, "ok": True,
+            return {"parallelism": 2, "results": [{"target": t, "ok": True,
                                  "snapshot": {"elements": [{"label": "Count 11"}]}} for t in names]}
 
         with patch.object(bench, "tool", run):
             checks = bench.exercise(None, self.live, 1, selected=chosen, input_workers=2)
         self.assertEqual(calls, [2] * 4)
+        self.assertEqual(checks["launch_workers"], 2)
+        self.assertEqual(checks["batch_workers"], [2])
         self.assertEqual(checks["isolated_counts"], [1, 0, 0])
         self.assertEqual(checks["verified_per_selection"], 11)
 
@@ -387,6 +396,8 @@ class SelectionTests(unittest.TestCase):
         with patch.object(bench, "tool", run):
             checks = bench.exercise(None, self.live, 1, selected=chosen)
         self.assertEqual(checks["isolated_counts"], [1])
+        self.assertIsNone(checks["launch_workers"])
+        self.assertEqual(checks["batch_workers"], [None])
         self.assertEqual(checks["verified_per_selection"], 11)
 
     def test_choice_before_boot_preserves_order_and_never_promotes_a_control(self):

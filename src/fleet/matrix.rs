@@ -48,7 +48,9 @@ pub(super) struct Matrix {
     /// Every selected target must have at least one applicable step.
     #[schemars(length(min = 1, max = 64))]
     targets: Vec<String>,
-    /// Maximum concurrent targets, 1 to 8. Defaults to 8 on live sessions and 1 for a farm.
+    /// Maximum concurrent targets, 1 to 8. Defaults to 1 for a farm and
+    /// 8 for live sessions. Linux uses 2 for live calls launching apps
+    /// on more than 8 runner-owned Android emulators.
     #[schemars(range(min = 1, max = 8))]
     parallelism: Option<usize>,
     /// Preview capacity, start a live group, or run tests on temporary workers.
@@ -320,11 +322,12 @@ impl Fleet {
         matrix
             .validate()
             .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
+        let mut width = matrix.width();
         let targets = if matrix.farm.is_none() {
             let targets = self.matrix_targets(&matrix.targets)?;
-            if matrix.preflight || matrix.targets.len() > matrix.width() {
+            if matrix.preflight || matrix.targets.len() > width {
                 let mut sessions = matrix.sessions.take().unwrap_or_default();
-                self.preflight_matrix(&targets, &matrix, &mut sessions)?;
+                width = self.preflight_matrix(&targets, &matrix, &mut sessions)?;
                 matrix.sessions = Some(sessions);
             }
             targets
@@ -351,11 +354,13 @@ impl Fleet {
         if let Some(farm) = &matrix.farm {
             return farm.run(run);
         }
-        let results = workers::ordered(targets.len(), matrix.width(), |i| {
+        let width = width.min(targets.len());
+        let results = workers::ordered(targets.len(), width, |i| {
             let (name, slot) = &targets[i];
             run.execute(i + 1, name, slot.clone())
         });
         let mut result = batch_result(results);
+        result["parallelism"] = json!(width);
         run.report.finish(&mut result);
         Ok(result.into())
     }
@@ -385,7 +390,8 @@ impl Fleet {
         targets: &[(&str, Slot)],
         matrix: &Matrix,
         sessions: &mut BTreeMap<String, u64>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
+        let mut launches = 0;
         for &(name, ref slot) in targets {
             let runner = slot.lock().unwrap();
             let engine = runner
@@ -409,8 +415,25 @@ impl Fleet {
                 let capabilities = Capabilities::new(engine, runner.serial().as_deref(), guest);
                 matrix.validate_device(name, &capabilities)?;
             }
+            if cfg!(target_os = "linux")
+                && matrix.parallelism.is_none()
+                && engine == "Android"
+                && !runner.attached_android()
+                && matrix
+                    .steps
+                    .iter()
+                    .any(|s| s.name == "launch" && s.applies_to(name))
+            {
+                launches += 1;
+            }
         }
-        Ok(())
+        // Eight simultaneous cold launches timed out in large Linux groups.
+        // Narrow this call only. Later input batches can use all workers.
+        Ok(if launches > super::MAX_PARALLEL {
+            2
+        } else {
+            matrix.width()
+        })
     }
 }
 

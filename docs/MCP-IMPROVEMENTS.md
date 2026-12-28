@@ -125,6 +125,15 @@ Each `code_groups` entry contains a list of profile names, `code_mib`, the count
 
 Use `run_matrix` for 1–64 unique target names. With live sessions, set `parallelism` to 1–8 to bound execution. Results keep the input order. A queued call pins the sessions it observes before dispatch. Include the session numbers from `sessions` to also guard against replacement since the last listing.
 
+The response for a live group reports its worker limit in `parallelism`.
+An explicit value always takes priority. The usual default is eight
+workers. On Linux, if more than eight Android emulators started by
+Mobile Runner have an applicable `launch` step, the live call defaults
+to two workers. This limits concurrent activity starts. A later call
+with only taps can use eight again. Each emulator counts once, even
+with multiple launch steps. Attached devices do not count toward the
+threshold. A farm uses `farm.parallelism` and still defaults to one.
+
 For new devices, omit `sessions` and give one recipe per target in `farm.devices`. This example validates a live group and reads the current memory budget. Replace the AVD and phone names with installed test profiles.
 
 ```json

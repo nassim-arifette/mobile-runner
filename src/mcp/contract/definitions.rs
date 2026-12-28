@@ -130,7 +130,7 @@ fn for_tool(name: &str) -> Definition {
             &["tag"],
         ),
         "run_matrix" | "start_pair" => Write.object(
-            json!({"ok":boolean,"farm":{"type":"object","properties":{
+            json!({"ok":boolean,"parallelism":integer,"farm":{"type":"object","properties":{
                 "parallelism":integer,"plan_only":boolean,"peak_active":integer,
                 "keep_running":boolean,"started":integer,
                 "trim_after_boot":boolean,"trimmed":integer,

@@ -86,8 +86,8 @@ struct Watch {
     /// with the device. Manual control is bound to it.
     sessions: BTreeMap<String, Session>,
     next_session: u64,
-    /// Targets whose session a start or attach ended because their device was
-    /// gone for good, oldest first, until Studio reads them (`take_ended`).
+    /// Targets whose device exited, oldest first, until Studio reads them
+    /// (`take_ended`). Discovery or a new claim can detect the exit.
     /// At most `MAX_TARGETS`.
     ended: Vec<String>,
 }

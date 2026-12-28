@@ -52,12 +52,13 @@ struct SessionView {
     screen_ready: Option<bool>,
     disposable: bool,
     attached: bool,
+    exited: bool,
     can_trim_memory: bool,
 }
 
 impl SessionView {
     fn read(slot: &Mutex<Runner>) -> Option<Self> {
-        let Ok(runner) = slot.try_lock() else {
+        let Ok(mut runner) = slot.try_lock() else {
             return Some(Self {
                 engine: "Busy",
                 ..Self::default()
@@ -72,6 +73,8 @@ impl SessionView {
             screen_ready: runner.screen_ready(),
             disposable: runner.is_disposable_vphone(),
             attached: runner.attached_android(),
+            // Only polls a local child handle. No ADB request or device wake.
+            exited: runner.device_gone(),
             can_trim_memory: runner.can_trim_memory(),
         })
     }
@@ -365,10 +368,18 @@ impl Fleet {
         // shows it. try_lock never waits while the watch is held.
         let mut watch = self.watch();
         watch.prune(Instant::now());
+        let mut exited = Vec::new();
         let rows: Vec<Value> = slots
             .iter()
             .filter_map(|(name, slot)| {
-                Some(SessionView::read(slot)?.row(name, &watch, capabilities))
+                let view = SessionView::read(slot)?;
+                // Only retire registered owners. A temporary farm has its
+                // own cleanup and must keep its reservations until it ends.
+                if view.exited && watch.devices.contains_key(name) && !watch.farm.contains(name) {
+                    exited.push(name.clone());
+                    return None;
+                }
+                Some(view.row(name, &watch, capabilities))
             })
             .collect();
         // Keep-awake ends with the session, and marks never outlive a slot.
@@ -376,6 +387,10 @@ impl Fleet {
         watch.awake.retain(|t| live.contains(t.as_str()));
         watch.asleep.retain(|t| slots.contains_key(t));
         watch.retain_slots(&slots);
+        drop(watch);
+        drop(slots);
+        // Closing the device also releases its private files and port lease.
+        self.end_exited_owners(exited);
         Value::Array(rows)
     }
 
@@ -394,8 +409,8 @@ impl Fleet {
         Some((session.id, session.profile.clone()))
     }
 
-    /// The targets whose session a start or attach ended since the last read,
-    /// because their device was gone for good. Studio records each in its feed.
+    /// Sessions ended since the last read because the emulator exited.
+    /// Studio records each in its feed.
     pub fn take_ended(&self) -> Vec<String> {
         std::mem::take(&mut self.watch().ended)
     }

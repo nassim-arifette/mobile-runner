@@ -133,6 +133,12 @@ impl Fleet {
             })
             .map(|(name, _)| name.clone())
             .collect();
+        self.end_exited_owners(owners);
+    }
+
+    /// Recheck under the runner lock. A new process may own the name by
+    /// the time discovery releases the slot map. Never close a live device.
+    pub(super) fn end_exited_owners(&self, owners: Vec<String>) {
         for owner in owners {
             let Some(slot) = self.slots.lock().unwrap().get(&owner).cloned() else {
                 continue;

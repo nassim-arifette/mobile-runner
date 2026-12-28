@@ -664,6 +664,46 @@ fn a_vphone_guest_channel_belongs_to_one_target() {
 }
 
 #[test]
+fn discovery_retires_exited_emulators_once_and_keeps_busy_or_attached_devices() -> Result<()> {
+    let fleet = Fleet::default();
+    let slot = fleet.test_runner("pixel-1", android("emulator-5554", false, true));
+    fleet.test_device("pixel-1", "adb:emulator-5554");
+    fleet.test_runner("external", android("emulator-5556", false, false));
+    fleet.test_device("external", "adb:emulator-5556");
+    let id = fleet.session_id("pixel-1").unwrap();
+    let held = slot.lock().unwrap();
+    assert_eq!(fleet.sessions()[1]["engine"], "Busy");
+    assert!(fleet.take_ended().is_empty());
+    drop(held);
+    drop(slot);
+
+    // A temporary farm owns its cleanup until it releases the target.
+    fleet.watch().farm.insert("pixel-1".into());
+    assert_eq!(fleet.sessions()[1]["farm_reserved"], true);
+    fleet.watch().farm.clear();
+    let Reply::Text(text) = fleet.call("sessions", json!({}))? else {
+        panic!("expected metadata")
+    };
+    let rows: Vec<Value> = serde_json::from_str(&text)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["target"], "external");
+    assert_eq!(rows[0]["attached"], true);
+    assert_eq!(fleet.take_ended(), ["pixel-1"]);
+    assert!(!fleet.slots.lock().unwrap().contains_key("pixel-1"));
+    assert!(fleet.devices("pixel-1").is_empty());
+    assert_eq!(fleet.session_id("pixel-1"), None);
+    let stale = fleet
+        .call("sessions", json!({"measure":{"pixel-1":id}}))
+        .err()
+        .unwrap();
+    assert_eq!(crate::tool_error::code(&stale), Some("SESSION_CHANGED"));
+    fleet.test_reserve("new", "adb:emulator-5554")?;
+    assert!(fleet.test_reserve("new", "adb:emulator-5556").is_err());
+    assert!(fleet.take_ended().is_empty());
+    Ok(())
+}
+
+#[test]
 fn sessions_tell_attached_android_devices_from_started_ones() {
     let fleet = Fleet::default();
     fleet.test_runner("usb", android("R5CT1234", false, false));

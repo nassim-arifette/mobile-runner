@@ -112,6 +112,8 @@ Compact startup uses a cold boot, a smaller display, two virtual CPUs, software 
 
 Use a dedicated clean test AVD. A snapshot can retain installed apps, sign-ins and app data. Every new copy starts from that state. Leave personal devices out of this workflow.
 
+If you [move an AVD](https://developer.android.com/tools/avdmanager) to another local directory, keep the SDK’s `.ini` registration. Mobile Runner reads the screen size and Quick Boot state from the absolute `path` in that file. A stale copy beside the registration can have a different screen size and prevent restoration.
+
 The **Snapshot** label covers two storage formats. A `ram.img` image can back shared pages. A serialized `ram.bin` restores each copy into separate RAM. Choose Quick Boot explicitly for a serialized snapshot. The runner keeps automatic restoration and Windows startup trims limited to templates with a RAM image. Studio reports the format in `avd_details[].quick_boot_file_backed`. The emulator decides whether a particular restore succeeds.
 
 1. In the Android launch settings, choose the test AVD and **Compact · Quick Boot**. Turn off **Disposable copy** for this one start. Keep the display, graphics, CPU and RAM settings you will use later.

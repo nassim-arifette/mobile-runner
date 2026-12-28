@@ -9,13 +9,12 @@ pub(super) struct QuickBoot {
 
 impl QuickBoot {
     pub(super) fn find(avd: &str) -> Option<Self> {
-        if !super::valid_name(avd) {
-            return None;
-        }
-        let dir = super::avd_home_dir()?
-            .join(format!("{avd}.avd"))
-            .join("snapshots/default_boot");
-        Self::inspect(&dir)
+        let dir = super::profile_dir(&super::avd_home_dir()?, avd)?;
+        Self::in_profile(&dir)
+    }
+
+    pub(super) fn in_profile(dir: &Path) -> Option<Self> {
+        Self::inspect(&dir.join("snapshots/default_boot"))
     }
 
     fn inspect(dir: &Path) -> Option<Self> {
@@ -54,13 +53,7 @@ impl QuickBoot {
 /// Report only the recorded hardware size. The SDK can still reject a
 /// snapshot because of other hardware, image or emulator version changes.
 fn saved_ram_mib(dir: &Path) -> Option<u32> {
-    use std::io::Read;
-    let file = std::fs::File::open(dir.join("hardware.ini")).ok()?;
-    let mut text = String::new();
-    file.take(65537).read_to_string(&mut text).ok()?;
-    if text.len() > 65536 {
-        return None;
-    }
+    let text = super::registration::read_ini(&dir.join("hardware.ini")).ok()?;
     let mut fields = text.lines().filter_map(|line| {
         let (key, value) = line.split_once('=')?;
         (key.trim() == "hw.ramSize").then_some(value.trim())

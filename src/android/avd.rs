@@ -1,6 +1,7 @@
 //! Device metadata, installed system images and virtual device templates.
 
 mod library;
+mod registration;
 mod sdk;
 mod snapshot;
 
@@ -9,6 +10,7 @@ pub use library::{images, run_native, BootOptions};
 use super::valid_name;
 use crate::proc::{output, output_with_input, sdk_roots};
 use anyhow::{ensure, Context, Result};
+use registration::profile_dir;
 use sdk::{has_tool, list_device_profiles, sdk_command};
 use snapshot::QuickBoot;
 use std::{path::Path, time::Duration};
@@ -253,15 +255,19 @@ pub(crate) fn snapshot_ram_mib(avd: &str) -> Option<u32> {
 }
 
 pub fn avd_info(avd: &str) -> DeviceInfo {
+    let dir = avd_home_dir().and_then(|home| profile_dir(&home, avd));
+    read_info(avd, dir.as_deref())
+}
+
+fn read_info(avd: &str, dir: Option<&Path>) -> DeviceInfo {
     let mut info = DeviceInfo {
         avd: Some(avd.to_string()),
         ..Default::default()
     };
-    let Some(cfg_path) = avd_home_dir().map(|d| d.join(format!("{avd}.avd")).join("config.ini"))
-    else {
+    let Some(dir) = dir else {
         return info;
     };
-    let Ok(text) = std::fs::read_to_string(cfg_path) else {
+    let Ok(text) = registration::read_ini(&dir.join("config.ini")) else {
         return info;
     };
     let mut mfr = String::new();
@@ -337,13 +343,19 @@ pub fn running_avds(devices: &str) -> std::collections::BTreeMap<&str, String> {
 }
 
 pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
+    let home = avd_home_dir();
+    discover_in(names, home.as_deref())
+}
+
+fn discover_in(names: &str, home: Option<&Path>) -> Vec<serde_json::Value> {
     names
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|name| {
-            let info = avd_info(name);
-            let snapshot = QuickBoot::find(name);
+            let dir = home.and_then(|home| profile_dir(home, name));
+            let info = read_info(name, dir.as_deref());
+            let snapshot = dir.as_deref().and_then(QuickBoot::in_profile);
             serde_json::json!({
                 "name": name,
                 "model": info.model,
@@ -591,6 +603,41 @@ pub fn delete_avd(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relocated_avd_uses_one_directory_for_the_display_and_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let data = home.join("External Ω").join("New name.avd");
+        let snapshot = data.join("snapshots/default_boot");
+        std::fs::create_dir_all(&snapshot)?;
+        std::fs::write(
+            data.join("config.ini"),
+            "hw.lcd.width=1080\nhw.lcd.height=1920\ntag.id=aosp_atd\nimage.sysdir.1=system-images/android-35/aosp_atd/x86_64/\n",
+        )?;
+        std::fs::write(snapshot.join("snapshot.pb"), "metadata")?;
+        std::fs::write(snapshot.join("ram.bin"), [7; 8192])?;
+        std::fs::write(snapshot.join("hardware.ini"), "hw.ramSize=640M")?;
+        let registration = format!(
+            "avd.ini.encoding=UTF-8\r\npath={}\r\ntarget=android-35\r\n",
+            data.display()
+        );
+        std::fs::write(home.join("Farm.ini"), registration)?;
+        let stale = home.join("Farm.avd");
+        std::fs::create_dir(&stale)?;
+        std::fs::write(
+            stale.join("config.ini"),
+            "hw.lcd.width=200\nhw.lcd.height=400\n",
+        )?;
+        let results = discover_in("Farm\n", Some(home));
+        let info = &results[0];
+        assert_eq!(info["screen"], "1080×1920");
+        assert_eq!(info["api"], 35);
+        assert_eq!(info["quick_boot_file_backed"], false);
+        assert_eq!(info["quick_boot_memory_mb"], 640);
+        assert!(!info.to_string().contains("External"));
+        Ok(())
+    }
 
     #[test]
     fn compact_sizes_are_specific_to_the_test_image() {

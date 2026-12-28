@@ -2,7 +2,7 @@
 
 ## Using the managed server
 
-Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tools/list`. The managed server offers **51 tools**, all with input schemas and behavior hints. **40 tools** also publish an `outputSchema` and return `structuredContent` alongside the original text. The 2024-11-05 protocol retains text and PNG responses without those extra fields. Screenshots remain inline PNGs in every version.
+Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tools/list`. The managed server offers **52 tools**, all with input schemas and behavior hints. **42 tools** also publish an `outputSchema` and return `structuredContent` alongside the original text. The 2024-11-05 protocol retains text and PNG responses without those extra fields. Screenshots remain inline PNGs in every version.
 
 ### Discover a device and protect the next action
 

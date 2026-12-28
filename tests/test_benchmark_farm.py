@@ -335,6 +335,26 @@ class SelectionTests(unittest.TestCase):
             bench.check_rows(result, ["farm-1"])
         self.assertNotIn("/private", str(failure.exception))
 
+    def test_wait_failure_reports_step_and_category_without_device_output(self):
+        for message, reason in [
+            ('timed out waiting for "Count 4"', "counter timeout"),
+            ('event-driven wait_for response interrupted', "reader interrupted"),
+            ('connection failed', "unknown"),
+        ]:
+            with self.subTest(message=message):
+                row = {"target": "farm-18", "ok": False, "tool": "wait_for", "failed_step": 6,
+                       "error": message + " /private/écran 東京"}
+                with self.assertRaises(RuntimeError) as failure:
+                    bench.check_rows({"results": [row]}, ["farm-18"])
+                self.assertEqual(str(failure.exception), f"farm-18 failed at wait_for step 6 ({reason})")
+
+    def test_reported_failure_code_takes_priority_over_wait_text(self):
+        row = {"target": "farm-3", "tool": "wait_for", "ok": False, "failed_step": 2,
+               "error": 'timed out waiting for "Count 2"', "code": "NO_SESSION"}
+        with self.assertRaises(RuntimeError) as error:
+            bench.check_rows({"results": [row]}, ["farm-3"])
+        self.assertEqual(str(error.exception), "farm-3 failed at wait_for step 2 (NO_SESSION)")
+
     def test_android_install_failure_keeps_the_code_and_omits_raw_paths(self):
         result = {"results": [{"target": "farm-3", "ok": False,
                                "error": "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: /private/test.apk]"}]}

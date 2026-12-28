@@ -185,6 +185,19 @@ class ProtocolTest(unittest.TestCase):
                         self.assertEqual(report["results"][0]["retained_mib"], 1280)
                         self.assertEqual(report["farm"]["reserve_mib"], 768)
 
+    def test_documented_catalog(self):
+        catalog = json.loads(subprocess.check_output([BINARY, "tools"], timeout=30))
+        count = len(catalog)
+        structured = sum("outputSchema" in t for t in catalog)
+        self.assertEqual(len({t["name"] for t in catalog}), count)
+        root = Path(__file__).resolve().parents[1]
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        guide = (root / "docs/MCP-IMPROVEMENTS.md").read_text(encoding="utf-8")
+        for marker in (f"badge/MCP-{count}%20tools-", f'alt="{count} MCP tools"'):
+            self.assertTrue(marker in readme, f"Update the README catalog count to {count}")
+        for value in (count, structured):
+            self.assertTrue(f"**{value} tools**" in guide, f"Check MCP guide counts ({count}, {structured})")
+
     def test_contract_by_protocol_version(self):
         for version in ("2024-11-05", "2025-06-18", "2025-11-25"):
             with self.subTest(version=version), contextlib.ExitStack() as stack:
@@ -192,7 +205,10 @@ class ProtocolTest(unittest.TestCase):
                 stack.callback(agent.close)
                 agent.studio_url()
                 self.assertEqual(agent.request("initialize", {"protocolVersion": version})["protocolVersion"], version)
-                tools = {t["name"]: t for t in agent.request("tools/list", {})["tools"]}
+                catalog = agent.request("tools/list", {})["tools"]
+                if version == "2025-11-25":
+                    self.assertEqual(catalog, json.loads(subprocess.check_output([BINARY, "tools"], timeout=30)))
+                tools = {t["name"]: t for t in catalog}
                 result = agent.tool("sessions", capabilities=True)
                 self.assertEqual(result["content"], [{"type":"text", "text":"[]"}])
                 refusal = agent.tool("snapshot", target="missing")

@@ -320,17 +320,33 @@ def verify_variant(agent, url, live, args, *, selected=None, digests=None):
     return versions
 
 
+def failure_reason(row, tool_name):
+    """Keep useful diagnostics without printing device labels, commands or local paths."""
+    message = str(row.get("error", ""))
+    failure = re.search(r"\bINSTALL_(?:PARSE_)?FAILED_[A-Z0-9_]+\b", message)
+    if failure:
+        return failure[0]
+    if row.get("code"):
+        return row["code"]
+    if tool_name == "launch" and "Status: timeout" in message:
+        return "Android launch timeout"
+    if tool_name == "wait_for":
+        if re.search(r'timed out waiting for "Count [0-9]+"', message):
+            return "counter timeout"
+        if "event-driven wait_for response interrupted" in message:
+            return "reader interrupted"
+    return "unknown"
+
+
 def check_rows(result, targets):
     rows = result["results"]
     require([r["target"] for r in rows] == targets, "Unexpected device selection or order")
     for row in rows:
         if not row["ok"]:
-            step_name = row.get("tool") or row.get("phase") or "install"
-            failure = re.search(r"\bINSTALL_(?:PARSE_)?FAILED_[A-Z0-9_]+\b", str(row.get("error", "")))
-            code = failure[0] if failure else row.get("code") or "unknown"
-            if step_name == "launch" and "Status: timeout" in str(row.get("error", "")):
-                code = "Android launch timeout"
-            raise RuntimeError(f"{row['target']} failed at {step_name} ({code})")
+            name = row.get("tool") or row.get("phase") or "install"
+            index = row.get("failed_step")
+            position = f" step {index}" if type(index) is int and index > 0 else ""
+            raise RuntimeError(f"{row['target']} failed at {name}{position} ({failure_reason(row, name)})")
 
 
 def step(name, **args):

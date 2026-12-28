@@ -5,6 +5,7 @@ mod density;
 mod device;
 mod group;
 mod lease;
+mod shared;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +42,11 @@ pub(super) struct Farm {
     /// Use only for small, tested workloads.
     #[serde(default)]
     trim_after_boot: bool,
+    /// Linux only. For at least three live copies of one compact Android 11
+    /// or 15 AOSP ATD, use half of verified snapshot savings at most. The
+    /// plan stays conservative. This does not enable emulator features.
+    #[serde(default)]
+    budget_shared_ram: bool,
     /// Validate recipes and report memory estimates without booting any device.
     #[serde(default)]
     pub(super) plan_only: bool,
@@ -65,6 +71,11 @@ impl Farm {
         if self.trim_after_boot && !self.keep_running {
             return Err(tool_error::invalid("trim_after_boot requires keep_running"));
         }
+        if self.budget_shared_ram && (!self.keep_running || self.trim_after_boot) {
+            return Err(tool_error::invalid(
+                "budget_shared_ram requires keep_running without trim_after_boot",
+            ));
+        }
         let reserve = self.reserve_mib.unwrap_or(768);
         if reserve > 1_048_576 {
             return Err(tool_error::invalid("reserve_mib must be 0..1048576"));
@@ -87,14 +98,22 @@ impl Farm {
             .then(|| Density::prepare(&jobs, &memory, reserve))
             .transpose()
             .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
-        let lease = Lease::acquire(run.fleet, names, self.plan_only)?;
         let free = memory.headroom_mib();
+        let shared_budget = self
+            .budget_shared_ram
+            .then(|| shared::SharedBudget::prepare(&jobs, free, reserve))
+            .transpose()
+            .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
+        let lease = Lease::acquire(run.fleet, names, self.plan_only)?;
         let mut summary = json!({
             "plan_only": self.plan_only, "keep_running": self.keep_running, "parallelism": width,
             "reserve_mib": reserve, "available_mib": free,
         });
         if self.keep_running {
             summary["pressure_wait_ms"] = json!(pressure_wait);
+        }
+        if shared_budget.is_some() {
+            summary["budget_shared_ram"] = json!(true);
         }
         if let Some(policy) = density {
             summary["trim_after_boot"] = json!(true);
@@ -132,7 +151,13 @@ impl Farm {
             .then(crate::x86sim::limits::shared_session)
             .flatten();
             let estimate = device.estimate(shared.is_some());
-            let permit = admission.enter(estimate, || headroom(density));
+            let allowance = shared_budget
+                .as_ref()
+                .and_then(|budget| budget.allowance(run.fleet, &names[..i], admission.kept()));
+            let permit = match allowance {
+                Some(mib) => admission.enter_shared(estimate, mib, || headroom(density)),
+                None => admission.enter(estimate, || headroom(density)),
+            };
             let mut row = match permit {
                 Ok(permit) => {
                     let job = Job {
@@ -148,6 +173,9 @@ impl Farm {
                 }
                 Err((code, message)) => failed(name, "admission", code, &message),
             };
+            if let Some(mib) = allowance {
+                row["shared_allowance_mib"] = json!(mib);
+            }
             row["engine"] = json!(device.engine());
             row["estimated_mib"] = json!(estimate);
             if row["retained_mib"].is_null() {

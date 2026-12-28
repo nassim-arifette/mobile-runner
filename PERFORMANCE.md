@@ -1369,6 +1369,44 @@ run was interrupted. The table counts only verified groups. These
 figures depend on other Windows apps, file cache and boot history.
 A smaller admission estimate cannot make a memory-limited host faster.
 
+## Live device farm results
+
+On December 27–28, 2026 we tested a small counter app on Linux hosts
+with 32,096 MiB of RAM, eight virtual CPUs, KVM and a Tesla T4. Each
+group ran on one host. The [Studio screenshots](assets/screenshots/README.md#live-device-farm)
+show separate sessions with lighter workloads. For example, the
+[36-device grid](assets/screenshots/studio-farm-36.png) shows 31 iPhones
+and five Android devices. We verified 20 taps on eight of them. A group
+sample after the capture measured 20.04 GiB of host memory, including
+one shared graphics helper. This excludes browser and video memory.
+
+| Workload | Result |
+| --- | --- |
+| 12 iPhones, x86Sim 0.22.0 | Enabling the density preset reduced active PSS including one GPU helper from 7,850 to 6,234 MiB (20.6%). We reversed the order on a second host. |
+| 44 iPhones, x86Sim 0.22.0 | Three runs passed 485 inputs each. Active memory including the helper ranged from 19,553 to 19,605 MiB. |
+| 44 iPhones, x86Sim 0.22.1 | With the app preinstalled, 485 inputs passed at 19,628 MiB. A separate reinstall run fell below the reserve before input. |
+| Three standard Android 15 emulators | With 1,024 MiB per guest instead of 2,048, active host PSS fell 40.4% to 4,500 MiB. Median cold start took 6.8 seconds longer. |
+| 12 standard Android 15 emulators | Two concurrent app launches and eight input workers passed 1,224 inputs including a check after 90 seconds of rest. Active PSS was 17,823 MiB. |
+| 31 Android 15 automated test devices | Two runs passed 3,162 inputs each at 640 MiB per guest. Active group PSS was 24,350 and 24,099 MiB. Each device kept its count through a matching APK upload. |
+
+Use the [farm guide](docs/GUIDE.md#start-a-device-farm) to start with a
+small group. We kept 5,120 MiB free for the host during the Android
+capacity tests. The 28-device run left about 8,373 MiB available.
+One 512 MiB ATD passed a cold test, but preparing a writable snapshot
+timed out after 224 seconds. We kept 640 MiB. Use standard images for
+visual checks. The ATD can return a black frame while its element tree
+works. One earlier standard emulator exited during input. We excluded
+that run. The runner now retires a confirmed exit from its session list.
+
+On iOS 27.2, the [density preset](setup/x86sim/README.md#a-density-preset-for-small-foreground-apps)
+changes background services. Photos exited on one phone during the
+mixed test. The 44 installed counter executables had identical bytes
+and distinct file identities. Each profile retained separate app data.
+On Android, the 31 copies above restored separate RAM from one saved
+state. The [farm benchmark](tests/benchmark_farm.py) can check both
+selective installation and shared snapshot pages. A common page
+already contributes to proportional memory, so count it only once.
+
 ## Checking performance before merge
 
 The Linux job in [test.yml](.github/workflows/test.yml) compares the release

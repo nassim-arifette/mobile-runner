@@ -112,6 +112,7 @@ async function studio(rate, reply, devices = {}, sessions = [], prefs = {}, extr
   };
   const ctx = vm.createContext({
     document, location, devicePixelRatio: 1, navigator: { clipboard },
+    window: {open: extra.open},
     addEventListener(type, fn) { (windowListeners[type] ??= []).push(fn); },
     sessionStorage: new Proxy({}, { get(_, key) { storageTouches.push(String(key)); throw new Error("sessionStorage is off limits"); } }),
     confirm: (message) => document.confirm(message),

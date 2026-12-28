@@ -257,6 +257,27 @@ fn a_control_gate_can_veto_the_first_and_last_boot_without_leaking_a_session() -
 }
 
 #[test]
+fn shared_budget_must_be_explicit_and_match_a_live_linux_template() -> Result<()> {
+    let fleet = Fleet::default();
+    let mut m = args(3);
+    m["farm"]["budget_shared_ram"] = json!(true);
+    assert!(matrix(&fleet, m.clone()).is_err());
+    m["parallelism"] = json!(1);
+    m["farm"]["keep_running"] = json!(true);
+    assert!(matrix(&fleet, m.clone()).is_err());
+    m["farm"]["trim_after_boot"] = json!(true);
+    assert!(matrix(&fleet, m.clone()).is_err());
+    m["farm"]["trim_after_boot"] = json!(false);
+    m["farm"]["devices"]["worker-1"] = json!({"x86sim": "Test phone λ"});
+    assert!(matrix(&fleet, m.clone()).is_err());
+    m["farm"]["budget_shared_ram"] = json!(false);
+    let response = matrix(&fleet, m)?;
+    assert!(response["farm"].get("budget_shared_ram").is_none());
+    assert!(fleet.slots.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
 fn automatic_trim_rejects_unrelated_or_temporary_work_before_launch() -> Result<()> {
     let fleet = Fleet::default();
     let mut m = args(2);

@@ -28,7 +28,7 @@ pub(super) fn candidate(profile: &android::DeviceInfo, opts: &android::BootOptio
         && opts.camera.is_none()
 }
 
-fn template<'a>(jobs: &[Prepared<'a>]) -> Result<(&'a str, u32, u64)> {
+pub(super) fn template<'a>(jobs: &[Prepared<'a>]) -> Result<(&'a str, u32, u64)> {
     let mut group = None;
     for job in jobs {
         if matches!(job, Prepared::X86Sim { .. }) {
@@ -41,17 +41,17 @@ fn template<'a>(jobs: &[Prepared<'a>]) -> Result<(&'a str, u32, u64)> {
             ..
         } = job
         else {
-            anyhow::bail!("trim_after_boot requires compact Quick Boot copies of a single Android 11 or 15 AOSP ATD with the preset RAM, display, CPU and software graphics");
+            anyhow::bail!("This memory option requires compact Quick Boot copies of a single Android 11 or 15 AOSP ATD with the preset RAM, display, CPU and software graphics");
         };
         let ram = options.memory_mb.context("Missing Android RAM size")?;
         let copy = (*avd, ram, job.estimate(false));
         ensure!(
             group.is_none_or(|first| first == copy),
-            "trim_after_boot requires copies of one template"
+            "This memory option requires copies of one template"
         );
         group = Some(copy);
     }
-    group.context("trim_after_boot requires an Android template")
+    group.context("This memory option requires an Android template")
 }
 
 impl Density {

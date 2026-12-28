@@ -503,6 +503,10 @@ def live_recipe(targets, args):
     farm = {"devices": devices, "reserve_mib": args.reserve, "keep_running": True}
     if args.trim_after_boot:
         farm["trim_after_boot"] = True
+    if getattr(args, "budget_shared_ram", False):
+        require(args.quick_boot and len(targets) >= 3 and not args.trim_after_boot,
+                "The shared RAM budget needs at least three Quick Boot copies without trimming")
+        farm["budget_shared_ram"] = True
     if args.pressure_wait_ms is not None:
         require(0 <= args.pressure_wait_ms <= 60000, "Invalid wait for RAM")
         farm["pressure_wait_ms"] = args.pressure_wait_ms
@@ -544,6 +548,11 @@ def benchmark(args):
                 require(start["farm"].get("trimmed") == len(owned) and
                         all(r.get("trimmed_after_boot") for r in start["results"] if r["ok"]),
                         "A copy did not restore and trim successfully")
+            if farm.get("budget_shared_ram"):
+                require(start["farm"].get("budget_shared_ram") is True, "Runner did not accept the shared RAM budget")
+                result["shared_allowance_mib"] = {
+                    r["target"]: r["shared_allowance_mib"] for r in start["results"]
+                    if r["ok"] and r.get("shared_allowance_mib", 0) > 0}
             result["boot_ms"] = {r["target"]: r.get("boot_ms") for r in start["results"] if r["ok"]}
             live = tool(agent, "sessions")["sessions"]
             require({s["target"]: s["session"] for s in live} == owned,
@@ -626,6 +635,8 @@ if __name__ == "__main__":
     parser.add_argument("--quick-boot", action="store_true", help="Request a matching compact snapshot")
     parser.add_argument("--trim-after-boot", action="store_true",
                         help="Require a verified Windows trim on every admitted Quick Boot copy")
+    parser.add_argument("--budget-shared-ram", action="store_true",
+                        help="Use verified shared RAM for live Linux ATD copies with file-backed Quick Boot")
     trim = parser.add_mutually_exclusive_group()
     trim.add_argument("--trim-after-warmup", action="store_true",
                       help="Trim only the selected Windows guests after 11 taps and continue exercising them")

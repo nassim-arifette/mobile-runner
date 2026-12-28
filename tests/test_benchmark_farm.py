@@ -229,6 +229,17 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Invalid"):
                 bench.live_recipe(self.names, args)
 
+    def test_shared_budget_is_explicit_and_needs_three_quick_boot_copies(self):
+        args = SimpleNamespace(quick_boot=True, trim_after_boot=False, avd="Lab λ",
+                               reserve=5120, pressure_wait_ms=None)
+        self.assertNotIn("budget_shared_ram", bench.live_recipe(self.names, args))
+        args.budget_shared_ram = True
+        self.assertTrue(bench.live_recipe(self.names, args)["budget_shared_ram"])
+        for count, quick, trim in [(2, True, False), (3, False, False), (3, True, True)]:
+            args.quick_boot, args.trim_after_boot = quick, trim
+            with self.assertRaisesRegex(RuntimeError, "shared"):
+                bench.live_recipe(self.names[:count], args)
+
     def test_validate_fixture_builds_before_starting_any_emulator(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)

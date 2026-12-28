@@ -21,6 +21,12 @@ The Performance panel shows the selected iPhone’s share of host memory and a s
 
 Mobile Runner `06142f9` restored all twelve Android 15 emulators from one clean Quick Boot template on a Linux host with KVM and a Tesla T4. Each emulator had a private writable overlay. In a separate check on the same devices, we enabled the option to skip matching APKs and sent the same file again. All six matched and kept their counter values.
 
+## A mixed group of 36
+
+[Open the 2660 × 1810 capture](studio-farm-36.png) to see 31 iPhone 17 Pro simulators and five Android emulators running in Studio on one Linux host. The last row shows both platforms together.
+
+All iPhones had the counter app installed. None of the Android devices had it. We sent the APK once to Pixel 04 and Pixel 05 and checked that Pixel 01 through Pixel 03 still had no counter. We verified 20 taps across the eight open counters and checked the values again after the capture. The [benchmark notes](../../PERFORMANCE.md#live-device-farm-results) distinguish this session from the heavier input tests.
+
 ## Other screenshots and recordings
 
 The [side-by-side view](studio-live-dark.png), [Performance panel](studio-performance-dark.png) and [video demo](../demo/mobile-runner-showcase.mp4) show an Android 15 emulator and an x86Sim iPhone running together on a Linux host. See the [recording notes](../../PERFORMANCE.md#live-studio-recordings) for details.

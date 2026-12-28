@@ -197,6 +197,19 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
+    /// Proportional RAM and the common file offsets for an explicit group
+    /// request. A swapped or incomplete guest cannot support admission.
+    pub(crate) fn shared_snapshot_cost(&self) -> Option<(f64, f64)> {
+        #[cfg(target_os = "linux")]
+        if self.state == "ready"
+            && self.memory_kind == Some("pss")
+            && self.pages.swap_pss_mib == Some(0.)
+        {
+            return Some((self.resident?.proportional_mib, self.snapshot_overlap_mib?));
+        }
+        None
+    }
+
     pub(crate) fn empty(state: &'static str) -> Self {
         Self {
             state,
@@ -305,6 +318,28 @@ fn cpu_percent(prev: &ProcessSample, current: &ProcessSample, elapsed: Duration)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_complete_unswapped_snapshot_can_support_a_budget() {
+        let mut r = Reading::empty("ready");
+        r.resident = Some(Resident {
+            proportional_mib: 600.,
+            ..Resident::default()
+        });
+        r.memory_kind = Some("pss");
+        r.snapshot_overlap_mib = Some(125.);
+        assert_eq!(r.shared_snapshot_cost(), None);
+        r.pages.swap_pss_mib = Some(0.125);
+        assert_eq!(r.shared_snapshot_cost(), None);
+        r.pages.swap_pss_mib = Some(0.);
+        assert_eq!(r.shared_snapshot_cost(), Some((600., 125.)));
+        r.state = "busy";
+        assert_eq!(r.shared_snapshot_cost(), None);
+        r.state = "ready";
+        r.snapshot_overlap_mib = None;
+        assert_eq!(r.shared_snapshot_cost(), None);
+    }
+
     fn sample(cpu_seconds: f64) -> ProcessSample {
         ProcessSample {
             identity: 55,

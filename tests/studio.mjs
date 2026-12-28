@@ -1121,6 +1121,55 @@ test("Apple simulators use the live model catalog, choose a matching build and c
   assert.ok(findNode($("catalog"), (e) => e[".dev-name"]?.textContent === "QA λ"));
 });
 
+test("Only a unique live x86Sim folder can open a device page in the hub", async () => {
+  const target = {name:"Watch λ",model:"Apple Watch Ultra",id:"device-a64-watch",installed:true};
+  const alias = {name:target.id,model:"iPhone SE",id:"device-a64-other",installed:true};
+  const url = "http://127.0.0.1:7380/?t=" + "a".repeat(32);
+  const tabs = [];
+  let phones = [target], hubs = 0;
+  const ui = await studio(0, () => Response.json({phones}), prepared, [], {}, {
+    open(href, where) {
+      assert.equal(href, "about:blank");
+      assert.equal(where, "_blank");
+      const tab = {document:{body:{}}, closed:false, close() { this.closed = true; },
+        location:{replace(dest) { tab.href = dest; }}};
+      tabs.push(tab);
+      return tab;
+    },
+    x86sim({op}) {
+      if (op === "hub") { hubs++; return {url}; }
+      return op === "stats" ? {phones} : {tools:[]};
+    },
+  });
+  const $ = ui.document.getElementById;
+  await $("x86Library").onclick();
+  const open = findNode($("x86View"), (e) => e.textContent === "Open in hub ↗");
+  for (const live of [[alias,target], [target,alias], [], [alias], [{...target,name:"Replaced"}]]) {
+    phones = live;
+    await open.onclick();
+    assert.equal(tabs.at(-1).closed, true);
+    assert.equal(tabs.at(-1).href, undefined);
+    assert.equal(hubs, 0);
+    assert.match($("x86Status").textContent, /Refresh/);
+    assert.equal(ui.requests.at(-1).name, "list_x86sim");
+    assert.deepEqual(ui.requests.at(-1).arguments, {live:true});
+  }
+  phones = [target];
+  await open.onclick();
+  assert.equal(tabs.at(-1).href, url + "#/phone/" + target.id);
+  assert.equal(tabs.at(-1).opener, null);
+  await $("x86Controls").onclick();
+  phones = [alias,target];
+  await findNode($("x86View"), (e) => e.textContent === "Full screen and tools ↗").onclick();
+  assert.equal(tabs.at(-1).closed, true);
+  assert.equal(hubs, 1);
+  const prior = ui.requests.length;
+  await $("x86Hub").onclick();
+  assert.equal(tabs.at(-1).href, url + "#/");
+  assert.equal(ui.requests.length, prior);
+  assert.equal(hubs, 2);
+});
+
 test("x86Sim Controls address the selected device and cancel live samples when closed", async () => {
   const native = [];
   const phones = [{name:"Watch λ",model:"Apple Watch Ultra",id:"watch",installed:true},

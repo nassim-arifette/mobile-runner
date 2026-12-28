@@ -134,7 +134,7 @@ fn for_tool(name: &str) -> Definition {
                 "parallelism":integer,"plan_only":boolean,"peak_active":integer,
                 "keep_running":boolean,"started":integer,
                 "retry_targets":{"type":"array","items":string,"uniqueItems":true},
-                "trim_after_boot":boolean,"trimmed":integer,
+                "trim_after_boot":boolean,"trimmed":integer,"budget_shared_ram":boolean,
                 "commit_available_mib":integer,"commit_per_copy_mib":integer,
                 "reserve_mib":integer,"duration_ms":integer,
                 "pressure_wait_ms":integer,"pressure_waited_ms":integer,"pressure_holds":integer,
@@ -146,7 +146,7 @@ fn for_tool(name: &str) -> Definition {
                     "code":string,"tool":string,"error":string,"snapshot":object,
                     "engine":string,"phase":string,"boot_ms":integer,"stop_ms":integer,
                     "session":integer,"kept_awake":boolean,"trimmed_after_boot":boolean,
-                    "estimated_mib":integer,"retained_mib":integer,
+                    "estimated_mib":integer,"retained_mib":integer,"shared_allowance_mib":integer,
                     "fits_now":{"type":["boolean","null"]},"fits_live_group":{"type":["boolean","null"]},
                     "stop_error":string}
             }}}),

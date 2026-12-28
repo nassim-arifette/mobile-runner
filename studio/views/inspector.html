@@ -502,6 +502,10 @@
                       <label class="check-inline"><input type="checkbox" id="farmTrim" aria-describedby="farmTrimNote" /><span>Trim each copy after boot</span></label>
                       <p class="t-hint" id="farmTrimNote">Windows trims only Android copies after a verified restore. x86Sim keeps its own budget. Use small apps. Commit stays reserved and the first actions can be slower.</p>
                     </div>
+                    <div id="farmSharedField" hidden>
+                      <label class="check-inline"><input type="checkbox" id="farmShared" aria-describedby="farmSharedNote" /><span>Count verified shared RAM</span></label>
+                      <p class="t-hint" id="farmSharedNote">Linux can fit more live copies if all of them still share snapshot pages. At most half the measured savings count toward the next start. Writes can increase RAM use.</p>
+                    </div>
                     <div id="farmApple" hidden>
                       <div class="farm-title"><strong>x86Sim</strong><button class="link-btn" id="farmLoadPhones" type="button">List devices</button></div>
                       <div class="target-list" id="farmPhones" role="group" aria-label="x86Sim devices"></div>

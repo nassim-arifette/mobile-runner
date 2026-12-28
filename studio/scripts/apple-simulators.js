@@ -46,7 +46,15 @@ async function xRequest(op, parameters = {}) {
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
-async function xHub(page = "") {
+async function xHubDevicePage({ id, name }) {
+  // Older hubs resolve a folder or a display name in list order.
+  const { phones } = JSON.parse(await call("list_x86sim", { live: true }));
+  const matches = phones.filter((p) => p.id === id || p.name === id);
+  if (!id || matches.length !== 1 || matches[0].id !== id || matches[0].name !== name)
+    throw new Error("The device changed or its folder matches another name. Refresh Devices and check the profile names.");
+  return "phone/" + encodeURIComponent(id);
+}
+async function xHub({ page = "", device } = {}) {
   // Reserve the window during the click, before a cold WSL start.
   const tab = window.open("about:blank", "_blank");
   if (!tab) return xMessage("Allow pop-ups for Studio to open the local x86Sim hub.", true);
@@ -54,6 +62,8 @@ async function xHub(page = "") {
   tab.document.title = "Connecting to x86Sim…";
   tab.document.body.textContent = "Connecting to the local x86Sim hub…";
   try {
+    if (device) page = await xHubDevicePage(device);
+    if (tab.closed) return;
     const { url } = await xRequest("hub");
     if (!/^http:\/\/127\.0\.0\.1:7380\/\?t=[a-f0-9]{16,128}$/i.test(url))
       throw new Error("Invalid local hub address.");
@@ -241,11 +251,11 @@ function xDevices(box) {
     start.disabled = !xUsable(d) || starting.has(d.name) || (!!card && !!x86.picker);
     box.append(xBox("x86-stack", xNode("strong", d.name, "x86-label"),
       xNode("span", [d.model, d.os, d.unavailable || (!d.installed && "Missing runtime")].filter(Boolean).join(" · "), "x86-copy"),
-      xBox("x86-row", start, controls, xButton("Open in hub ↗", () => xHub("phone/" + encodeURIComponent(d.id))))));
+      xBox("x86-row", start, controls, xButton("Open in hub ↗", () => xHub({ device: d })))));
   }
   box.append(xNode("h3", "Local hub", "x86-label"),
     xBox("x86-row", ...[["Setup","setup"],["Settings","settings"],["Pre-translate","aot"],["Develop","develop"]]
-      .map(([label, page]) => xButton(label + " ↗", () => xHub(page)))));
+      .map(([label, page]) => xButton(label + " ↗", () => xHub({ page })))));
 }
 
 function xConfirmDownload({title, context, key, button, lines, request, refresh}) {
@@ -298,7 +308,7 @@ function xVersions(box, runtimes) {
   };
   select.onchange();
   box.append(xNode("h3", "Simulator runtimes", "x86-label"), xField("Platform", select), xField("Version and build", build), meta,
-    xBox("x86-row", download, xButton("Manage versions ↗", () => xHub("versions"))),
+    xBox("x86-row", download, xButton("Manage versions ↗", () => xHub({ page: "versions" }))),
     xNode("p", "Use the hub to follow downloads, remove versions and manage translation caches.", "x86-copy"),
     xNode("h3", "Installed", "x86-label"), xNode("div", (x86.inventory.runtimes || []).join(" · ") || "No installed runtimes.", "x86-copy"),
     xButton("Back to devices", () => xShow("Devices", true)));

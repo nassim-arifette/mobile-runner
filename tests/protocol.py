@@ -231,6 +231,8 @@ class ProtocolTest(unittest.TestCase):
                 launch = matrix["inputSchema"]["definitions"]["Farm"]["properties"]
                 self.assertEqual(launch["trim_after_boot"]["type"], "boolean")
                 self.assertFalse(launch["trim_after_boot"]["default"])
+                self.assertEqual(launch["budget_shared_ram"]["type"], "boolean")
+                self.assertFalse(launch["budget_shared_ram"]["default"])
                 out = matrix["outputSchema"]["properties"]
                 outcomes = out["results"]["items"]["properties"]
                 self.assertEqual(outcomes["unchanged_apk_steps"]["items"]["minimum"], 1)
@@ -239,6 +241,8 @@ class ProtocolTest(unittest.TestCase):
                     self.assertEqual(budget[key]["type"], "integer")
                 item = out["results"]["items"]["properties"]
                 self.assertEqual(item["trimmed_after_boot"]["type"], "boolean")
+                self.assertEqual(budget["budget_shared_ram"]["type"], "boolean")
+                self.assertEqual(item["shared_allowance_mib"]["type"], "integer")
                 self.assertIn("live", tools["list_x86sim"]["inputSchema"]["properties"])
                 self.assertIn("include_firmware", tools["list_x86sim"]["inputSchema"]["properties"])
                 self.assertIn("firmware", tools["create_x86sim"]["inputSchema"]["properties"])

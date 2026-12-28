@@ -8,6 +8,8 @@ Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tool
 
 Call `sessions` with `{"capabilities":true}`. An empty server returns `{"sessions":[]}` in structured data and `[]` in text. Each live row includes the target name and a numeric session. Check `capabilities.tools`, `capabilities.limits` and any `press_key.keys`. If `capabilities.available` is false, check again when the device is free. Discovery reads session metadata and leaves paused devices asleep.
 
+If an emulator started by Mobile Runner exits, the next `sessions` call can detect the exit locally, retire its session and release its port. A busy runner remains visible. An attached phone stays attached. A temporary farm keeps control of its own cleanup. Refresh the session number before sending input to a replacement, even if it uses the same Android serial.
+
 Use the returned `target` and `session` together on subsequent calls, including `stop`. A name can be reused after a device is closed. The server checks the number while holding the device lock. After reconnecting or restarting Studio, fetch fresh numbers. They are scoped to one running server.
 
 The examples below show the `params` for individual `tools/call` requests. Replace the sample target names, session numbers and UI fields with values from your own server.

@@ -1200,6 +1200,59 @@ test("A lost Windows trim response is reported once and never retried", async ()
   assert.deepEqual(calls, ["Live λ", "Control", "東京"]);
   assert.match($("groupReadings").textContent, /confirmed on 2 of 3.*\nUnconfirmed · Control/);
 });
+test("Linux can budget measured sharing only for live copies of a file-backed ATD", async () => {
+  const ui = await studio(0, ({ arguments: args }) => {
+    const plan = args.farm.plan_only;
+    return Response.json({
+      ok: !!plan, farm: { available_mib: 7500, reserve_mib: 5120, parallelism: 1, keep_running: true,
+        budget_shared_ram: true, retry_targets: plan ? undefined : [args.targets.at(-1)] },
+      results: args.targets.map((target, i) => plan
+        ? { target, ok: true, estimated_mib: 1280, retained_mib: 768, fits_live_group: i < 2 }
+        : i === 3 ? { target, ok: false, completed: 0, phase: "admission", error: "Host reserve" }
+          : { target, ok: true, kept_awake: true, shared_allowance_mib: i === 2 ? 56 : undefined }),
+    });
+  }, { ...devices, host: { os: "linux" }, avds: { ok: true, output: "Tiny\nSerial" },
+    avd_details: ["Tiny", "Serial"].map((name) => ({ name, api: 35, image_tag: "aosp_atd",
+      quick_boot: true, quick_boot_memory_mb: 640, quick_boot_file_backed: name === "Tiny" })) });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmAvd").value = "Tiny";
+  $("farmAvd").onchange();
+  $("farmBoot").value = "quick";
+  $("farmBoot").onchange();
+  $("farmCopies").value = "2";
+  $("farmCopies").oninput();
+  assert.equal($("farmSharedField").hidden, true);
+  $("farmCopies").value = "4";
+  $("farmCopies").oninput();
+  assert.equal($("farmSharedField").hidden, false);
+  assert.equal($("farmTrimField").hidden, true);
+  assert.equal($("farmShared").checked, false);
+  $("farmShared").checked = true;
+  $("farmShared").onchange();
+  $("farmReserve").value = "5120";
+  $("farmReserve").onchange();
+  await $("farmCheck").onclick();
+  assert.match($("farmSummary").textContent, /2 of 4.*without.*sharing/i);
+  await $("farmStart").onclick();
+  assert.match($("farmSummary").textContent, /1 start.*shared RAM.*Host reserve/);
+  await $("farmCheck").onclick();
+  const [preview, start, retry] = ui.requests.map((r) => r.arguments);
+  for (const args of [preview, start]) {
+    assert.equal(args.parallelism, 1);
+    assert.equal(args.farm.budget_shared_ram, true);
+    assert.equal(args.farm.keep_running, true);
+    assert.equal(args.farm.reserve_mib, 5120);
+    assert.equal(args.farm.trim_after_boot, undefined);
+  }
+  assert.deepEqual(retry.targets, [start.targets.at(-1)]);
+  assert.equal(retry.farm.budget_shared_ram, undefined);
+  $("farmAvd").value = "Serial";
+  $("farmAvd").onchange();
+  assert.equal($("farmSharedField").hidden, true);
+  assert.equal($("farmShared").checked, false);
+});
+
 test("Only a prepared compact ATD can opt into live Windows trims", async () => {
   const ui = await studio(0, ({ arguments: args }) => {
     const plan = args.farm.plan_only;

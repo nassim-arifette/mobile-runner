@@ -81,12 +81,24 @@ impl Admission {
         estimate: u64,
         read: impl Fn() -> Option<u64>,
     ) -> Result<Permit<'_>, (&'static str, String)> {
-        self.enter_with(estimate, read, std::thread::sleep)
+        self.enter_shared(estimate, 0, read)
+    }
+
+    /// The allowance is for existing copies during this admission only.
+    /// Keep the full startup charge, live RAM check and host reserve.
+    pub(super) fn enter_shared(
+        &self,
+        estimate: u64,
+        allowance_mib: u64,
+        read: impl FnMut() -> Option<u64>,
+    ) -> Result<Permit<'_>, (&'static str, String)> {
+        self.enter_with(estimate, allowance_mib, read, std::thread::sleep)
     }
 
     fn enter_with(
         &self,
         estimate: u64,
+        allowance_mib: u64,
         mut read: impl FnMut() -> Option<u64>,
         mut wait: impl FnMut(std::time::Duration),
     ) -> Result<Permit<'_>, (&'static str, String)> {
@@ -116,6 +128,7 @@ impl Admission {
                         .into(),
                 ));
             }
+            let resident = state.group.resident_mib.saturating_sub(allowance_mib);
             let available = read();
             if self.commit_limit.is_some() && available.is_none() {
                 return Err((
@@ -129,10 +142,10 @@ impl Admission {
             // independent bounds: never subtract a guest from live free RAM.
             if let (Some(initial), Some(free)) = (self.initial, available) {
                 let budget = initial.max(free);
-                if state.group.count > 0 && state.group.resident_mib + needed > budget {
+                if state.group.count > 0 && resident + needed > budget {
                     return Err(("FARM_LOW_MEMORY", format!(
                         "The group needs {} MiB for existing devices, {estimate} MiB for startup and {} MiB in reserve. Group budget is {budget} MiB. No device started.",
-                        state.group.resident_mib, self.reserve_mib
+                        resident, self.reserve_mib
                     )));
                 }
             }
@@ -355,7 +368,7 @@ mod tests {
         assert!(!first.wait_for_load(timeout, prevent, || None).unwrap());
         first.keep(1500, true);
         let mut memory = [900, 1180].into_iter();
-        let mut next = gate.enter_with(400, || memory.next(), |_| {}).unwrap();
+        let mut next = gate.enter_with(400, 0, || memory.next(), |_| {}).unwrap();
         let mut pauses = Vec::new();
         for stay in [true, true, false] {
             assert_eq!(
@@ -400,6 +413,7 @@ mod tests {
         let permit = gate
             .enter_with(
                 1280,
+                0,
                 || free.next(),
                 |d| {
                     assert_eq!(gate.kept(), 1);
@@ -414,7 +428,7 @@ mod tests {
         // The next two devices can use only the last 450 ms between them.
         for _ in 0..2 {
             let error = gate
-                .enter_with(1280, || Some(2047), |d| delays.push(d.as_millis()))
+                .enter_with(1280, 0, || Some(2047), |d| delays.push(d.as_millis()))
                 .err()
                 .unwrap();
             assert_eq!(error.0, "FARM_LOW_MEMORY");
@@ -425,10 +439,31 @@ mod tests {
     }
 
     #[test]
+    fn sharing_changes_only_one_group_estimate_and_never_relaxes_free_ram() {
+        let gate = Admission::new(768, Some(3540)).with_pressure_wait(500);
+        for _ in 0..2 {
+            gate.enter(1280, || Some(3100)).unwrap().keep(768, false);
+        }
+        // 2 × 768 + 1280 + 768 exceeds the budget by 44 MiB.
+        let denied = |free, shared| gate.enter_shared(1280, shared, || free).err().unwrap().0;
+        assert_eq!(denied(Some(3000), 0), "FARM_LOW_MEMORY");
+        assert_eq!(denied(Some(3000), 43), "FARM_LOW_MEMORY");
+        assert_eq!(denied(Some(2047), 44), "FARM_LOW_MEMORY");
+        assert_eq!(denied(None, 44), "FARM_MEMORY_UNKNOWN");
+        // Never keep a shared-page estimate through a pressure wait.
+        assert_eq!(gate.pressure(), (0, 0, 0));
+        let p = gate.enter_shared(1280, 44, || Some(2048)).unwrap();
+        assert_eq!(p.startup_mib(), 1280);
+        drop(p);
+        assert_eq!(denied(Some(3000), 0), "FARM_LOW_MEMORY");
+        assert_eq!(gate.kept(), 2);
+    }
+
+    #[test]
     fn never_wait_for_missing_counters_or_an_underfunded_group() {
         let gate = Admission::new(768, Some(3600)).with_pressure_wait(60_000);
         let denied = |cost, free| {
-            gate.enter_with(cost, || free, |_| panic!("unexpected wait"))
+            gate.enter_with(cost, 0, || free, |_| panic!("unexpected wait"))
                 .err()
                 .unwrap()
                 .0

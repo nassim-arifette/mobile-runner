@@ -110,7 +110,7 @@ function xControls(box, epoch) {
   xOptions(select, devices.map((d) => [d.name, [d.name,d.model].filter(Boolean).join(" · ")]), device.name);
   select.onchange = () => { x86.selection = select.value; return xShow("Controls"); };
   const stats = xBox("x86-stack");
-  const screen = () => xHub("phone/" + encodeURIComponent(device.id));
+  const screen = () => xHub({ device });
   const start = xButton(xCard(device.name) ? "Show screen" : "Start in Studio", async () => {
     const card = xCard(device.name);
     if (phone.matches) $("x86Dialog").close();

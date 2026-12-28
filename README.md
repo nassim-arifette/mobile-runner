@@ -101,7 +101,27 @@ Six iPhone simulators and six Android emulators ran together on one Linux host. 
   <img src="assets/screenshots/studio-farm-dark.png" alt="Studio grid with six iOS 27.2 devices above six Android 15 devices. Both counters on the right show Count 3." width="100%">
 </picture>
 
-[Start a device farm](docs/GUIDE.md#start-a-device-farm) · [Full size in dark mode](assets/screenshots/studio-farm-dark.png) · [Full size in light mode](assets/screenshots/studio-farm-light.png) · [44 iPhones with live metrics](assets/screenshots/studio-farm-44.png) · [Install on six of twelve Android devices](assets/screenshots/studio-farm-android.png)
+[Start a device farm](docs/GUIDE.md#start-a-device-farm) · [Dark PNG](assets/screenshots/studio-farm-dark.png) · [Light PNG](assets/screenshots/studio-farm-light.png) · [Memory and timing results](PERFORMANCE.md#live-device-farm-results)
+
+<details>
+<summary>More screenshots of 36 devices together, 44 iPhones and 12 Android emulators</summary>
+
+**[31 iPhones and 5 Android devices](assets/screenshots/studio-farm-36.png)**
+
+We checked 20 taps across eight counters. After the capture, the devices and shared graphics helper used 20.04 GiB of host RAM. We captured each group separately on a Linux host with 32,096 MiB of RAM and a Tesla T4.
+
+<img src="assets/screenshots/studio-farm-36.png" alt="Mobile Runner Studio showing 31 iOS simulators and five Android emulators at the same time." width="100%">
+
+**[44 iPhones sharing a GPU helper](assets/screenshots/studio-farm-44.png)**
+
+<img src="assets/screenshots/studio-farm-44.png" alt="A single grid of 44 iPhones. The Performance panel reports the selected phone’s memory and the cost of the shared graphics helper." width="100%">
+
+**[One APK installed on six of twelve Android devices](assets/screenshots/studio-farm-android.png)**
+
+<img src="assets/screenshots/studio-farm-android.png" alt="Six Android home screens above six instances of the same app with independent counters from 1 to 6." width="100%">
+
+[How we captured these groups](assets/screenshots/README.md#live-device-farm)
+</details>
 
 ## Quick start
 

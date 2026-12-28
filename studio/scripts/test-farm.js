@@ -33,6 +33,7 @@ function setFarmMode(enabled, saved = null) {
   $("farmCloneStatus").textContent = "";
   $("farmCloneName").value = "";
   $("farmCloneSource").value = "";
+  $("farmShared").checked = false;
   $("farmTrim").checked = false;
   $("matrixLive").setAttribute("aria-pressed", String(!enabled));
   $("matrixFarm").setAttribute("aria-pressed", String(enabled));
@@ -62,7 +63,7 @@ function setFarmMode(enabled, saved = null) {
     $("farmRendering").open = !!(settings?.gpu || settings?.scale);
     farmSelect("farmIosMemory", [["", "Use saved settings"], ["low", "Lower RAM"],
       ["normal", "Launcher default"]], "");
-    farmSelect("farmReserve", [512, 768, 1024, 2048, 4096].map((mib) => [String(mib),
+    farmSelect("farmReserve", [512, 768, 1024, 2048, 4096, 5120, 8192, 16384].map((mib) => [String(mib),
       mib < 1024 ? mib + " MiB" : mib / 1024 + " GiB"]), String(saved?.farm?.reserve_mib ?? 768));
     farmSelect("farmWait", [["", "4 s (default)"], ["0", "Don’t wait"], ["15000", "15 s"],
       ["30000", "30 s"], ["60000", "60 s"]], "");
@@ -148,13 +149,22 @@ function matrixScheduling(choices) {
   return result;
 }
 
-function canTrimFarmCopies(avd) {
+function compactSnapshot(avd) {
   const info = discovered.avdDetails?.[avd];
-  return discovered.os === "windows" && info?.image_tag === "aosp_atd" &&
+  return info?.image_tag === "aosp_atd" &&
     [30, 35].includes(info.api) && info.quick_boot === true && info.quick_boot_file_backed !== false &&
     $("farmBoot").value === "quick" &&
     $("farmMemory").value === farmGuestRam(avd) && info.quick_boot_memory_mb === Number($("farmMemory").value) &&
     ["", "software"].includes($("farmGpu").value) && ["", "0.3"].includes($("farmScale").value);
+}
+
+function canTrimFarmCopies(avd) {
+  return discovered.os === "windows" && compactSnapshot(avd);
+}
+
+function canBudgetSharedRam(avd, count, hasPhones) {
+  return discovered.os === "linux" && !hasPhones && count >= 3 && compactSnapshot(avd) &&
+    discovered.avdDetails[avd].quick_boot_file_backed === true;
 }
 
 // Live group preparation is separate from tests and saved scenarios.
@@ -162,7 +172,9 @@ function farmLaunch(choices, preview = false) {
   const args = { targets: choices.map((i) => i.value), steps: [], ...matrixScheduling(choices) };
   if ($("farmTrim").checked && canTrimFarmCopies($("farmAvd").value))
     args.farm.trim_after_boot = true;
-  if (!preview || args.farm.trim_after_boot || incrementalFarmCost() && farmPhones().some(farmPhoneLowRam)) {
+  if ($("farmShared").checked && canBudgetSharedRam($("farmAvd").value, choices.length, farmPhones().length))
+    args.farm.budget_shared_ram = true;
+  if (!preview || args.farm.trim_after_boot || args.farm.budget_shared_ram || incrementalFarmCost() && farmPhones().some(farmPhoneLowRam)) {
     args.parallelism = 1;
     args.farm.keep_running = true;
     const wait = $("farmWait").value;
@@ -187,6 +199,7 @@ function pendingFarmStarts(args, report) {
   const devices = Object.fromEntries(targets.map((t) => [t, args.farm.devices[t]]));
   const farm = { ...args.farm, devices };
   if (!Object.values(devices).some((d) => d.avd)) delete farm.trim_after_boot;
+  if (targets.length < 3) delete farm.budget_shared_ram;
   if (targets.length < 2) delete farm.pressure_wait_ms;
   return { targets, steps: [], parallelism: 1, farm };
 }
@@ -222,6 +235,8 @@ function refreshFarm() {
   if ($("farmWaitField").hidden) $("farmWait").value = "";
   $("farmTrimField").hidden = !farmState.enabled || !canTrimFarmCopies(avd);
   if ($("farmTrimField").hidden) $("farmTrim").checked = false;
+  $("farmSharedField").hidden = !farmState.enabled || !canBudgetSharedRam(avd, members, phones.length);
+  if ($("farmSharedField").hidden) $("farmShared").checked = false;
   $("farmIosMemoryField").hidden = $("farmCode").hidden = !phones.length;
   $("farmCodeReport").textContent = "";
   const note = $("farmIosMemoryNote");
@@ -259,11 +274,12 @@ function refreshFarm() {
   updateMatrixFields();
 }
 $("farmAvd").onchange = () => {
+  $("farmShared").checked = false;
   $("farmTrim").checked = false;
   $("farmMemory").value = farmGuestRam($("farmAvd").value);
   refreshFarm();
 };
-for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmTrim", "farmIosMemory", "farmReserve", "farmWait", "matrixParallelism"])
+for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmTrim", "farmShared", "farmIosMemory", "farmReserve", "farmWait", "matrixParallelism"])
   $(id).onchange = refreshFarm;
 $("farmCopies").oninput = refreshFarm;
 $("matrixFarm").onclick = () => setFarmMode(true);
@@ -295,6 +311,11 @@ $("farmCheck").onclick = async () => {
     label.dataset.warning = String(blocked > 0 || (planned !== null && planned < costs.length));
     const live = planned === null ? "" : planned + " of " + costs.length +
       " may fit in a live group. Memory is checked again before each start. ";
+    if (args.farm.budget_shared_ram && planned !== null) {
+      label.textContent = planned + " of " + costs.length + " may fit without sharing. " +
+        "Live starts check for shared pages before counting any savings. The host reserve stays unchanged.";
+      return;
+    }
     if (args.farm.trim_after_boot && planned !== null) {
       const copy = result.results.find((r) => args.farm.devices[r.target]?.avd);
       const mixed = Object.values(args.farm.devices).some((d) => d.x86sim);
@@ -358,11 +379,13 @@ async function startFarmGroup() {
     const failed = result.results.filter((r) => !r.ok);
     const started = result.results.filter((r) => r.ok && r.kept_awake).length;
     const trims = result.farm?.trimmed;
+    const shared = result.results.filter((r) => r.ok && r.kept_awake && r.shared_allowance_mib > 0).length;
     const copies = result.results.filter((r) => r.ok && r.kept_awake && args.farm.devices[r.target]?.avd).length;
     const message = started + " of " + targets.length + " started and kept awake." +
       (Number.isInteger(trims) && copies ? " Trimmed " + trims + " of " + copies + " Android " +
         (copies === 1 ? "copy" : "copies") + " after boot." +
         (trims < copies ? " Other copies kept the full RAM estimate." : "") : "") +
+      (shared ? " " + shared + (shared === 1 ? " start" : " starts") + " used verified shared RAM." : "") +
       farmWaitSummary(result.farm) +
       (failed.length ? " " + scrubSecrets(failed[0].error || "Check the device and available memory.") : "");
     await refresh(false);

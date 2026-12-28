@@ -2,6 +2,7 @@
 
 mod library;
 mod sdk;
+mod snapshot;
 
 pub use library::{images, run_native, BootOptions};
 
@@ -9,6 +10,7 @@ use super::valid_name;
 use crate::proc::{output, output_with_input, sdk_roots};
 use anyhow::{ensure, Context, Result};
 use sdk::{has_tool, list_device_profiles, sdk_command};
+use snapshot::QuickBoot;
 use std::{path::Path, time::Duration};
 
 /// Aggregate timings for the last successful reader launch. No shell text
@@ -240,46 +242,14 @@ fn avd_home_dir() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join(".android").join("avd"))
 }
 
-pub(super) fn snapshot_dir(avd: &str) -> Option<std::path::PathBuf> {
-    let dir = avd_home_dir()?
-        .join(format!("{avd}.avd"))
-        .join("snapshots/default_boot");
-    has_snapshot_files(&dir).then_some(dir)
-}
-
-pub(super) fn avd_has_quickboot(avd: &str) -> bool {
-    snapshot_dir(avd).is_some()
+// Automatic restoration and Windows trim admission keep requiring a
+// RAM image. Serialized states are available via explicit Quick Boot.
+pub(super) fn snapshot_image(avd: &str) -> Option<std::path::PathBuf> {
+    QuickBoot::find(avd)?.image()
 }
 
 pub(crate) fn snapshot_ram_mib(avd: &str) -> Option<u32> {
-    saved_ram_mib(&snapshot_dir(avd)?)
-}
-
-/// Report only the recorded hardware size. The SDK can still reject a
-/// snapshot because of other hardware, image or emulator version changes.
-fn saved_ram_mib(dir: &Path) -> Option<u32> {
-    use std::io::Read;
-    let file = std::fs::File::open(dir.join("hardware.ini")).ok()?;
-    let mut text = String::new();
-    file.take(65537).read_to_string(&mut text).ok()?;
-    if text.len() > 65536 {
-        return None;
-    }
-    let mut fields = text.lines().filter_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == "hw.ramSize").then_some(value.trim())
-    });
-    let field = fields.next()?;
-    let mib = field.strip_suffix('M').unwrap_or(field).parse().ok()?;
-    (fields.next().is_none() && (1..=32768).contains(&mib)).then_some(mib)
-}
-
-fn has_snapshot_files(dir: &std::path::Path) -> bool {
-    ["ram.img", "snapshot.pb"].iter().all(|name| {
-        dir.join(name)
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.len() > 0)
-    })
+    QuickBoot::find(avd).filter(|s| s.file_backed)?.ram_mib()
 }
 
 pub fn avd_info(avd: &str) -> DeviceInfo {
@@ -373,7 +343,7 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
         .filter(|s| !s.is_empty())
         .map(|name| {
             let info = avd_info(name);
-            let snapshot = snapshot_dir(name);
+            let snapshot = QuickBoot::find(name);
             serde_json::json!({
                 "name": name,
                 "model": info.model,
@@ -384,7 +354,8 @@ pub fn discover_avds(names: &str) -> Vec<serde_json::Value> {
                 "image_label": info.image_label(),
                 "image_tag": info.image_tag,
                 "quick_boot": snapshot.is_some(),
-                "quick_boot_memory_mb": snapshot.as_deref().and_then(saved_ram_mib),
+                "quick_boot_file_backed": snapshot.as_ref().map(|s| s.file_backed),
+                "quick_boot_memory_mb": snapshot.as_ref().and_then(QuickBoot::ram_mib),
                 "screen": info.screen,
                 "abi": info.abi,
                 "summary": info.summary(),
@@ -620,32 +591,6 @@ pub fn delete_avd(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quick_boot_requires_both_ram_and_snapshot_metadata() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        assert!(!has_snapshot_files(root));
-        std::fs::write(root.join("ram.img"), b"ram")?;
-        assert!(!has_snapshot_files(root));
-        std::fs::write(root.join("snapshot.pb"), b"")?;
-        assert!(!has_snapshot_files(root));
-        std::fs::write(root.join("snapshot.pb"), b"metadata")?;
-        assert!(has_snapshot_files(root));
-        assert_eq!(saved_ram_mib(root), None);
-        let hw = root.join("hardware.ini");
-        for (text, expected) in [
-            ("avd.name = λ\r\nhw.ramSize = 640\r\n", Some(640)),
-            ("hw.ramSize=512M", Some(512)),
-            ("hw.ramSize=0", None),
-            ("hw.ramSize=512\nhw.ramSize=2560", None),
-            ("disk.size=1000", None),
-        ] {
-            std::fs::write(&hw, text)?;
-            assert_eq!(saved_ram_mib(root), expected);
-        }
-        Ok(())
-    }
 
     #[test]
     fn compact_sizes_are_specific_to_the_test_image() {

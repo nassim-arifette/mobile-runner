@@ -151,7 +151,8 @@ function matrixScheduling(choices) {
 function canTrimFarmCopies(avd) {
   const info = discovered.avdDetails?.[avd];
   return discovered.os === "windows" && info?.image_tag === "aosp_atd" &&
-    [30, 35].includes(info.api) && info.quick_boot === true && $("farmBoot").value === "quick" &&
+    [30, 35].includes(info.api) && info.quick_boot === true && info.quick_boot_file_backed !== false &&
+    $("farmBoot").value === "quick" &&
     $("farmMemory").value === farmGuestRam(avd) && info.quick_boot_memory_mb === Number($("farmMemory").value) &&
     ["", "software"].includes($("farmGpu").value) && ["", "0.3"].includes($("farmScale").value);
 }
@@ -207,6 +208,8 @@ function refreshFarm() {
       warnings.push("No saved snapshot. Prepare a clean template with Compact · Quick Boot and Disposable copy off, then stop it cleanly.");
     else if (Number.isSafeInteger(saved) && saved > 0 && saved !== Number($("farmMemory").value))
       warnings.push("The snapshot records " + saved + " MiB. Match its RAM and display settings or use a cold boot.");
+    else if (info?.quick_boot_file_backed === false)
+      warnings.push("This snapshot restores each copy into separate RAM. The SDK may fall back to a cold boot.");
     else
       warnings.push("Matching copies can share snapshot memory. Each keeps its own changes. The SDK may fall back to a cold boot.");
   }

@@ -936,6 +936,24 @@ test("Only an explicit Android check compares each selected APK with the latest 
   $("groupVerifyApk").onchange();
   assert.equal($("groupAppResults").textContent, "");
 });
+test("A serialized Quick Boot state can restore without shared RAM or a Windows trim", async () => {
+  const ui = await studio(0, () => Response.json({}), {
+    ...devices, avds: { ok: true, output: "Template" }, avd_details: [
+      { name: "Template", image_tag: "aosp_atd", api: 35, quick_boot: true,
+        quick_boot_memory_mb: 640, quick_boot_file_backed: false },
+    ],
+  });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmBoot").value = "quick";
+  $("farmBoot").onchange();
+  assert.match($("farmAndroidNote").textContent, /separate RAM/);
+  assert.doesNotMatch($("farmAndroidNote").textContent, /can share|No saved snapshot/);
+  assert.equal($("farmTrimField").hidden, true);
+  $("farmMemory").value = "512";
+  $("farmMemory").onchange();
+  assert.match($("farmAndroidNote").textContent, /snapshot records 640 MiB/);
+});
 test("The farm identifies snapshot RAM mismatches without assuming that sharing will work", async () => {
   const ui = await studio(0, () => Response.json({}), {
     ...devices, avds: { ok:true, output:"Ready\nClean" }, avd_details: [

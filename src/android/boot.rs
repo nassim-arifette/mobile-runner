@@ -3,9 +3,7 @@
 mod report;
 use report::reported_port;
 
-use super::{
-    adb, avd::avd_has_quickboot, avd_info, emulator, reserve_emulator, Android, BootOptions,
-};
+use super::{adb, avd::snapshot_image, avd_info, emulator, reserve_emulator, Android, BootOptions};
 use crate::proc::OwnedChild;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -249,7 +247,7 @@ fn prepare_emulator(
         &options,
         std::env::var("MOBILE_ANDROID_LOW_RAM").ok().as_deref(),
         std::env::var("MOBILE_ANDROID_QUICKBOOT").ok().as_deref(),
-        || avd_has_quickboot(avd),
+        || snapshot_image(avd).is_some(),
     )?;
     let mut cmd = emulator();
     let ram = options
@@ -373,10 +371,9 @@ impl Android {
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
             #[cfg(windows)]
-            snapshot_image: (quickboot && read_only && super::valid_name(avd))
-                .then(|| super::avd::snapshot_dir(avd))
-                .flatten()
-                .map(|dir| dir.join("ram.img")),
+            snapshot_image: (quickboot && read_only)
+                .then(|| snapshot_image(avd))
+                .flatten(),
             adb_direct: adb::local_adb_port(),
             ..Self::new(serial)
         };

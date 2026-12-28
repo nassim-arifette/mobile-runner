@@ -112,10 +112,12 @@ Compact startup uses a cold boot, a smaller display, two virtual CPUs, software 
 
 Use a dedicated clean test AVD. A snapshot can retain installed apps, sign-ins and app data. Every new copy starts from that state. Leave personal devices out of this workflow.
 
+The **Snapshot** label covers two storage formats. A `ram.img` image can back shared pages. A serialized `ram.bin` restores each copy into separate RAM. Choose Quick Boot explicitly for a serialized snapshot. The runner keeps automatic restoration and Windows startup trims limited to templates with a RAM image. Studio reports the format in `avd_details[].quick_boot_file_backed`. The emulator decides whether a particular restore succeeds.
+
 1. In the Android launch settings, choose the test AVD and **Compact · Quick Boot**. Turn off **Disposable copy** for this one start. Keep the display, graphics, CPU and RAM settings you will use later.
 2. Wait until Android is ready and **Stop** this template cleanly. The SDK can save the startup state on exit. Refresh the device list.
 3. In **Device farm**, pick the same template marked **Snapshot** and **Compact · Quick Boot**. Check any memory warnings. Select a copy count and use **Check capacity** before starting the live group.
-4. **Measure selected devices** again after opening the app. A successful restore can share read-only pages across copies. A write gives that guest its own page. With busy apps, the share may shrink. A saved snapshot is no guarantee of a successful restore or a given RAM saving.
+4. **Measure selected devices** again after opening the app. A successful file-backed restore can share read-only pages across copies. A write gives that guest its own page. With busy apps, the share may shrink. A saved snapshot is no guarantee of a successful restore or a given RAM saving.
 
 On Windows, select at least two disposable Quick Boot copies of one template. **Measure selected devices** can show how many MiB are marked shared at the same offsets in the startup image on every selected device. Look for **Quick Boot overlap** in the before and after comparisons. The count includes system pages. It cannot tell how much RAM one APK saves. If a copy cold-boots, the mappings change during the check or Windows cannot verify the full image, Studio leaves this figure out.
 

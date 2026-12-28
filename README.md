@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="#quick-start"><strong>Download</strong></a> ·
+  <a href="#a-quick-tour">Screenshots</a> ·
   <a href="#device-groups">Device&nbsp;groups</a> ·
   <a href="#connect-your-ai-agent">MCP</a> ·
   <a href="docs/GUIDE.md">Guide</a>
@@ -31,8 +32,8 @@
   Six iPhones and six Android emulators running together on one Linux host.<br>
   <a href="assets/demo/mobile-runner-showcase.gif">Demo</a> ·
   <a href="https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-showcase.mp4">MP4&nbsp;(38s)</a> ·
-  <a href="https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-screenshots.zip">7&nbsp;screenshots</a> ·
-  <a href="assets/screenshots/README.md">Capture&nbsp;notes</a>
+  <a href="assets/screenshots/README.md">All 20 screenshots</a> ·
+  <a href="https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-screenshots.zip">7 PNGs (ZIP)</a>
 </p>
 
 ## What's new in v0.2.0
@@ -43,6 +44,41 @@
 - **[Connect an AI agent](#connect-your-ai-agent)** to 52 MCP tools, including 42 with structured results. Agents can check the session and visible controls before tapping.
 
 [Release notes](https://github.com/nassim-arifette/mobile-runner/releases/tag/v0.2.0) · [Previous release](https://github.com/nassim-arifette/mobile-runner/releases/tag/v0.1.0) · [Memory benchmarks](#how-many-devices-fit-on-one-computer)
+
+## A quick tour
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/studio-live-dark.png">
+        <img src="assets/screenshots/studio-live-dark.png" width="100%" alt="NASA’s YouTube channel open on an Android 15 emulator and an x86Sim iPhone in Studio.">
+      </a>
+      <b>Side by side.</b> Tap, swipe or type on either phone.
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/studio-take-over-dark.png">
+        <img src="assets/screenshots/studio-take-over-dark.png" width="100%" alt="Studio blocks an agent’s tap on the Pixel while the user has control.">
+      </a>
+      <b>Take over.</b> Pause agent input on one phone.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="assets/screenshots/studio-test-dark.png">
+        <img src="assets/screenshots/studio-test-dark.png" width="100%" alt="Four YouTube navigation steps pass on both phones in the Test panel.">
+      </a>
+      <b>Run a test.</b> Compare each step across both phones.
+    </td>
+    <td valign="top">
+      <a href="assets/screenshots/studio-new-device-dark.png">
+        <img src="assets/screenshots/studio-new-device-dark.png" width="100%" alt="New device shows the memory estimate and Start both button for Android + iPhone.">
+      </a>
+      <b>New device.</b> Check RAM before starting a pair.
+    </td>
+  </tr>
+</table>
+
+The first screenshot shows a live session. The other three use a demo session. [Browse the full gallery](assets/screenshots/README.md) or jump to [44 iPhones](#44-iphones-in-one-window), [36 devices](#36-devices-in-one-window) or [12 Android emulators](#install-one-build-on-selected-devices).
 
 ## Quick start
 
@@ -135,6 +171,12 @@ Start with two devices. Pick an Android template and a copy count, or use **List
 
 For unattended tests, [queue up to 64 jobs](docs/GUIDE.md#start-a-device-group) and set **Parallel tests** to run up to eight at once. Each worker stops when its test finishes.
 
+### 36 devices in one window
+
+We ran [31 iPhones and five Android emulators](assets/screenshots/README.md#a-mixed-group-of-36) together. In the last row, you can see the counter app running on both platforms.
+
+[![All 36 screens visible at once in Studio. The bottom row contains both platforms.](assets/screenshots/studio-group-36.png)](assets/screenshots/studio-group-36.png)
+
 ### Install one build on selected devices
 
 We sent one APK to Pixel 07 through Pixel 12. The six recipients in the bottom row kept independent counts. We checked all six devices in the top row to confirm the app was absent.
@@ -172,22 +214,11 @@ On 12 iPhones with x86Sim 0.22.0, the density preset cut active RAM by **20.6%**
 
 [Full results and limits](PERFORMANCE.md#live-device-group-results) · [Installation isolation test](PERFORMANCE.md#can-one-installation-affect-a-different-device) · [Measurements on a 16 GB Windows PC](PERFORMANCE.md#windows-memory-usage-with-multiple-devices)
 
-<details>
-<summary>See 36 devices in one window and 44 iPhones sharing a GPU helper</summary>
+### 44 iPhones in one window
 
-**31 iPhones and five Android emulators**
+In this [separate run](assets/screenshots/README.md#a-group-of-44-iphones), ten iPhones ran the counter and 34 stayed on the Home Screen. The Performance panel shows the selected phone’s memory and the GPU helper shared by all 44.
 
-![All 36 screens visible at once in Studio. The bottom row contains both platforms.](assets/screenshots/studio-group-36.png)
-
-**44 iPhones with the Performance panel open**
-
-This capture comes from a [separate run](assets/screenshots/README.md#a-group-of-44-iphones) with ten active counters and 34 home screens.
-
-![Studio shows 44 iPhone screens and separate memory readings for the selected phone and the shared GPU helper.](assets/screenshots/studio-group-44.png)
-
-[Capture notes for both sessions](assets/screenshots/README.md#live-device-group)
-
-</details>
+[![Studio shows 44 iPhone screens with the Performance panel open on the right.](assets/screenshots/studio-group-44.png)](assets/screenshots/studio-group-44.png)
 
 ## Test your own app
 
@@ -240,6 +271,8 @@ and screenshot path for each device. If a tap fails, don’t repeat it.
 ```
 
 Follow calls in [**Activity**](docs/GUIDE.md#run-several-phones-on-one-pc). Choose **Take over** to block agent actions on one phone while you inspect it. The agent can still read that screen and work on the other phone. Click **Hand back** when you’re done. The hold also expires after 30 minutes of inactivity.
+
+[![Demo session in Studio. The Activity panel shows Claude Code reading the iPhone screen and tapping Live on the Pixel.](assets/screenshots/studio-agent-dark.png)](assets/screenshots/studio-agent-dark.png)
 
 <details>
 <summary>Run an MCP server without Studio</summary>

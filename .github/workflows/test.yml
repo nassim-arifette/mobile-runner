@@ -146,29 +146,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          bin="$PWD/target/release/mobile-runner"
-          bash tests/setup_x86sim.sh
-          work=$(mktemp -d)
-          cd "$work"
-          export MOBILE_RUNNER_HOME="$work/runner home"
-          export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
-          "$bin" setup x86sim
-          "$bin" setup x86sim
-          test ! -e "$X86SIM_DATA"
-          "$bin" list-x86sim --firmware >phones.json
-          python - <<'PY'
-          import json
-          with open("phones.json") as source:
-              data = json.load(source)
-          assert data["version"] == "0.22.0" and data["supports_firmware"]
-          assert len(data["models"]) == 85 and len(data["firmwares"]) == 6
-          assert not any(row.get("installed") for row in data["phones"] + data["firmwares"])
-          assert all("url" not in row and "devices" not in row for row in data["firmwares"])
-          PY
-          "$bin" check-x86sim >host.json
-          python -c 'import json; d=json.load(open("host.json")); assert d["schema"] == 1 and d["ready"] is False and d["checks"] and not d["phones"]'
-            python -I -B "$GITHUB_WORKSPACE/tests/inspect_x86sim.py" --runner "$bin"
-            test ! -d "$X86SIM_DATA/runtimes" || test -z "$(ls -A "$X86SIM_DATA/runtimes")"
+          bash tests/setup_x86sim.sh --runner "$PWD/target/release/mobile-runner" --download
       - name: Run the counter on two Android 35 emulators with KVM
         if: runner.os == 'Linux'
         timeout-minutes: 12

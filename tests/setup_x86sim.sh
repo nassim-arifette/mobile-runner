@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
 # Offline by default. Supply an AppImage path (or --download) to also test
 # extraction and a real MCP inventory in an isolated, empty user profile.
+# Add --runner BINARY to include the embedded installer and Studio diagnostics.
 set -euo pipefail
-(( $# <= 1 )) || { echo 'usage: bash tests/setup_x86sim.sh [release.AppImage|--download]' >&2; exit 1; }
+usage() {
+    echo 'usage: bash tests/setup_x86sim.sh [--runner BINARY] [release.AppImage|--download]' >&2
+    exit 1
+}
+runner=
+if [[ ${1:-} == --runner ]]; then
+    (( $# == 3 )) && [[ -f $2 && -x $2 ]] || usage
+    runner=$(realpath "$2")
+    shift 2
+fi
+(( $# <= 1 )) || usage
 installer="$(dirname "$0")/../setup/x86sim.sh"
+release=$(sed -n 's/^version=//p' "$installer")
+[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Missing or ambiguous x86Sim release pin' >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME="$tmp/home with spaces" MOBILE_X86SIM_PRINT_PATH=1
 export X86SIM_DATA="$tmp/data" X86SIM_CACHE="$tmp/cache"
 export XDG_DATA_HOME="$tmp/xdg" XDG_CACHE_HOME="$tmp/xdg-cache" XDG_CONFIG_HOME="$tmp/config"
 base="$HOME/.local/lib/x86sim"
-target="$base/0.22.1"
+target="$base/$release"
 
 reject() {
     local reason=$1
@@ -179,6 +192,16 @@ echo 'x86Sim offline rejection and cleanup tests passed'
 
 if (( ! $# )); then exit 0; fi
 if [[ $1 == --download ]]; then set --; fi
+if [[ -n $runner ]]; then
+    # Exercise the embedded installer before the standalone script can populate
+    # the cache. Both entry points must select the same reviewed release.
+    export MOBILE_RUNNER_HOME="$tmp/runner home"
+    unset MOBILE_X86SIM_BIN MOBILE_X86SIM_DISTRO X86SIM_CONFIG
+    "$runner" setup x86sim "$@"
+    "$runner" setup x86sim
+    test -x "$target/AppRun"
+    test ! -e "$X86SIM_DATA"
+fi
 exe=$(bash "$installer" "$@")
 test "$exe" = "$target/AppRun"
 test ! -e "$X86SIM_DATA"
@@ -186,6 +209,26 @@ test -z "$(find "$target" -type f -perm /6000 -print -quit)"
 test -z "$(find "$base" -name '.install.*' -print -quit)"
 test "$(bash "$installer")" = "$exe"
 reject 'SHA-256 mismatch' "$bad"
+
+if [[ -n $runner ]]; then
+    "$runner" list-x86sim --live --firmware > "$tmp/phones.json"
+    "$runner" check-x86sim > "$tmp/host.json"
+    python3 -I -B - "$tmp" "$release" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+data = json.loads((root / "phones.json").read_bytes())
+assert data["version"] == sys.argv[2] and data["supports_firmware"] and data["supports_clone"]
+assert len(data["models"]) == 85 and len(data["firmwares"]) == 6
+assert not any(row.get("installed") for row in data["phones"] + data["firmwares"])
+assert all("url" not in row and "devices" not in row for row in data["firmwares"])
+host = json.loads((root / "host.json").read_bytes())
+assert host["schema"] == 1 and host["ready"] is False and host["checks"] and not host["phones"]
+PY
+    python3 -I -B "$(dirname "$0")/inspect_x86sim.py" --runner "$runner"
+fi
 
 timeout 60 "$exe" mcp > "$tmp/mcp.jsonl" <<'EOF'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mobile-runner","version":"0.1.0"}}}
@@ -195,11 +238,11 @@ timeout 60 "$exe" mcp > "$tmp/mcp.jsonl" <<'EOF'
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sim_pairs","arguments":{}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"phones_list","arguments":{}}}
 EOF
-python3 -I - "$tmp/mcp.jsonl" <<'PY'
+python3 -I - "$tmp/mcp.jsonl" "$release" <<'PY'
 import json, sys
 with open(sys.argv[1]) as log:
     replies = {r["id"]: r["result"] for r in map(json.loads, log) if "id" in r}
-assert replies[1]["serverInfo"] == {"name": "x86sim", "version": "0.22.1"}
+assert replies[1]["serverInfo"] == {"name": "x86sim", "version": sys.argv[2]}
 assert {"prompts", "resources", "tools"} <= replies[1]["capabilities"].keys()
 tools = {t["name"]: t["inputSchema"]["properties"] for t in replies[3]["tools"]}
 assert {"sim_devices", "sim_pairs", "phones_list", "sim_pause", "sim_resume", "sim_clone", "screenshot", "app_install", "aot_status"} <= tools.keys()

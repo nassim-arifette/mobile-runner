@@ -238,6 +238,21 @@ runtime stay unchanged. Use dedicated, disposable test profiles. Each
 clone inherits the template's accounts, files and secrets. Separate data
 directories under one Linux user do not provide tenant isolation.
 
+## Test an upgrade without a simulator runtime
+
+Run the offline rejection and staging checks from the repository root.
+With a release archive and the Linux runner, the same test also checks
+the embedded installer, offline reuse, build inspection and the empty
+device catalog through both the CLI and MCP. The test uses a temporary
+home and reads the expected version from the pinned installer.
+
+```bash
+bash tests/setup_x86sim.sh
+bash tests/setup_x86sim.sh --runner target/release/mobile-runner /path/to/release.AppImage
+```
+
+Replace the archive path with `--download` to run the CI variant.
+
 ## Build on Linux
 
 Use the extracted 0.16.0 release and its original AppRun. Install a recent

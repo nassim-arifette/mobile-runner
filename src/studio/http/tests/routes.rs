@@ -45,6 +45,14 @@ fn preview_requests_validate_input_and_respect_the_background_limit() {
         post(r#"{"target":"未接続","thumbnail":true,"max_width":192}"#),
         204
     );
+    // The client can finish reading a 204 before the worker drops its job.
+    // Wait for that permit before trying to occupy the entire pool.
+    let wait_for_idle = || {
+        eventually("preview slot returned", || {
+            desk.calls.load(Ordering::Acquire) == 0
+        });
+    };
+    wait_for_idle();
     let body = r#"{"target":"未接続","max_width":512}"#;
     let running: Vec<_> = (0..CALLS_MAX)
         .map(|_| CallSlot::take(&desk).unwrap())
@@ -52,9 +60,7 @@ fn preview_requests_validate_input_and_respect_the_background_limit() {
     assert_eq!(post(body), 503);
     drop(running);
     assert_eq!(post(body), 204);
-    eventually("preview slot returned", || {
-        desk.calls.load(Ordering::Acquire) == 0
-    });
+    wait_for_idle();
 }
 
 #[test]

@@ -370,7 +370,7 @@ impl Android {
             owned: Some(child),
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             snapshot_image: (quickboot && read_only)
                 .then(|| snapshot_image(avd))
                 .flatten(),

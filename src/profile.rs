@@ -29,7 +29,7 @@ impl Source {
         match pid {
             Some(pid) => Self::Process(Box::new(Process {
                 pid,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 snapshot: None,
                 last: Mutex::default(),
             })),
@@ -37,14 +37,14 @@ impl Source {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn with_snapshot(
         mut self,
         image: Option<&std::path::Path>,
         child: Option<&crate::proc::OwnedChild>,
     ) -> Self {
         if let (Self::Process(process), Some(image), Some(child)) = (&mut self, image, child) {
-            process.snapshot = windows::Snapshot::from_guest(image, child);
+            process.snapshot = Snapshot::from_guest(image, child);
         }
         self
     }
@@ -81,6 +81,8 @@ impl Profiler {
         }));
         #[cfg(windows)]
         batch.complete(&sources, &mut readings);
+        #[cfg(target_os = "linux")]
+        linux::snapshot::complete(&sources, &mut readings);
         self.phones.selected(&sources, &mut readings);
         readings
     }
@@ -181,7 +183,7 @@ pub(crate) struct Reading {
     #[serde(flatten)]
     pages: PageMetrics,
     // Same intersection on each selected row. Never cached or summed.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_overlap_mib: Option<f64>,
     #[cfg(any(windows, target_os = "linux"))]
@@ -204,7 +206,7 @@ impl Reading {
             memory_kind: None,
             resident: None,
             pages: PageMetrics::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             snapshot_overlap_mib: None,
             #[cfg(any(windows, target_os = "linux"))]
             translation: None,
@@ -217,9 +219,9 @@ impl Reading {
 }
 
 #[cfg(target_os = "linux")]
-use linux::measure;
+use linux::{measure, snapshot::Snapshot};
 #[cfg(windows)]
-use windows::measure;
+use windows::{measure, Snapshot};
 #[cfg(not(any(windows, target_os = "linux")))]
 fn measure(_: u32) -> Option<ProcessSample> {
     None
@@ -237,8 +239,8 @@ struct ProcessSample {
 
 pub(crate) struct Process {
     pid: u32,
-    #[cfg(windows)]
-    snapshot: Option<windows::Snapshot>,
+    #[cfg(any(windows, target_os = "linux"))]
+    snapshot: Option<Snapshot>,
     last: Mutex<Option<Point>>,
 }
 

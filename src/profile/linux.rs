@@ -1,5 +1,7 @@
 //! Host-side accounting for an owned emulator and the helpers it launches.
 
+pub(super) mod snapshot;
+
 use super::{ProcessSample, Resident};
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -267,7 +269,7 @@ fn helper_memory(root: &Path, server: u32) -> Option<f64> {
 mod tests {
     use super::*;
 
-    fn process(root: &Path, pid: u32, parent: u32, children: &str) {
+    pub(super) fn process(root: &Path, pid: u32, parent: u32, children: &str) {
         let dir = root.join(pid.to_string());
         let task = dir.join("task").join(pid.to_string());
         fs::create_dir_all(&task).unwrap();

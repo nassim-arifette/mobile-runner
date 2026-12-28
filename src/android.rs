@@ -65,7 +65,7 @@ pub struct Android {
     // Drop the child before removing its private SDK overlays.
     _sdk_tmp: Option<tempfile::TempDir>,
     save_snapshot: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     snapshot_image: Option<std::path::PathBuf>,
     adb_direct: Option<u16>,
     console: Option<Console>,
@@ -84,7 +84,7 @@ impl Android {
             owned: None,
             _sdk_tmp: None,
             save_snapshot: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             snapshot_image: None,
             adb_direct: None,
             console: None,
@@ -103,7 +103,7 @@ impl Android {
     pub(crate) fn profile_source(&self) -> crate::profile::Source {
         let source =
             crate::profile::Source::process(self.owned.as_ref().map(|child| child.child.id()));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let source = source.with_snapshot(self.snapshot_image.as_deref(), self.owned.as_ref());
         source
     }

@@ -11,6 +11,7 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Xml;
@@ -70,7 +71,14 @@ public final class Reader extends Instrumentation {
             if (status != 0 || !"done".equals(stage)) {
                 result.putString("stage", stage);
             }
-            finish(status, result);
+            try {
+                finish(status, result);
+            } catch (RuntimeException error) {
+                // Android 15 clears UiAutomation's connection state before the Binder
+                // disconnect. If the shell died, finish once more to notify ActivityManager.
+                if (!(error.getCause() instanceof DeadObjectException)) throw error;
+                finish(1, result);
+            }
         }
     }
 

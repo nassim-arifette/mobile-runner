@@ -37,14 +37,17 @@ impl Android {
             self.info.api.is_some_and(|api| api >= 26),
             "UI reader requires Android API 26+"
         );
-        let pinned = quickboot.then(|| reader_digest(path)).flatten();
-        let reuse = pinned.is_some_and(|expected| {
-            self.execute(
-                &["exec-out", READ_APK],
-                self.adb_timeout().min(Duration::from_secs(30)),
-            )
-            .is_ok_and(|apk| matches_reader(expected, &apk))
-        });
+        // A cold-booted guest can also lose the instrumentation shell under memory pressure.
+        // Pin both builds for recovery, but only reuse a preinstalled APK on Quick Boot.
+        let pinned = reader_digest(path);
+        let reuse = quickboot
+            && pinned.is_some_and(|expected| {
+                self.execute(
+                    &["exec-out", READ_APK],
+                    self.adb_timeout().min(Duration::from_secs(30)),
+                )
+                .is_ok_and(|apk| matches_reader(expected, &apk))
+            });
         if !reuse {
             self.install(path).context("install Android UI reader")?;
         }

@@ -102,6 +102,60 @@ class SelectionTests(unittest.TestCase):
                 row["performance"]["snapshot_overlap_mib"] = overlap
         return {"sessions": rows, "accounting": summary}
 
+    def test_idle_check_keeps_both_pins_and_counts_one_more_input(self):
+        for row in self.live[:2]:
+            row["keep_awake"] = True
+        reply = {"results": [{"target": t, "ok": True} for t in self.names[:2]]}
+        with patch.object(bench, "tool", side_effect=[self.reading(100), reply, self.reading(1300)]) as call, \
+                patch.object(bench.time, "sleep") as pause, \
+                patch.object(bench.time, "perf_counter", side_effect=[0, .1, 1, 1.75, 3, 3.1]), \
+                patch.object(bench, "counter_pid", side_effect=["7011", "7012"] * 2):
+            data = bench.verify_after_idle(None, self.live[:2], "adb", 101, 90)
+        self.assertEqual((data["count_before"], data["count_after"]), (101, 102))
+        self.assertEqual([p.args for p in pause.call_args_list], [(90,), (1.1,)])
+        self.assertNotIn("7011", json.dumps(data))
+        self.assertEqual(data["input_seconds"], .75)
+        pins = {"copy-1": 71, "copy-2": 72}
+        self.assertEqual([c.args[1] for c in call.call_args_list], ["sessions", "run_matrix", "sessions"])
+        resume = call.call_args_list[1].kwargs
+        self.assertTrue(resume["preflight"])
+        self.assertEqual(resume["sessions"], pins)
+        self.assertEqual(resume["targets"], self.names[:2])
+        self.assertEqual(resume["steps"], [bench.counter(101), bench.step("tap_element", label="Count 101"),
+                                          bench.counter(102)])
+        for k, stage in ((0, "resting"), (2, "resumed")):
+            self.assertEqual(call.call_args_list[k].kwargs, {"measure": pins})
+            self.assertEqual(set(data[stage]), set(pins))
+            for sample in data[stage].values():
+                self.assertNotIn("session", sample)
+
+    def test_idle_check_rejects_restarts_stale_samples_and_failed_taps(self):
+        for row in self.live[:2]:
+            row["keep_awake"] = True
+        for reason in ("restarted", "stale", "failed", "replaced"):
+            first = self.reading(100)
+            if reason == "replaced":
+                first["sessions"][0]["session"] += 1
+            reply = {"results": [{"target": t, "ok": reason != "failed"} for t in self.names[:2]]}
+            after = self.reading(100 if reason == "stale" else 1210)
+            pids = ["7011", "7012", "8100" if reason == "restarted" else "7011", "7012"]
+            with self.subTest(reason=reason), patch.object(bench.time, "sleep"), \
+                    patch.object(bench, "counter_pid", side_effect=pids), \
+                    patch.object(bench, "tool", side_effect=[first, reply, after]) as call, \
+                    self.assertRaises(RuntimeError):
+                bench.verify_after_idle(None, self.live[:2], "adb", 101, 90)
+            if reason == "replaced":
+                self.assertEqual(call.call_count, 1)
+
+    def test_validate_idle_check_before_boot(self):
+        for seconds in (-1, 1, 1.5, 601):
+            args = SimpleNamespace(copies=3, recipients=None, select=None, rounds=1,
+                                   compare_trim_ms=None, idle_seconds=seconds)
+            with self.subTest(seconds=seconds), patch.object(bench, "Agent") as agent, \
+                    self.assertRaisesRegex(RuntimeError, "idle"):
+                bench.benchmark(args)
+            agent.assert_not_called()
+
     def test_separate_fresh_counter_timing_from_overlap_coverage(self):
         output = {}
         reads = [self.reading(100, 4), self.reading(1200), self.reading(2300, 0)]

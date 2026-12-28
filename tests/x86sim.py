@@ -5,6 +5,7 @@ python3 tests/x86sim.py PATH_TO_BINARY
 Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0 and v0.22.0, docs/JSON.md and mcp_parts/mod.rs.
 """
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -645,7 +646,10 @@ class X86SimTest(unittest.TestCase):
             "X-Mobile-Token": token, "Content-Type": "application/octet-stream",
             "X-Mobile-Ext": "ipa", "X-Mobile-Sessions": json.dumps([ids["left"], ids["right"]])})
         with urllib.request.urlopen(request, timeout=10) as response:
-            rows = json.load(response)["results"]
+            result = json.load(response)
+        self.assertEqual(result["ipa_sha256"], hashlib.sha256(b"fixture").hexdigest())
+        self.assertNotIn("apk_sha256", result)
+        rows = result["results"]
         self.assertEqual([(r["target"], r["ok"]) for r in rows], [("left", True), ("right", True)])
         self.assertCountEqual([(pid, args["phone"]) for pid, name, args in self.calls()
                                if name == "app_install"], [(starts[0], "qa"), (starts[0], "busy")])

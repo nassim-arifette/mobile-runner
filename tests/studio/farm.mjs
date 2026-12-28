@@ -325,6 +325,41 @@ test("One upload goes only to the selected live sessions and partial results sta
   assert.equal($("matrixInputs").disabled, false);
 });
 
+test("A group IPA receipt identifies the upload and never enables an installed APK check", async () => {
+  const sessions = ["iPhone λ", "iPhone Β", "Control"].map((target, i) =>
+    ({ target, engine: "x86Sim", session: i + 81 }));
+  const digest = "f1".repeat(32);
+  const transfers = [];
+  let receipt = digest;
+  const ui = await studio(0, () => Response.json({}), devices, sessions, {}, {
+    install(init) {
+      transfers.push(init);
+      return Response.json({ ok: true, ipa_sha256: receipt,
+        results: sessions.slice(0, 2).map(({ target }) => ({ target, ok: true })) });
+    },
+  });
+  const $ = ui.document.getElementById;
+  $("matrixBtn").onclick();
+  const control = $("matrixTargets").querySelectorAll("input")[2];
+  control.checked = false;
+  control.onchange();
+  const file = { name: "Trial λ.IPA", size: 512 };
+  for (receipt of [digest, undefined, "malformed"]) {
+    $("groupBuild").files = [file];
+    $("groupBuild").onchange();
+    await $("groupSend").onclick();
+    const message = $("groupResults").textContent;
+    assert.match(message, /installed on 2 of 2/);
+    if (receipt === digest) assert.ok(message.includes("Uploaded IPA · SHA-256 " + digest));
+    else assert.doesNotMatch(message, /SHA-256|malformed/);
+    assert.equal($("groupApkVerification").hidden, true);
+    assert.equal($("groupVerifyApk").checked, false);
+  }
+  assert.equal(transfers.length, 3);
+  assert.ok(transfers.every((r) => r.body === file && r.headers["X-Mobile-Ext"] === "ipa"));
+  assert.deepEqual(JSON.parse(transfers[0].headers["X-Mobile-Sessions"]), [81, 82]);
+});
+
 test("An incompatible, stale or mixed selection cannot receive an upload", async () => {
   const ui = await studio(0, () => Response.json({}), devices,
     [{ target: "A", engine: "Android", session: 31 }, { target: "B", engine: "x86Sim", session: 32 }]);

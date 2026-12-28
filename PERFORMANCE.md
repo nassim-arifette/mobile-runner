@@ -368,6 +368,16 @@ runner's SHA-256 and `profile_timings` with the individual calls, median,
 per-device memory readings and overlap coverage. A null overlap is unavailable. A verified zero
 counts as a complete reading.
 
+Use `--idle-seconds 90` to check the same group after a quiet interval
+of 2 to 600 seconds. This leaves the devices awake and the app in the
+foreground. It measures the pinned recipients at rest, verifies the
+last counter value, taps once more per device and verifies the new
+value. A second fresh reading follows. A process change, stale sample,
+replaced session or missed input fails the check. The `stability`
+section reports both counts, memory readings and the time for the
+whole input batch including both checks. The extra tap is separate
+from the timed rounds. A repeat install checks the new counter value.
+
 To verify a repeat deployment, add `--check-reinstall`. After the timed
 work, Studio receives the same file once more. All original recipients
 must keep their process and final counter. With `--variant`, the last

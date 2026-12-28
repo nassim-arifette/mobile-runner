@@ -233,6 +233,8 @@ For one local APK on two selected live devices, supply the path once. Leave the 
 
 To select by count, choose the first N eligible rows in the intended order and keep the returned target and session pairs. Reuse those pairs for every check. If a target is replaced, stop and refresh the selection. Never substitute another device just to reach N. To verify the distribution, check `app_status` on all recipients and at least one unselected control before and after the install. An existing app on a control should remain unchanged.
 
+Studio sends a checked group one archive through `/upload-group`. The response contains a single `apk_sha256` or `ipa_sha256` for the bytes received, alongside each installation result. The hash identifies the uploaded file even if a device fails. An IPA is unpacked on installation. Use `app_status` with its bundle ID to check presence and exercise the app to verify separate state. The installed APK comparison and skip options apply only to Android.
+
 For a reproducible Android test, use the [farm benchmark](../PERFORMANCE.md) with `--copies 4 --recipients 3` or `--copies 4 --select 3 1 4`. These are benchmark options. The MCP request below uses explicit session pins.
 
 ```json

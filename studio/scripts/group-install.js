@@ -155,8 +155,11 @@ async function installGroupBuild() {
     const message = same
       ? file.name + " · " + (success - same) + " installed, " + same + " unchanged, " + (targets.length - success) + " failed."
       : file.name + " installed on " + success + " of " + targets.length + ".";
-    output.textContent = [message, ...result.results.map((r) => r.target + " · " +
-      (kept(r) ? "Identical APK · unchanged" : r.ok ? "Installed" : scrubSecrets(r.error || "Install failed")))].join("\n");
+    const lines = result.results.map((r) => r.target + " · " +
+      (kept(r) ? "Identical APK · unchanged" : r.ok ? "Installed" : scrubSecrets(r.error || "Install failed")));
+    const receipt = groupBuildDigest(result[ext + "_sha256"]);
+    if (receipt) lines.push("Uploaded " + ext.toUpperCase() + " · SHA-256 " + receipt);
+    output.textContent = [message, ...lines].join("\n");
     if (!$("matrixDialog").open) notify(message, success !== targets.length);
     else announce(message);
     if (before) await compareAfterUpload(selection, before, revision);

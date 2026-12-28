@@ -2,8 +2,11 @@
 // the identifier discards late replies and cancels any checks still queued.
 let appCheckRevision = 0;
 let lastGroupApk = null;
+function groupBuildDigest(digest) {
+  return typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? digest : null;
+}
 function rememberGroupApk(file, digest) {
-  lastGroupApk = typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? digest : null;
+  lastGroupApk = groupBuildDigest(digest);
   $("groupVerifyApk").checked = false;
   $("groupVerifyLabel").textContent = lastGroupApk
     ? "Compare with " + file.name + " · SHA-256 " + digest.slice(0, 12) + "…"

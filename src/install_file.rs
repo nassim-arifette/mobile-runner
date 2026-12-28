@@ -7,8 +7,8 @@ use tempfile::TempPath;
 
 pub(crate) const LIMIT: usize = 256 * 1024 * 1024;
 
-/// Hash the incoming bytes while writing one bounded temporary file. All
-/// recipients can compare their installed APK against the same receipt.
+/// A group upload hashes the archive once as it arrives. Only a single
+/// installed APK can also be compared with its original archive.
 struct UploadBody<R> {
     input: R,
     digest: Option<digest::Context>,
@@ -54,10 +54,7 @@ impl Staged {
     }
 
     pub fn read(input: impl Read, ext: &str, expected: Option<u64>, hash: bool) -> Result<Self> {
-        ensure!(
-            matches!(ext, "apk" | "ipa") && (!hash || ext == "apk"),
-            "Invalid build type"
-        );
+        ensure!(matches!(ext, "apk" | "ipa"), "Invalid build type");
         let mut tmp = tempfile::Builder::new()
             .suffix(&format!(".{ext}"))
             .tempfile()?;
@@ -97,6 +94,19 @@ mod tests {
                     .then_some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ipa_receipt_covers_the_archive_before_extraction() -> Result<()> {
+        let staged = Staged::read(&b"abc"[..], "ipa", Some(3), true)?;
+        assert_eq!(
+            staged.receipt.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(staged.path()?.ends_with(".ipa"));
+        assert!(Staged::read(&b"a"[..], "ipa", Some(2), true).is_err());
+        assert!(Staged::read(&b"a"[..], "zip", Some(1), true).is_err());
         Ok(())
     }
 

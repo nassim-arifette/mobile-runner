@@ -139,7 +139,7 @@ impl Upload {
             req.as_reader(),
             ext,
             expected,
-            matches!(self, Self::Selected(_)) && ext == "apk",
+            matches!(self, Self::Selected(_)),
         )?;
         let path = file.path()?;
         match self {
@@ -157,7 +157,7 @@ impl Upload {
                     // A missing receipt must never turn a completed install into
                     // a failed request that the client might repeat.
                     if let Ok(Value::Object(mut result)) = serde_json::from_str(text) {
-                        result.insert("apk_sha256".into(), Value::String(hash));
+                        result.insert(format!("{ext}_sha256"), Value::String(hash));
                         *text = Value::Object(result).to_string();
                     }
                 }

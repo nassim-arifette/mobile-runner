@@ -1,6 +1,8 @@
 //! Emulator configuration, boot admission and startup deadlines.
 
+mod ports;
 mod report;
+pub(super) use ports::PortLease;
 use report::reported_port;
 
 use super::{adb, avd::snapshot_image, avd_info, emulator, reserve_emulator, Android, BootOptions};
@@ -227,6 +229,7 @@ fn sdk_temp_dir(cmd: &mut Command, read_only: bool) -> Result<Option<tempfile::T
 
 struct EmulatorLaunch {
     command: Command,
+    ports: PortLease<'static>,
     sdk_tmp: Option<tempfile::TempDir>,
     quickboot: bool,
     guest_mb: u32,
@@ -332,10 +335,12 @@ fn prepare_emulator(
     }
     let quickboot = mode == BootMode::Quick;
     snapshot_args(&mut cmd, read_only, quickboot);
+    let ports = PortLease::configure(&mut cmd, read_only)?;
     cmd.args(["-qemu", "-m", &ram_mb]);
     crate::proc::enable_linux_ksm(&mut cmd);
     Ok(EmulatorLaunch {
         command: cmd,
+        ports,
         sdk_tmp,
         quickboot,
         guest_mb,
@@ -354,6 +359,7 @@ impl Android {
         let report = format!("tcp:{}", listener.local_addr()?.port());
         let EmulatorLaunch {
             mut command,
+            mut ports,
             sdk_tmp,
             quickboot,
             guest_mb,
@@ -364,10 +370,12 @@ impl Android {
             OwnedChild::spawn_logged(&mut command, std::env::var_os("MOBILE_ANDROID_LOG"))?;
         let until = Instant::now() + timeout;
         let port = reported_port(listener, &mut child, until)?;
+        ports.reported(port)?;
         // A refusal drops `child`, which stops the emulator.
         let serial = reserve_emulator(port)?;
         let mut device = Self {
             owned: Some(child),
+            _emulator_port: Some(ports),
             _sdk_tmp: sdk_tmp,
             save_snapshot: quickboot && !read_only,
             #[cfg(any(windows, target_os = "linux"))]

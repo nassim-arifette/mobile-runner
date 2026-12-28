@@ -62,6 +62,7 @@ pub struct Android {
     pub paused: bool,
     ui_reader: Option<UiReader>,
     owned: Option<OwnedChild>,
+    _emulator_port: Option<boot::PortLease<'static>>,
     // Drop the child before removing its private SDK overlays.
     _sdk_tmp: Option<tempfile::TempDir>,
     save_snapshot: bool,
@@ -82,6 +83,7 @@ impl Android {
             info: DeviceInfo::default(),
             paused: false,
             owned: None,
+            _emulator_port: None,
             _sdk_tmp: None,
             save_snapshot: false,
             #[cfg(any(windows, target_os = "linux"))]

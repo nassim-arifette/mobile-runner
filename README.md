@@ -101,7 +101,7 @@ Six iPhone simulators and six Android emulators ran together on one Linux host. 
   <img src="assets/screenshots/studio-farm-dark.png" alt="Studio grid with six iOS 27.2 devices above six Android 15 devices. Both counters on the right show Count 3." width="100%">
 </picture>
 
-[Start a device farm](docs/GUIDE.md#start-a-device-farm) · [Full size in dark mode](assets/screenshots/studio-farm-dark.png) · [Full size in light mode](assets/screenshots/studio-farm-light.png) · [44 iPhones with live metrics](assets/screenshots/studio-farm-44.png)
+[Start a device farm](docs/GUIDE.md#start-a-device-farm) · [Full size in dark mode](assets/screenshots/studio-farm-dark.png) · [Full size in light mode](assets/screenshots/studio-farm-light.png) · [44 iPhones with live metrics](assets/screenshots/studio-farm-44.png) · [Install on six of twelve Android devices](assets/screenshots/studio-farm-android.png)
 
 ## Quick start
 

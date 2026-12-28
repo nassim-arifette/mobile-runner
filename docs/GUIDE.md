@@ -108,6 +108,8 @@ Click **Device farm** on the empty stage, or choose **Run test → Device farm**
 
 Compact startup uses a cold boot, a smaller display, two virtual CPUs, software rendering and one Mesa worker. On the tested AOSP automated test device images, Android 11 starts with 512 MiB and Android 15 with 640 MiB. Other ATDs default to 768 MiB and ordinary images to 1 GiB. API 37 and newer use at least 4 GiB. Increase guest RAM for a heavy app or an unreliable launch. [Android Test Devices](https://developer.android.com/studio/test/managed-devices) omit services and hardware rendering. A blank ATD screen can still expose working controls in **More actions → Show element list**. Choose a regular Google APIs image for visual tests. Quick Boot is optional and needs a valid snapshot with compatible hardware settings.
 
+For a large local Android farm, the SDK chooses the first 16 [console and ADB port pairs](https://developer.android.com/studio/run/emulator-commandline). When this runner holds all 16, it can request free pairs from 5586/5587 through 5680/5681 for read-only copies. The child must confirm the assigned port before the runner uses it. Keep the [ADB server](https://developer.android.com/tools/adb) running throughout the test. Its default discovery scan can miss the extra devices after a restart. Available memory and app readiness still limit the group size.
+
 ### Share Android startup memory
 
 Use a dedicated clean test AVD. A snapshot can retain installed apps, sign-ins and app data. Every new copy starts from that state. Leave personal devices out of this workflow.

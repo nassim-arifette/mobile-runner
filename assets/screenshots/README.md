@@ -15,6 +15,12 @@ We started the group with Mobile Runner `0dfb995` on a Linux host with eight vCP
 
 The Performance panel shows the selected iPhone’s share of host memory and a separate GPU helper shared by all 44 sessions. A group sample on this Linux host measured 16,378 MiB of proportional memory across the phones and 572 MiB for that helper, counted once. All 44 sessions remained active for over six minutes after startup. This measurement covers a light workload with x86Sim 0.22.1 and iOS 27.2 in density mode. Larger apps can use more memory.
 
+## Install one APK on six of twelve Android devices
+
+[Open the Android grid](studio-farm-android.png) to see the result of sending one APK to Pixel 07 through Pixel 12 in Studio. The top row stayed on the launcher. We checked that none of those six devices had the app. Each phone in the bottom row kept its own counter, from 1 to 6.
+
+Mobile Runner `06142f9` restored all twelve Android 15 emulators from one clean Quick Boot template on a Linux host with KVM and a Tesla T4. Each emulator had a private writable overlay. In a separate check on the same devices, we enabled the option to skip matching APKs and sent the same file again. All six matched and kept their counter values.
+
 ## Other screenshots and recordings
 
 The [side-by-side view](studio-live-dark.png), [Performance panel](studio-performance-dark.png) and [video demo](../demo/mobile-runner-showcase.mp4) show an Android 15 emulator and an x86Sim iPhone running together on a Linux host. See the [recording notes](../../PERFORMANCE.md#live-studio-recordings) for details.

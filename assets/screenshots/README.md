@@ -1,9 +1,20 @@
 # Studio screenshots
 
+## Live device farm
+
+The [dark](studio-farm-dark.png) and [light](studio-farm-light.png) views are browser screenshots from the same Studio session. We switched themes while all twelve devices were running. Each PNG captures the entire interface in one frame.
+
+- **Top row** — six iPhone 17 Pro simulators on iOS 27.2 using x86Sim 0.22.1.
+- **Bottom row** — six temporary Pixel profiles on Android 15 using the Android Emulator with KVM. All six restored a Quick Boot state and reported the Tesla T4 as their OpenGL renderer.
+
+We started the group with Mobile Runner `0dfb995` on a Linux host with eight vCPUs and 32,096 MiB of RAM. We gave the devices short names using Studio’s rename control. The final column shows the iOS and Android versions of our counter app. On each device we checked the value after each of three taps. All twelve sessions stayed active through both screenshots and closed after the check.
+
+## Other screenshots and recordings
+
 The [side-by-side view](studio-live-dark.png), [Performance panel](studio-performance-dark.png) and [video demo](../demo/mobile-runner-showcase.mp4) show an Android 15 emulator and an x86Sim iPhone running together on a Linux host. See the [recording notes](../../PERFORMANCE.md#live-studio-recordings) for details.
 
 The other dark screenshots and the [earlier guided demo](../demo/mobile-runner-introducing.mp4) use the Studio interface with a local demo backend. The phone screens show [NASA’s YouTube channel](https://www.youtube.com/@NASA) in mobile WebKit and Chromium viewports. The device sessions, agent actions and test results are staged.
 
-The light screenshots show Wikipedia in Chrome on an Android emulator and Safari on an iPhone engine. Wikipedia content © [Wikipedia contributors](https://en.wikipedia.org/wiki/Smartphone), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Wikipedia is a trademark of the Wikimedia Foundation.
+The earlier light screenshots show Wikipedia in Chrome on an Android emulator and Safari on an iPhone engine. Wikipedia content © [Wikipedia contributors](https://en.wikipedia.org/wiki/Smartphone), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Wikipedia is a trademark of the Wikimedia Foundation.
 
 Android, Chrome, Pixel and YouTube are trademarks of Google LLC. iPhone, iOS and Safari are trademarks of Apple Inc. No endorsement is implied.

@@ -15,6 +15,7 @@
   <a href="#test-your-own-app">Test your own app</a> ·
   <a href="#connect-your-ai-agent">Connect your AI agent</a> ·
   <a href="#run-one-test-on-every-device">Automate tests</a> ·
+  <a href="#twelve-devices-in-one-window">Device farm</a> ·
   <a href="#what-runs-where">What runs where</a> ·
   <a href="docs/GUIDE.md">Full guide</a>
 </p>
@@ -89,6 +90,18 @@ Select a device and press <kbd>P</kbd> or choose **More → Performance** to see
 Studio also has a command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>, or <kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac), single-key shortcuts (press <kbd>?</kbd>), light and dark themes, device renaming (<kbd>F2</kbd>), an element inspector, a memory meter when you add a device, and automatic sleep for idle devices (**Keep awake** keeps one running).
 
 The demo combines three live recordings of Devin using [Runner Browser](docs/GUIDE.md#browse-the-web-on-a-test-emulator) on Android 15 and Safari on an x86Sim iPhone. Both ran on one Linux host with an NVIDIA T4. See [how we recorded the demo and measured preview latency](PERFORMANCE.md#live-studio-recordings) and [which screenshots use staged sessions](assets/screenshots/README.md).
+
+### Twelve devices in one window
+
+Six iPhone simulators and six Android emulators ran together on one Linux host. The last column shows our test app after three verified taps on each platform.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/studio-farm-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/studio-farm-light.png">
+  <img src="assets/screenshots/studio-farm-dark.png" alt="Studio grid with six iOS 27.2 devices above six Android 15 devices. Both counters on the right show Count 3." width="100%">
+</picture>
+
+[Start a device farm](docs/GUIDE.md#start-a-device-farm) · [Full size in dark mode](assets/screenshots/studio-farm-dark.png) · [Full size in light mode](assets/screenshots/studio-farm-light.png)
 
 ## Quick start
 

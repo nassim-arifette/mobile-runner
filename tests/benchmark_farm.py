@@ -268,13 +268,32 @@ def requested_recipients(targets, first=None, positions=None):
     return [targets[i - 1] for i in positions]
 
 
-def recipients(live, requested=None):
+def admission_detail(report, missing):
+    """Explain a refused start without copying device logs or unselected failures."""
+    if not report:
+        return ""
+    reasons = {row.get("code") for row in report["results"]
+               if row["target"] in missing and not row["ok"]}
+    if reasons != {"FARM_LOW_MEMORY"}:
+        return ""
+    farm = report["farm"]
+    available, reserve = farm.get("available_mib"), farm.get("reserve_mib")
+    if type(available) is not int or type(reserve) is not int:
+        return " (FARM_LOW_MEMORY)"
+    return f" (FARM_LOW_MEMORY, {available} MiB initially available, {reserve} MiB reserved)"
+
+
+def recipients(live, requested=None, *, report=None):
     if requested is None:
         require(len(live) >= 3, "Need at least three admitted guests for an unselected control")
         return [live[0], live[-1]]
     by_name = {row["target"]: row for row in live}
-    require(requested and all(name in by_name for name in requested),
-            "A requested recipient did not start. No APK was sent")
+    require(requested, "Empty recipient list. No APK was sent")
+    missing = set(requested).difference(by_name)
+    if missing:
+        detail = admission_detail(report, missing)
+        raise RuntimeError(f"Started {len(requested) - len(missing)} of {len(requested)} requested devices"
+                           f"{detail}. No APK was sent")
     return [by_name[name] for name in requested]
 
 
@@ -576,7 +595,7 @@ def benchmark(args):
             require(all(not s["paused"] and s.get("keep_awake") for s in live),
                     "A guest was not kept awake")
             live.sort(key=lambda s: targets.index(s["target"]))
-            selected = recipients(live, requested)
+            selected = recipients(live, requested, report=start)
             if args.trim_after_warmup or args.compare_trim_ms is not None:
                 require(all(s.get("can_trim_memory") for s in selected),
                         "The selected devices cannot trim Windows memory")

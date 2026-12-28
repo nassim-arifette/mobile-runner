@@ -443,6 +443,29 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No APK was sent"):
             bench.recipients([self.live[i] for i in (0, 1, 3)], requested)
 
+    def test_missing_recipient_reports_only_relevant_start_failure(self):
+        report = {"farm": {"available_mib": 30457, "reserve_mib": 5120}, "results": [
+            {"target": "farm-1", "ok": True},
+            {"target": "farm-2", "ok": False, "code": "FARM_LOW_MEMORY", "error": "/private/東京"},
+            {"target": "farm-3", "ok": False, "code": "UNRELATED"},
+        ]}
+        live = [{"target": "farm-1"}]
+        with self.assertRaises(RuntimeError) as failure:
+            bench.recipients(live, ["farm-1", "farm-2"], report=report)
+        self.assertEqual(str(failure.exception),
+                         "Started 1 of 2 requested devices (FARM_LOW_MEMORY, "
+                         "30457 MiB initially available, 5120 MiB reserved). No APK was sent")
+        self.assertEqual(bench.recipients(live, ["farm-1"], report=report), live)
+        self.assertEqual(bench.admission_detail(report, {"farm-2", "farm-3"}), "")
+        del report["farm"]["available_mib"]
+        self.assertEqual(bench.admission_detail(report, {"farm-2"}), " (FARM_LOW_MEMORY)")
+
+    def test_missing_recipient_does_not_guess_at_memory_pressure(self):
+        report = {"farm": {}, "results": [{"target": "farm-2", "ok": False, "error": "log • α"}]}
+        with self.assertRaises(RuntimeError) as failure:
+            bench.recipients([], ["farm-2"], report=report)
+        self.assertEqual(str(failure.exception), "Started 0 of 1 requested devices. No APK was sent")
+
     def test_invalid_requests_are_rejected_before_launch(self):
         for first, positions in ((0, None), (5, None), (1, [1]), (None, []),
                                  (None, [1, 1]), (None, [0]), (None, [5])):

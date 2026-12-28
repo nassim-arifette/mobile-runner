@@ -151,6 +151,17 @@ test devices sharing that cache, then run `xsim aot --device mr-template
 maintain` and check status again. A maintenance pass can change the
 image, so keep it outside timed comparisons.
 
+### Check apparent memory failures in Home Screen web apps
+
+On 0.22.0, if creating one 64 KiB WebAssembly memory page fails in a
+Home Screen web app, run the same page in Safari and check the host's
+available memory and the group's `memory.events` counters. A successful
+Safari allocation with no sign of pressure can indicate a
+[known guest limit issue](https://github.com/x86sim/x86sim/issues/1012).
+The [upstream fix](https://github.com/x86sim/x86sim/pull/1017) landed
+after the 0.22.0 release and is outside this staged patch. Recheck
+with a release that includes the fix before sizing a farm from that error.
+
 ## Keep one phone pausable within a shared budget
 
 The optional 0.22.0 build can place the MCP worker, helper and individual

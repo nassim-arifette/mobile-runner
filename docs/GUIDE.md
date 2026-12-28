@@ -119,7 +119,9 @@ The **Snapshot** label covers two storage formats. A `ram.img` image can back sh
 3. In **Device farm**, pick the same template marked **Snapshot** and **Compact · Quick Boot**. Check any memory warnings. Select a copy count and use **Check capacity** before starting the live group.
 4. **Measure selected devices** again after opening the app. A successful file-backed restore can share read-only pages across copies. A write gives that guest its own page. With busy apps, the share may shrink. A saved snapshot is no guarantee of a successful restore or a given RAM saving.
 
-On Windows, select at least two disposable Quick Boot copies of one template. **Measure selected devices** can show how many MiB are marked shared at the same offsets in the startup image on every selected device. Look for **Quick Boot overlap** in the before and after comparisons. The count includes system pages. It cannot tell how much RAM one APK saves. If a copy cold-boots, the mappings change during the check or Windows cannot verify the full image, Studio leaves this figure out.
+On Windows or Linux, select at least two disposable Quick Boot copies of one template. **Measure selected devices** can show how many MiB are marked shared at the same offsets in the startup image on every selected device. Look for **Quick Boot overlap** in the before and after comparisons. The count includes system pages. It cannot tell how much RAM one APK saves. If a copy cold-boots, the mappings change during the check or the host cannot verify the full image, Studio leaves this figure out.
+
+On Linux the readout requires a complete file-backed mapping in each owned emulator process. The SDK may disable that feature. A serialized snapshot can still speed up a launch without sharing that RAM. Use [the Android checks](MCP-IMPROVEMENTS.md#farm-jobs-and-selective-installs) for the group measurement rules.
 
 Use a separate template for other memory or display settings. If the SDK cannot restore a device, start a clean test AVD with **Compact · Cold boot**. Do not delete a personal snapshot while troubleshooting.
 

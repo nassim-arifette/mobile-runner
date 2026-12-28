@@ -66,11 +66,11 @@ Set `MOBILE_ANDROID_LOW_RAM=1` or `MOBILE_X86SIM_LOW_RAM=1` for a runner-wide
 default. Each accepts `0` to disable the default. Per-start flags take
 priority. Do not combine low RAM with a forced Android Quick Boot.
 
-A farm reserves 4,352 MiB for each x86Sim job by default, even with low RAM
+A device group reserves 4,352 MiB for each x86Sim job by default, even with low RAM
 enabled. On a calibrated host, set `MOBILE_X86SIM_FARM_ESTIMATE_MIB` to a
 whole number from 1024 to 65536 for low-RAM profiles. Measure the actual
 launcher, OS, apps and number of phones first. Include the peak cost of
-startup and leave room for other programs. A farm uses the estimate for
+startup and leave room for other programs. The group uses the estimate for
 both admission and retained jobs. It still checks available memory and
 keeps the configured reserve. This setting does not cap the launcher or
 allocate RAM. Only the host can set it. A job with `x86sim_low_ram: false`
@@ -103,12 +103,12 @@ starts x86Sim with the normal iOS services by default. Set
 substitute on builds that support it. This does not edit the installed
 launcher, the device feature preset or the WSL configuration.
 
-## Device farm measurements
+## Device group measurements
 
 On 22 and 23 December 2026 we tested a 16 GiB Windows PC with WHPX. These are
 observations for a small counter app on this host. Browser tabs, other
 applications, swap, and cold boot costs affect how many devices fit.
-Use [Device farm](docs/GUIDE.md#start-a-device-farm) to check the current
+Use [Device groups](docs/GUIDE.md#start-a-device-group) to check the current
 budget before starting. Count a device only after it accepts input.
 
 ### Android
@@ -179,8 +179,8 @@ per-run measurements. Small differences are sensitive to host activity.
 | Configuration | Ready | Private resident | Private commit | Next ten taps |
 | --- | ---: | ---: | ---: | ---: |
 | 4233f02, Google APIs, 1,024 MiB | 46.4 s | 1,555 MiB | 1,951 MiB | 1.51 s |
-| Farm runner, Google APIs, 1,024 MiB | 42.9 s | 1,567 MiB | 1,916 MiB | 1.73 s |
-| Farm runner, AOSP ATD, 640 MiB | 31.4 s | 989 MiB | 1,267 MiB | 0.59 s |
+| Device group, Google APIs, 1,024 MiB | 42.9 s | 1,567 MiB | 1,916 MiB | 1.73 s |
+| Device group, AOSP ATD, 640 MiB | 31.4 s | 989 MiB | 1,267 MiB | 0.59 s |
 
 The compact ATD profile reduced private resident memory by about 36%
 against the original Google APIs run. With the Google APIs image unchanged,
@@ -449,7 +449,7 @@ The initial advantage shrank in every trial. The controls also lost
 resident pages. On the second Android 15 pair, control RAM fell by
 176 MiB between 141 and 151 taps. The adjusted gap then favored the
 control by 137 MiB. The final private commit of each
-trimmed guest stayed within 3 MiB of its initial reading. Size the farm
+trimmed guest stayed within 3 MiB of its initial reading. Size the group
 using the active workload and the commit budget.
 
 With the extra trim on copy 2, the median overlap across both devices
@@ -1330,7 +1330,7 @@ MiB helper. The groups had different first-boot histories.
 
 A probe can time out on groups this large. Missing overlap data is
 unknown even when all PSS readings are complete. Keep the memory
-reserve and x86Sim load limit in place. The live farm can wait between
+reserve and x86Sim load limit in place. The live group can wait between
 starts for a transient load spike using its shared pressure budget.
 It refreshes the device and memory readings before attempting a start.
 It never replays an unconfirmed start.
@@ -1369,13 +1369,13 @@ run was interrupted. The table counts only verified groups. These
 figures depend on other Windows apps, file cache and boot history.
 A smaller admission estimate cannot make a memory-limited host faster.
 
-## Live device farm results
+## Live device group results
 
 On December 27–28, 2026 we tested a small counter app on Linux hosts
 with 32,096 MiB of RAM, eight virtual CPUs, KVM and a Tesla T4. Each
-group ran on one host. The [Studio screenshots](assets/screenshots/README.md#live-device-farm)
+group ran on one host. The [Studio screenshots](assets/screenshots/README.md#live-device-group)
 show separate sessions with lighter workloads. For example, the
-[36-device grid](assets/screenshots/studio-farm-36.png) shows 31 iPhones
+[36-device grid](assets/screenshots/studio-group-36.png) shows 31 iPhones
 and five Android devices. We verified 20 taps on eight of them. A group
 sample after the capture measured 20.04 GiB of host memory, including
 one shared graphics helper. This excludes browser and video memory.
@@ -1387,25 +1387,123 @@ one shared graphics helper. This excludes browser and video memory.
 | 44 iPhones, x86Sim 0.22.1 | With the app preinstalled, 485 inputs passed at 19,628 MiB. A separate reinstall run fell below the reserve before input. |
 | Three standard Android 15 emulators | With 1,024 MiB per guest instead of 2,048, active host PSS fell 40.4% to 4,500 MiB. Median cold start took 6.8 seconds longer. |
 | 12 standard Android 15 emulators | Two concurrent app launches and eight input workers passed 1,224 inputs including a check after 90 seconds of rest. Active PSS was 17,823 MiB. |
-| 31 Android 15 automated test devices | Two runs passed 3,162 inputs each at 640 MiB per guest. Active group PSS was 24,350 and 24,099 MiB. Each device kept its count through a matching APK upload. |
+| 31 Android 15 automated test devices (ATDs) | Two runs passed 3,162 inputs each at 640 MiB per guest. Active group PSS was 24,350 and 24,099 MiB. Each device kept its count through a matching APK upload. |
+| 34 Android 15 ATDs | With [shared snapshot pages](#when-android-copies-share-a-ram-image), 3,468 inputs passed at 19.04 GiB. Two requests for 35 devices stopped at 34. |
+| 43 Android 11 ATDs | Two of three runs passed 4,386 inputs each at 20.91 and 20.93 GiB with 512 MiB per guest. The first run failed a counter check. |
 
-Use the [farm guide](docs/GUIDE.md#start-a-device-farm) to start with a
+Use the [device group guide](docs/GUIDE.md#start-a-device-group) to start with a
 small group. We kept 5,120 MiB free for the host during the Android
 capacity tests. The 28-device run left about 8,373 MiB available.
-One 512 MiB ATD passed a cold test, but preparing a writable snapshot
-timed out after 224 seconds. We kept 640 MiB. Use standard images for
-visual checks. The ATD can return a black frame while its element tree
-works. One earlier standard emulator exited during input. We excluded
-that run. The runner now retires a confirmed exit from its session list.
+One Android 15 ATD passed a cold test with 512 MiB, but preparing a
+writable snapshot timed out after 224 seconds. We kept 640 MiB for
+Android 15. Use standard images for visual checks. An ATD can return a
+black frame while its element tree works. We excluded one run when a
+standard emulator exited during input. The runner now removes a
+confirmed exit from its session list.
 
 On iOS 27.2, the [density preset](setup/x86sim/README.md#a-density-preset-for-small-foreground-apps)
 changes background services. Photos exited on one phone during the
 mixed test. The 44 installed counter executables had identical bytes
 and distinct file identities. Each profile retained separate app data.
-On Android, the 31 copies above restored separate RAM from one saved
-state. The [farm benchmark](tests/benchmark_farm.py) can check both
-selective installation and shared snapshot pages. A common page
-already contributes to proportional memory, so count it only once.
+The [device group benchmark](tests/benchmark_farm.py) checks selective
+installation and shared Android snapshot pages.
+
+### When Android copies share a RAM image
+
+On one Mobile Runner build (`faf74b6`), two clean Android 15 ATD
+templates used 640 MiB per guest and software graphics. Each group
+passed 3,162 inputs including a check after 90 seconds of rest.
+
+| 31 Android 15 devices | Serialized snapshot | File-backed snapshot |
+| --- | ---: | ---: |
+| Group startup | 159.88 s | 400.64 s |
+| Active host PSS | 23.53 GiB | 17.44 GiB |
+| After resume | 23.54 GiB | 17.54 GiB |
+| Ten inputs per device | 4.78 s | 4.39 s |
+
+Active PSS was 25.9% lower in the file-backed run. The two templates
+used separate hosts of the same type, so the comparison cannot isolate
+the effect of the format. We measured 117.56 MiB of resident offsets
+common to all copies before installation and 109.68 MiB under load.
+PSS already accounts for shared pages. The emulator disabled this
+format by default on Linux for stability. We tested it on a disposable
+template. Mobile Runner leaves the emulator default in place.
+
+We then tested [Count verified shared RAM](docs/GUIDE.md#count-verified-shared-ram-on-linux)
+with a higher host reserve. One host had 5,011 MiB left for the group
+with the option off and 5,008 MiB with it on. Five of six started
+with the default settings. With the option on, a 270 MiB allowance
+for the sixth start let all six run. Each admitted device passed 101
+inputs. The option only affects admission. It does not create shared
+pages or restrict how much memory a running app can use.
+
+With a 5,120 MiB reserve, Studio estimated that 32 Android 15 devices
+would fit before sharing. All 34 requested devices started in 438.25 s
+on build `ccbe517`. The last two decisions used allowances of 1,844 and
+1,904 MiB respectively. These values apply to separate starts.
+Active PSS was 19.04 GiB. The group passed 3,468 inputs and responded
+in 0.58 s on the first round after 90 seconds of rest. Sending the
+same APK again preserved all 34 counters at 102.
+
+Two further requests for 35 Android 15 devices stopped at 34 with
+`FARM_LOW_MEMORY`. The host had 30,489 and 30,558 MiB available
+at startup. Both runs kept the 5,120 MiB reserve, sent no APK to the
+incomplete group and released all sessions. The RAM image hash stayed
+the same. Capacity depends on the workload and available host memory.
+
+#### Android 11 with 512 MiB per guest
+
+We ran ten Android 11 ATDs on one host.
+We restored a serialized template, a file-backed template, then the
+original serialized template again. Each group passed 1,020 inputs,
+including resume after 90 seconds. All counters stayed at 102 after
+we sent the identical APK with duplicate detection enabled.
+
+| Ten Android 11 devices | Group startup | Active PSS | Median time for ten inputs per device |
+| --- | ---: | ---: | ---: |
+| Serialized, first run | 49.73 s | 7,058 MiB | 1.883 s |
+| File-backed | 109.74 s | 5,148 MiB | 1.883 s |
+| Serialized, repeat | 45.97 s | 7,054 MiB | 1.880 s |
+
+The file-backed group used 1.86 GiB less RAM than the mean of the two
+serialized runs, a 27% reduction. It took about a minute longer to
+start. We measured 148.38 MiB of resident snapshot pages common to
+all ten devices under load. The RAM files retained their original
+SHA-256 hashes. The median hides one 7.30 s batch on the final run.
+
+One larger Android 11 trial restored all 43 copies. Each counter
+responded to the first input, but device 18 did not confirm the expected
+value in the next batch. We excluded this trial from the verified capacity results.
+
+On the repeat, the host had 30,463 MiB available at startup. The initial budget
+allowed 38 devices before measuring any shared pages. With the Linux
+option on, 43 started in 512.80 s and passed 4,386 inputs. Active PSS
+was 20.91 GiB with 137.52 MiB of resident snapshot pages common to
+all devices. The first input round after 90 seconds of rest took
+1.12 s. Resending the identical APK preserved all 43 values at 102.
+
+On a different T4 host, a third trial started with 30,518 MiB
+available. The initial budget again covered 38 devices. With measured
+sharing, all 43 started in 540.45 s and passed 4,386 inputs. Active PSS
+was 20.93 GiB with 135.26 MiB of resident snapshot pages common to
+all copies. The first round after 90 seconds of rest took 1.05 s.
+Resending the identical APK preserved every counter at 102. Both
+successful trials kept a 5,120 MiB reserve in the admission budget.
+
+### Can one installation affect a different device?
+
+On 18 copies of the same Android 11 template, we uploaded one 8,663-byte
+APK to the odd-numbered devices. All nine passed 918 inputs in total.
+The app was absent on the nine even-numbered devices at every check.
+We sent a different build to device 17 alone and checked both APK
+digests on all 18 devices. Restoring the original changed only device
+17. The other eight recipients kept their processes and counts of 102.
+
+The nine recipients shared 153.19 MiB of resident snapshot pages
+before installation and 145.83 MiB under load. This measures the
+common RAM image. Android kept separate writable storage for each
+copy. In Studio, choose [Install on selected devices](docs/GUIDE.md#start-a-device-group)
+to use the same workflow.
 
 ## Checking performance before merge
 

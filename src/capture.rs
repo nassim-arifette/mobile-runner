@@ -100,7 +100,7 @@ impl Frame {
         }
     }
 
-    // Only opt-in farm thumbnails resize compressed screenshots on the host.
+    // Only opt-in thumbnails resize compressed screenshots on the host.
     // Compare the compressed bytes first so idle cards skip the decoder.
     pub fn thumbnail(self, width: u32, previous: Option<&str>) -> Result<Option<Preview>> {
         let Self::Png(bytes) = self else {

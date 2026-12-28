@@ -263,7 +263,7 @@ impl X86Sim {
     fn require_independent(&mut self) -> Result<()> {
         ensure!(
             !self.client.profile_controls()?.linked_boots.contains(&self.phone),
-            "farm requires an independent profile. Disable starting and stopping the pair together in x86Sim or choose another profile"
+            "each device in the group requires an independent profile. Disable starting and stopping the pair together in x86Sim or choose another profile"
         );
         Ok(())
     }
@@ -304,7 +304,7 @@ impl X86Sim {
                 Some(owned) => owned.observe(&sample.list, phone, &mut phase)?,
                 None => select_phone(&sample.list, phone)?,
             };
-            // Check the state under the phone lock. Farm jobs must never
+            // Check the state under the phone lock. Group jobs must never
             // attach, resume or install an app into someone else's session.
             if exclusive && matches!(phase, BootPhase::Initial) {
                 require_stopped_simulator(device, self.client.supports_firmware(), "farm")?;

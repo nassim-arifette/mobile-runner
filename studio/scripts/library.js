@@ -492,7 +492,7 @@ function markSelected(target) {
   const previous = currentTarget();
   selectedTarget = target && cards.has(target) ? target : null;
   const current = currentTarget();
-  if (previous !== current && Number($("fps").value) === FARM_REFRESH) {
+  if (previous !== current && Number($("fps").value) === SELECTED_FIRST_REFRESH) {
     // Change both resolutions on selection, even after a long static frame.
     cards.get(previous)?.requestPreview();
     cards.get(current)?.requestPreview();

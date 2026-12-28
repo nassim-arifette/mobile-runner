@@ -30,7 +30,7 @@ fn joined_timeout(name: &str, args: &Value) -> Duration {
         "start_ios" | "create_android_avd" | "android_images" => Duration::from_secs(3600),
         "wait_ready" => default.max(wait(args) + Duration::from_secs(60)),
         "run_matrix" => {
-            // Include queued jobs. Admission can serialize every farm boot
+            // Include queued jobs. Admission can serialize every boot in a group
             // even if the caller requested several concurrent workers.
             let farm = args["farm"].is_object();
             let width = args["parallelism"]

@@ -1,4 +1,4 @@
-"""Exercise a real Android farm and verify one selective upload end to end.
+"""Start a group of Android emulators and verify one selective upload end to end.
 
 Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
@@ -697,7 +697,7 @@ if __name__ == "__main__":
     parser.add_argument("--idle-seconds", type=int, default=0,
                         help="After input, idle for 2–600 s and verify one more tap per recipient (0 disables)")
     parser.add_argument("--input-workers", type=int, choices=range(1, 9),
-                        help="Limit concurrent launch and input checks without changing farm size")
+                        help="Limit concurrent launch and input checks without changing the group size")
     parser.add_argument("--rounds", type=int, default=3)
     options = parser.parse_args()
     if options.trim_after_boot and not options.quick_boot:
@@ -708,7 +708,7 @@ if __name__ == "__main__":
     if options.compare_trim_ms is not None and implicit_selection:
         parser.error("--compare-trim-ms requires --select INDEX INDEX or --recipients 2")
     minimum = 3 if implicit_selection else 1
-    require(minimum <= options.copies <= 64 and 1 <= options.rounds <= 100, "Invalid farm size or rounds")
+    require(minimum <= options.copies <= 64 and 1 <= options.rounds <= 100, "Invalid group size or number of rounds")
     require(options.apk.is_file() and options.apk.suffix.lower() == ".apk"
             and 0 < options.apk.stat().st_size <= 256 * 1024 * 1024, "Invalid APK")
     if options.variant:

@@ -1,7 +1,7 @@
 // The tab scheduler in previews.js budgets concurrent requests. Each card
 // owns its frame tag, adaptive delay and at most one displayed object URL.
 function farmThumbnail(target) {
-  return Number($("fps").value) === FARM_REFRESH && cards.size > 1 && target !== currentTarget();
+  return Number($("fps").value) === SELECTED_FIRST_REFRESH && cards.size > 1 && target !== currentTarget();
 }
 
 async function fetchCardPreview(c, view, previous) {

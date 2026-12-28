@@ -386,14 +386,14 @@ fn describe(tool: &str, args: &Value) -> (String, Coords) {
             let count = |key: &str| args[key].as_array().map_or(0, Vec::len);
             let (steps, devices) = (count("steps"), count("targets"));
             if args["farm"]["plan_only"] == true {
-                format!("Check memory for {}", plural(devices, "farm job"))
+                format!("Check group capacity for {}", plural(devices, "device"))
             } else if args["farm"]["keep_running"] == true {
-                format!("Start {} in the farm", plural(devices, "live device"))
+                format!("Start a live group of {}", plural(devices, "device"))
             } else if args["farm"].is_object() {
                 format!(
                     "Run {} across {}",
                     plural(steps, "step"),
-                    plural(devices, "farm job")
+                    plural(devices, "temporary device")
                 )
             } else {
                 format!(

@@ -1,4 +1,4 @@
-"""Exercise farm selection, memory trims and repeat installs without an emulator."""
+"""Exercise device group selection, memory trims and repeat installs without an emulator."""
 import json
 from pathlib import Path
 import sys

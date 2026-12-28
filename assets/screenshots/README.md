@@ -4,9 +4,9 @@
 
 [The Start row](studio-x86sim-start.png) shows an installed iPhone 17 Pro profile in Studio on Windows with WSL 2. We captured this shortcut before boot. The profile name includes the test engine version. See [how to start an Apple simulator](../../docs/GUIDE.md#create-and-run-an-apple-simulator).
 
-## Live device farm
+## Live device group
 
-The [dark](studio-farm-dark.png) and [light](studio-farm-light.png) views are browser screenshots from the same Studio session. We switched themes while all twelve devices were running. Each PNG captures the entire interface in one frame.
+The [dark](studio-group-dark.png) and [light](studio-group-light.png) views are browser screenshots from the same Studio session. We switched themes while all twelve devices were running. Each PNG captures the entire interface in one frame.
 
 - **Top row** — six iPhone 17 Pro simulators on iOS 27.2 using x86Sim 0.22.1.
 - **Bottom row** — six temporary Pixel profiles on Android 15 using the Android Emulator with KVM. All six restored a Quick Boot state and reported the Tesla T4 as their OpenGL renderer.
@@ -15,21 +15,21 @@ We started the group with Mobile Runner `0dfb995` on a Linux host with eight vCP
 
 ## A group of 44 iPhones
 
-[Open the full 3600 × 2060 capture](studio-farm-44.png) to see all 44 iPhone 17 Pro simulators in one window. We launched the same counter on ten devices, checked 19 taps, then read all ten values again. The other 34 stayed on the Home Screen. The dark wallpaper on most devices comes from the test profiles.
+[Open the full 3600 × 2060 capture](studio-group-44.png) to see all 44 iPhone 17 Pro simulators in one window. We launched the same counter on ten devices, checked 19 taps, then read all ten values again. The other 34 stayed on the Home Screen. The dark wallpaper on most devices comes from the test profiles.
 
 The Performance panel shows the selected iPhone’s share of host memory and a separate GPU helper shared by all 44 sessions. A group sample on this Linux host measured 16,378 MiB of proportional memory across the phones and 572 MiB for that helper, counted once. All 44 sessions remained active for over six minutes after startup. This measurement covers a light workload with x86Sim 0.22.1 and iOS 27.2 in density mode. Larger apps can use more memory.
 
 ## Install one APK on six of twelve Android devices
 
-[Open the Android grid](studio-farm-android.png) to see the result of sending one APK to Pixel 07 through Pixel 12 in Studio. The top row stayed on the launcher. We checked that none of those six devices had the app. Each phone in the bottom row kept its own counter, from 1 to 6.
+[Open the Android grid](studio-group-android.png) to see the result of sending one APK to Pixel 07 through Pixel 12 in Studio. The top row stayed on the launcher. We checked that none of those six devices had the app. Each phone in the bottom row kept its own counter, from 1 to 6.
 
 Mobile Runner `06142f9` restored all twelve Android 15 emulators from one clean Quick Boot template on a Linux host with KVM and a Tesla T4. Each emulator had a private writable overlay. In a separate check on the same devices, we enabled the option to skip matching APKs and sent the same file again. All six matched and kept their counter values.
 
 ## A mixed group of 36
 
-[Open the 2660 × 1810 capture](studio-farm-36.png) to see 31 iPhone 17 Pro simulators and five Android emulators running in Studio on one Linux host. The last row shows both platforms together.
+[Open the 2660 × 1810 capture](studio-group-36.png) to see 31 iPhone 17 Pro simulators and five Android emulators running in Studio on one Linux host. The last row shows both platforms together.
 
-All iPhones had the counter app installed. None of the Android devices had it. We sent the APK once to Pixel 04 and Pixel 05 and checked that Pixel 01 through Pixel 03 still had no counter. We verified 20 taps across the eight open counters and checked the values again after the capture. The [benchmark notes](../../PERFORMANCE.md#live-device-farm-results) distinguish this session from the heavier input tests.
+All iPhones had the counter app installed. None of the Android devices had it. We sent the APK once to Pixel 04 and Pixel 05 and checked that Pixel 01 through Pixel 03 still had no counter. We verified 20 taps across the eight open counters and checked the values again after the capture. The [benchmark notes](../../PERFORMANCE.md#live-device-group-results) distinguish this session from the heavier input tests.
 
 ## Other screenshots and recordings
 

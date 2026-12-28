@@ -112,7 +112,7 @@ Exceeding a hard memory limit can kill a process used by several phones.
 
 For a live group, measure the host memory cost of the first profile and
 the increment for additional profiles under the same workload. Configure
-the [farm estimates](../../PERFORMANCE.md) on the host. A smaller
+the [group memory estimates](../../PERFORMANCE.md) on the host. A smaller
 estimate only changes admission. Verify sharing and responsiveness again
 after installing the apps. Avoid accounts and sensitive data in templates.
 
@@ -189,7 +189,7 @@ Safari allocation with no sign of pressure can indicate a
 [known guest limit issue](https://github.com/x86sim/x86sim/issues/1012).
 [Version 0.22.1](https://github.com/x86sim/x86sim/releases/tag/v0.22.1)
 includes the [guest limit fix](https://github.com/x86sim/x86sim/pull/1017).
-Recheck the page with this release before sizing a farm from that error.
+Recheck the page with this release before using that error to size a device group.
 
 ## Keep one phone pausable within a shared budget
 

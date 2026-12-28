@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { action, cardNote, oneAndroid, studio, submit, thumbnail } from "./harness.mjs";
 
-test("Farm refresh gives the selected card full detail and caps the other previews", async () => {
-  const ui = await studio(-2, thumbnail);
+test("Selected first gives the selected card full detail and caps the other previews", async () => {
+  const ui = await studio(-1, thumbnail);
+  assert.equal(ui.commands.get("rate-selected-first").label, "Screen refresh: Selected first");
+  ui.runCommand("rate-selected-first");
+  assert.equal(ui.document.getElementById("fps").value, "-2");
   const primary = ui.add("first");
   const peer = ui.add("second");
   primary.el[".viewport"].show(true);
@@ -33,7 +36,7 @@ test("Farm refresh gives the selected card full detail and caps the other previe
   assert.equal(primary.paused, true);
 });
 
-test("Farm refresh keeps one standalone device sharp and survives a reload", async () => {
+test("Selected first keeps one standalone device sharp and survives a reload", async () => {
   const ui = await studio(-1, thumbnail, {}, [], { stored: { fps: -2 } });
   assert.equal(ui.document.getElementById("fps").value, "-2");
   const card = ui.add("only");
@@ -43,7 +46,7 @@ test("Farm refresh keeps one standalone device sharp and survives a reload", asy
   assert.ok(ui.requests.every((r) => r.max_width === 320 && !r.live));
 });
 
-test("Scrolling through a farm releases old automatic frames and refetches only on return", async () => {
+test("Scrolling through a group of devices releases old automatic frames and refetches only on return", async () => {
   const ui = await studio(-1, (req) => req.previous ? unchanged() : thumbnail());
   const group = Array.from({ length: 16 }, (_, i) => ui.add(i));
   for (const card of group) card.el[".viewport"].show(true);

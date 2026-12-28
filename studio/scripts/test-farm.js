@@ -17,7 +17,7 @@ function refreshFarmEntry() {
   $("emptyFarm").hidden = !available;
   $("matrixBtn").disabled = !cards.size && !available && !matrixBusy;
   $("matrixBtn").title = cards.size ? "Run a test across devices"
-    : available ? "Run a test in a device farm" : "Start a device to run a test";
+    : available ? "Run a test on a device group" : "Start a device to run a test";
 }
 
 function farmSelect(id, items, selected) {
@@ -81,14 +81,14 @@ function incrementalFarmCost() {
 function farmMemoryHint() {
   const estimate = discovered.x86simEstimate;
   if (estimate === null)
-    return "Check the x86Sim farm estimates on the host before starting the farm.";
+    return "Check the host’s x86Sim memory estimates before starting the group.";
   if (!Number.isSafeInteger(estimate))
     return "3 GiB is a soft target per profile. Startup can use more RAM or take longer.";
   const mib = (n) => n.toLocaleString("en-US") + " MiB";
   if (incrementalFarmCost())
     return "A live group budgets " + mib(estimate) + " for the first low-RAM profile and " +
       mib(discovered.x86simAdditional) + " for each profile sharing its launcher. Separate jobs use the first estimate.";
-  return "The farm plans for " + mib(estimate) + " per low-RAM profile. Actual usage can be higher.";
+  return "The group budgets " + mib(estimate) + " per low-RAM profile. Actual usage can be higher.";
 }
 
 function farmPhoneLowRam(phone) {
@@ -98,17 +98,19 @@ function farmPhoneLowRam(phone) {
   return recipe?.x86sim_low_ram ?? defaultLowRamForX86Sim();
 }
 
+const GROUP_SIZE_ERROR = "Select 1–64 devices for the group.";
+const ANDROID_COPIES_ERROR = "Choose 1–64 Android copies.";
 function farmChoices(strict = false) {
   const choices = [];
   const avd = $("farmAvd").value;
   const count = avd ? Number($("farmCopies").value) : 0;
   const phones = farmPhones();
   if (avd && (!Number.isInteger(count) || count < 1 || count > 64)) {
-    if (strict) throw new Error("Choose 1–64 Android copies.");
+    if (strict) throw new Error(ANDROID_COPIES_ERROR);
     return choices;
   }
   if (strict && (!count && !phones.length || count + phones.length > 64))
-    throw new Error("Select 1–64 farm jobs in total.");
+    throw new Error(GROUP_SIZE_ERROR);
   const saved = farmState.saved?.farm?.devices || {};
   const oldAndroid = Object.keys(saved).filter((t) => saved[t].avd === avd);
   const names = new Set();
@@ -117,7 +119,7 @@ function farmChoices(strict = false) {
     if (!name) {
       do { name = prefix + i++; } while (names.has(name) || cards.has(name) || Object.hasOwn(saved, name));
     }
-    if (strict && cards.has(name)) throw new Error("Farm target " + name + " is already running.");
+    if (strict && cards.has(name)) throw new Error("Target " + name + " is already running.");
     names.add(name);
     choices.push({ value: name, dataset: { engine }, device });
   }
@@ -127,11 +129,11 @@ function farmChoices(strict = false) {
       low_ram: boot === "compact", quick_boot: boot === "quick" };
     if ($("farmGpu").value) options.gpu = $("farmGpu").value;
     if ($("farmScale").value) options.scale = Number($("farmScale").value);
-    add(oldAndroid[i], "Android", { avd, options }, "farm-android-");
+    add(oldAndroid[i], "Android", { avd, options }, "group-android-");
   }
   for (const phone of phones) {
     const name = Object.keys(saved).find((t) => saved[t].x86sim === phone);
-    add(name, "x86Sim", { x86sim: phone, x86sim_low_ram: farmPhoneLowRam(phone) }, "farm-ios-");
+    add(name, "x86Sim", { x86sim: phone, x86sim_low_ram: farmPhoneLowRam(phone) }, "group-ios-");
   }
   return choices;
 }

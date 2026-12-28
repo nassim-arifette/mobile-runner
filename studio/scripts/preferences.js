@@ -98,7 +98,7 @@ function cleanPrefs(raw) {
     }
   if (!THEMES.includes(out.theme)) delete out.theme;
   if (!LAYOUTS.includes(out.layout)) delete out.layout;
-  if (![FARM_REFRESH, -1, 0, 1000, 500, 250].includes(out.fps)) delete out.fps;
+  if (![SELECTED_FIRST_REFRESH, -1, 0, 1000, 500, 250].includes(out.fps)) delete out.fps;
   if (!["android", "iphone", "pair", "connect"].includes(out.newKind)) delete out.newKind;
   if (!["claude", "codex", "cursor", "other"].includes(out.agentClient)) delete out.agentClient;
   if (!DENSITIES.includes(out.density)) delete out.density;

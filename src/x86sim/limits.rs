@@ -1,4 +1,4 @@
-//! Farm estimates come from the host. A low-memory flag alone never
+//! Group memory estimates come from the host. A low-memory flag alone never
 //! reduces the reservation. Individual tools cannot submit an estimate.
 use anyhow::{ensure, Context, Result};
 

@@ -1,4 +1,4 @@
-//! Temporary farm workers use the same validated matrix steps, evidence,
+//! Temporary workers in a device group use the same validated matrix steps, evidence,
 //! progress feed, device claims and Studio control gate as live sessions.
 mod admission;
 mod density;
@@ -246,7 +246,7 @@ impl Job<'_> {
         if let Some(gate) = self.run.gate {
             ensure!(
                 gate(self.name, false)? == Access::Act,
-                "farm worker is under manual control"
+                "a device in the group is under manual control"
             );
         }
         Ok(())

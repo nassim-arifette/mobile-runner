@@ -43,7 +43,7 @@ function formMeta() {
 function scenarioLine(run) {
   if (run.args?.farm) {
     const peak = run.res?.farm?.peak_active;
-    return "Device farm · " + (Number.isInteger(peak) ? "peak " + peak + " active" : "up to " + (run.args.parallelism || 1) + " active");
+    return "Device group · " + (Number.isInteger(peak) ? "peak " + peak + " active" : "up to " + (run.args.parallelism || 1) + " active");
   }
   const m = run.meta;
   if (m.mode === "smoke") return "Smoke test · device ready, screenshot saved";

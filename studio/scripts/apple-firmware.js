@@ -41,8 +41,8 @@ function xFirmwareForm(body, rows) {
     const gb = row.download_bytes / 1e9;
     const space = gb.toFixed(1) + " GB download · " + row.disk_gb + " GB prepared";
     const memory = /^(iPhone|iPad)/.test(row.model)
-      ? "First boot can use 16–19 GB of RAM. Use simulator profiles for farms."
-      : "Some controls are unavailable. Use simulator profiles for farms.";
+      ? "First boot can use 16–19 GB of RAM. Use simulator profiles for device groups."
+      : "Some controls are unavailable. Use simulator profiles for device groups.";
     name.placeholder = row.model + " (retail)";
     name.disabled = !row.installed;
     info.textContent = [row.model_id, row.build, row.installed ? "Installed" : space].join(" · ");

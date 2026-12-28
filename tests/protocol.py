@@ -199,12 +199,16 @@ class ProtocolTest(unittest.TestCase):
             self.assertTrue(f"**{value} tools**" in guide, f"Check MCP guide counts ({count}, {structured})")
 
     def test_contract_by_protocol_version(self):
+        executable = subprocess.check_output([BINARY, "--version"], text=True, timeout=30).strip()
         for version in ("2024-11-05", "2025-06-18", "2025-11-25"):
             with self.subTest(version=version), contextlib.ExitStack() as stack:
                 agent = Agent("--studio", {})
                 stack.callback(agent.close)
                 agent.studio_url()
-                self.assertEqual(agent.request("initialize", {"protocolVersion": version})["protocolVersion"], version)
+                handshake = agent.request("initialize", {"protocolVersion": version})
+                self.assertEqual(handshake["protocolVersion"], version)
+                server = handshake["serverInfo"]
+                self.assertEqual(executable, f"{server['name']} {server['version']}")
                 catalog = agent.request("tools/list", {})["tools"]
                 if version == "2025-11-25":
                     self.assertEqual(catalog, json.loads(subprocess.check_output([BINARY, "tools"], timeout=30)))

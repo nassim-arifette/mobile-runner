@@ -17,17 +17,17 @@ impl<'a> Lease<'a> {
         let mut watch = fleet.watch();
         ensure!(
             watch.farm.is_empty(),
-            "a farm is already running on this server"
+            "a device group is already running on this server"
         );
         for name in names {
             ensure!(
                 !slots.contains_key(name),
-                "farm target {name:?} is already in use"
+                "group target {name:?} is already in use"
             );
         }
         ensure!(
             slots.len() + names.len() <= MAX_TARGETS,
-            "too many live sessions and farm targets"
+            "too many live sessions and group targets"
         );
         if plan {
             return Ok(None);

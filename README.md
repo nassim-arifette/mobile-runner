@@ -1,216 +1,250 @@
+<h1 align="center"><picture><img src="assets/brand/mark.svg" alt="" width="44" align="absmiddle" hspace="4"></picture>Mobile Runner</h1>
+
 <p align="center">
+  <strong>Run Android and iPhone side by side on one computer.</strong><br>
+  Studio shows live screens in your browser. Test the same devices from the CLI or with an AI agent.
+</p>
+
+<p align="center">
+  <a href="https://github.com/nassim-arifette/mobile-runner/releases/latest"><img src="https://img.shields.io/github/v/release/nassim-arifette/mobile-runner?label=release&amp;color=6355e8" alt="Latest release"></a>
+  <a href="https://github.com/nassim-arifette/mobile-runner/actions/workflows/test.yml"><img src="https://github.com/nassim-arifette/mobile-runner/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests on main"></a>
+  <a href="docs/MCP-IMPROVEMENTS.md"><img src="https://img.shields.io/badge/MCP-52%20tools-6355e8" alt="52 MCP tools"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-6355e8" alt="MIT or Apache-2.0"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Download</strong></a> ·
+  <a href="#device-groups">Device&nbsp;groups</a> ·
+  <a href="#connect-your-ai-agent">MCP</a> ·
+  <a href="docs/GUIDE.md">Guide</a>
+</p>
+
+<p align="center">
+  <a name="twelve-devices-in-one-window"></a>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/brand/banner-light.png">
-    <img src="assets/brand/banner-light.png" alt="Mobile Runner: Run Android and iPhone side by side. Test with your AI agent." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/studio-group-dark.png">
+    <img src="assets/screenshots/studio-group-light.png" width="100%" alt="Six iPhone 17 Pro simulators above six Android 15 emulators in Studio. The two test apps on the right both show Count 3.">
   </picture>
 </p>
 
 <p align="center">
-  <b>Run Android and iPhone side by side on your own computer.<br>Drive them yourself, or let your AI agent test your app on both.</b>
+  Six iPhones and six Android emulators running together on one Linux host.<br>
+  <a href="assets/demo/mobile-runner-showcase.gif">Demo</a> ·
+  <a href="https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-showcase.mp4">MP4&nbsp;(38s)</a> ·
+  <a href="https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-screenshots.zip">7&nbsp;screenshots</a> ·
+  <a href="assets/screenshots/README.md">Capture&nbsp;notes</a>
 </p>
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#test-your-own-app">Test your own app</a> ·
-  <a href="#connect-your-ai-agent">Connect your AI agent</a> ·
-  <a href="#run-one-test-on-every-device">Automate tests</a> ·
-  <a href="#twelve-devices-in-one-window">Device farm</a> ·
-  <a href="#what-runs-where">What runs where</a> ·
-  <a href="docs/GUIDE.md">Full guide</a>
-</p>
+## What's new in v0.2.0
 
-<p align="center">
-  <a href="https://github.com/nassim-arifette/mobile-runner/releases/latest"><img src="https://img.shields.io/github/v/release/nassim-arifette/mobile-runner?label=download" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Windows%20x64%20%C2%B7%20Linux%20x64%20%C2%B7%20macOS-7c6cf6" alt="Windows x64, Linux x64 and macOS">
-  <a href="docs/MCP-IMPROVEMENTS.md"><img src="https://img.shields.io/badge/MCP-52%20tools-7c6cf6" alt="52 MCP tools"></a>
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-7c6cf6" alt="License: MIT or Apache-2.0"></a>
-</p>
+- **[Start a group of devices](#device-groups)** with a memory check before each launch. Retry only the devices that failed to start.
+- **[Upload a build once](#install-one-build-on-selected-devices)**, choose the recipients and compare RAM before and after installation.
+- **[Open x86Sim in Studio](#start-an-apple-simulator-in-studio)** alongside Android. The x86Sim 0.22.1 catalog lists 85 variants across five Apple device families.
+- **[Connect an AI agent](#connect-your-ai-agent)** to 52 MCP tools, including 42 with structured results. Agents can check the session and visible controls before tapping.
 
-<p align="center">
-  <a href="assets/demo/mobile-runner-showcase.mp4">
-    <img src="assets/demo/mobile-runner-showcase.gif" alt="Mobile Runner Studio in dark mode. Android and iPhone open YouTube, browse NASA’s channel and show live iPhone performance readings." width="100%">
-  </a>
-  <br>
-  <a href="assets/demo/mobile-runner-showcase.mp4">Watch the 38-second demo (MP4)</a>
-</p>
-
----
-
-## Why Mobile Runner
-
-Testing a mobile app usually means two machines, two toolchains and a lot of switching back and forth. Mobile Runner puts the phones on one screen and one engine behind them.
-
-- **Both platforms, one window.** Android emulators and iPhones (the Xcode Simulator on a Mac, [experimental engines](#what-runs-where) on Windows and Linux) run next to each other in **Studio**, a local web app. Tap, type and swipe, or drop an APK on Android or a compatible IPA on x86Sim or an iPhone VM. Use **Install on selected devices…** in a card menu to send one file to a group.
-- **Android emulators.** Choose SDK profiles for phones, tablets, foldables, Wear OS, TV, Automotive, XR, glasses and desktop. [Browse system images and controls](docs/GUIDE.md#android-emulators-and-controls), adjust graphics and memory, simulate conditions and record the preview.
-- **Built for AI agents.** Claude Code, Codex, Cursor and other [MCP](https://modelcontextprotocol.io) clients can [start devices, find controls and verify actions](docs/MCP-IMPROVEMENTS.md) through one server. Connect it through Studio to watch each call live.
-- **You stay in control.** See which agent is working on which device, follow its activity feed and **Take over** a phone with one click. While you hold a device, the agent can still look at it, but its actions there are refused until you **Hand back**. A hold lasts 30 minutes and renews while you keep using the device.
-- **[Device farm](docs/GUIDE.md#start-a-device-farm).** Start a live group, send one build to selected devices, or queue up to 64 jobs with up to eight tests in parallel. Check host memory before launching.
-- **Local and private.** Everything runs on your computer. Studio listens on `127.0.0.1` only, and every action needs a secret created for that session.
-
-## A quick tour
-
-<table>
-  <tr>
-    <td width="50%">
-      <a href="assets/screenshots/studio-live-dark.png">
-        <img src="assets/screenshots/studio-live-dark.png" alt="Studio in dark mode showing NASA’s YouTube channel on an Android 15 emulator and an x86Sim iPhone side by side" width="100%">
-      </a>
-    </td>
-    <td width="50%">
-      <a href="assets/screenshots/studio-take-over-dark.png">
-        <img src="assets/screenshots/studio-take-over-dark.png" alt="Studio blocks an agent’s tap on the Pixel while the user has control. The agent can still read the iPhone screen." width="100%">
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td><b>Side by side.</b> Compare Android and iPhone at a glance. Click a screen to tap it, or type with your keyboard.</td>
-    <td><b>Take over.</b> Use a device yourself while an agent works. Its actions there are refused until you click <b>Hand back</b>.</td>
-  </tr>
-  <tr>
-    <td>
-      <a href="assets/screenshots/studio-test-dark.png">
-        <img src="assets/screenshots/studio-test-dark.png" alt="Studio’s Test panel shows the same four YouTube navigation steps passing on both devices" width="100%">
-      </a>
-    </td>
-    <td>
-      <a href="assets/screenshots/studio-new-device-dark.png">
-        <img src="assets/screenshots/studio-new-device-dark.png" alt="The dark New device dialog with Android + iPhone selected, a memory meter and the Start both button" width="100%">
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td><b>Test on every device.</b> See each step pass or fail on each device as it runs, then rerun only what failed.</td>
-    <td><b>New device.</b> Start an Android phone, an iPhone or both at once, or connect one that is already running.</td>
-  </tr>
-</table>
-
-Select a device and press <kbd>P</kbd> or choose **More → Performance** to see its CPU and host memory usage over time. Studio shows the GPU helper separately when x86Sim reports it. [How to read the measurements](PERFORMANCE.md#per-device-performance-in-studio).
-
-Studio also has a command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>, or <kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac), single-key shortcuts (press <kbd>?</kbd>), light and dark themes, device renaming (<kbd>F2</kbd>), an element inspector, a memory meter when you add a device, and automatic sleep for idle devices (**Keep awake** keeps one running).
-
-The demo combines three live recordings of Devin using [Runner Browser](docs/GUIDE.md#browse-the-web-on-a-test-emulator) on Android 15 and Safari on an x86Sim iPhone. Both ran on one Linux host with an NVIDIA T4. See [how we recorded the demo and measured preview latency](PERFORMANCE.md#live-studio-recordings) and [which screenshots use staged sessions](assets/screenshots/README.md).
-
-### Twelve devices in one window
-
-Six iPhone simulators and six Android emulators ran together on one Linux host. The last column shows our test app after three verified taps on each platform.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/studio-farm-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/studio-farm-light.png">
-  <img src="assets/screenshots/studio-farm-dark.png" alt="Studio grid with six iOS 27.2 devices above six Android 15 devices. Both counters on the right show Count 3." width="100%">
-</picture>
-
-[Start a device farm](docs/GUIDE.md#start-a-device-farm) · [Dark PNG](assets/screenshots/studio-farm-dark.png) · [Light PNG](assets/screenshots/studio-farm-light.png) · [Memory and timing results](PERFORMANCE.md#live-device-farm-results)
-
-<details>
-<summary>More screenshots of 36 devices together, 44 iPhones and 12 Android emulators</summary>
-
-**[31 iPhones and 5 Android devices](assets/screenshots/studio-farm-36.png)**
-
-We checked 20 taps across eight counters. After the capture, the devices and shared graphics helper used 20.04 GiB of host RAM. We captured each group separately on a Linux host with 32,096 MiB of RAM and a Tesla T4.
-
-<img src="assets/screenshots/studio-farm-36.png" alt="Mobile Runner Studio showing 31 iOS simulators and five Android emulators at the same time." width="100%">
-
-**[44 iPhones sharing a GPU helper](assets/screenshots/studio-farm-44.png)**
-
-<img src="assets/screenshots/studio-farm-44.png" alt="A single grid of 44 iPhones. The Performance panel reports the selected phone’s memory and the cost of the shared graphics helper." width="100%">
-
-**[One APK installed on six of twelve Android devices](assets/screenshots/studio-farm-android.png)**
-
-<img src="assets/screenshots/studio-farm-android.png" alt="Six Android home screens above six instances of the same app with independent counters from 1 to 6." width="100%">
-
-[How we captured these groups](assets/screenshots/README.md#live-device-farm)
-</details>
+[Release notes](https://github.com/nassim-arifette/mobile-runner/releases/tag/v0.2.0) · [Previous release](https://github.com/nassim-arifette/mobile-runner/releases/tag/v0.1.0) · [Memory benchmarks](#how-many-devices-fit-on-one-computer)
 
 ## Quick start
 
-**1. Get Mobile Runner.** Download the ZIP for your computer, unpack it and put the executable on your `PATH`.
+Download the ZIP for your computer and open a terminal in the extracted folder. Windows and Linux share one ZIP. If your devices are already set up, launch Studio directly.
 
-| Computer | [v0.1.0 downloads](https://github.com/nassim-arifette/mobile-runner/releases/tag/v0.1.0) | Executable inside the folder |
-| --- | --- | --- |
-| macOS · Apple silicon | [Mac arm64](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.1.0/mobile-runner-0.1.0-macos-arm64.zip) | `mobile-runner` |
-| macOS · Intel | [Mac x64](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.1.0/mobile-runner-0.1.0-macos-x64.zip) | `mobile-runner` |
-| Windows x64 | [Windows and Linux x64](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.1.0/mobile-runner-0.1.0-x64.zip) | `windows-x64\mobile-runner.exe` |
-| Linux x64 | [Windows and Linux x64](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.1.0/mobile-runner-0.1.0-x64.zip) | `linux-x64/mobile-runner` |
+| Download | Open Studio |
+| --- | --- |
+| [Windows x64](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-x64.zip) | `.\windows-x64\mobile-runner.exe studio` |
+| [Linux x64](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-x64.zip) | `./linux-x64/mobile-runner studio` |
+| [Mac · Apple silicon](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-macos-arm64.zip) | `./mobile-runner studio` |
+| [Mac · Intel](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/mobile-runner-0.2.0-macos-x64.zip) | `./mobile-runner studio` |
 
-On a Mac, check **Apple menu → About This Mac** to identify your chip. You can also run `./mobile-runner studio` from the extracted folder. The Mac builds have no Apple Developer ID signature or notarization, so macOS may block the first launch. See [Apple’s guidance](https://support.apple.com/en-us/102445) or [build from source](#build-from-source).
+[Verify the download with SHA-256](https://github.com/nassim-arifette/mobile-runner/releases/download/v0.2.0/SHA256SUMS.txt). Linux requires glibc 2.28 or later. The Mac builds have no Apple Developer ID signature or notarization. If macOS blocks launch, see [Apple’s guidance](https://support.apple.com/en-us/102445) or [build from source](#build-from-source).
 
-**2. Set up Android once.** Install a JDK 17 or later and check that [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration) works on your computer. Then run this command. It installs the Android SDK (you review the SDK terms in the terminal) and creates a phone called `MobileRunner` with the newest Pixel profile your Android tools know (the Pixel 10 with current tools).
+For the commands below, add the executable’s folder to `PATH` or replace `mobile-runner` with its path above.
+
+<details>
+<summary>Upgrade from v0.1.0</summary>
+
+Finish active tests, close Studio and stop the MCP server. Replace the executable, check `mobile-runner --version` and reconnect your agent.
+
+</details>
+
+### Start your first Android device
+
+Install a JDK (17 or later) and enable [hardware acceleration](https://developer.android.com/studio/run/emulator-acceleration). Run setup once to review the Android SDK terms and create a virtual Pixel named `MobileRunner`.
 
 ```sh
 mobile-runner setup android
-```
-
-**3. Open Studio.**
-
-```sh
 mobile-runner studio
 ```
 
-Studio opens in your browser and prints its private link in the terminal. (Started without a terminal, it saves the link in a private file instead; see [Privacy and security](#privacy-and-security).)
+In the browser, choose **Start** beside the Pixel under **Ready to start**. Click its screen to tap, drag to swipe or use your keyboard to type. If the device is missing, open **Setup** in the sidebar.
 
-Click **New device**, open the **Android** tab and start your phone. Click **Setup** at the bottom of the sidebar to see what is ready and what is missing on this computer.
+**No app build yet?** Stop the Pixel and try the [example](examples/android-settings.json) in the ZIP. It starts the emulator, opens Android Settings, saves a PNG in `artifacts/` and stops the emulator.
 
-> [!TIP]
-> Want an iPhone next to it? Read [What runs where](#what-runs-where) first: iPhone support outside macOS depends on third-party engines. Then run `mobile-runner setup ios` and follow what it prints. On a Mac, install Xcode, an iOS Simulator runtime, Node.js and Appium first. On Windows, install vphone-windows first. x86Sim and isim have their own `setup x86sim` and `setup isim`.
+```sh
+mobile-runner run examples/android-settings.json
+```
+
+[Add an iPhone](#what-runs-where) · [Test your own app](#test-your-own-app) · [Explore Studio](docs/GUIDE.md#studio-at-a-glance)
+
+## What runs where
+
+| Host | Android | iPhone |
+| --- | --- | --- |
+| Windows | WHPX | [x86Sim](#start-an-apple-simulator-in-studio) in WSL 2 or [vphone](WINDOWS-IOS.md) |
+| Linux | KVM | [x86Sim](#start-an-apple-simulator-in-studio) or [vphone](docs/GUIDE.md#use-an-existing-vphone-linux-engine) |
+| macOS | Apple HVF | Xcode Simulator |
+
+The Android Emulator uses the [host’s hypervisor](docs/GUIDE.md#one-computer-two-local-devices). On macOS, that’s Apple’s Hypervisor framework (HVF).
+
+**On a Mac**, install Xcode, an iOS Simulator runtime, Node.js and Appium. Run `mobile-runner setup ios`, then choose **New device → Android + iPhone → Start both** to open a pair.
+
+**On Windows and Linux**, iPhone support is experimental. Mobile Runner ships no Apple software. Review the [Xcode](https://www.apple.com/legal/sla/docs/xcode.pdf) and [Developer Program](https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf#page=16) terms before preparing an image. To exercise supported UIKit code from source without an Apple image, try [isim](docs/GUIDE.md#test-from-source-without-an-apple-image).
+
+[Android phones, foldables, tablets, Wear OS and TV](docs/GUIDE.md#android-emulators-and-controls) · [Physical phones (protocol tests only)](docs/GUIDE.md#optional-attached-phones) · [Compare Windows engines](WINDOWS-IOS.md)
+
+### Start an Apple simulator in Studio
+
+Already have an x86Sim device? Under **Ready to start**, click **Start** on the row labeled **Apple simulator · x86Sim**. Its screen opens in the same grid as Android. **iPhone VM · vphone** starts a different engine.
+
+![Start button for a saved iPhone 17 Pro using x86Sim in WSL 2](assets/screenshots/studio-x86sim-start.png)
+
+For a first install, use Linux x64 or WSL 2 with glibc 2.39 or later. If you use a custom launcher, [check its configuration](docs/GUIDE.md#using-x86sim) before running setup.
+
+```sh
+mobile-runner setup x86sim
+mobile-runner check-x86sim
+mobile-runner studio
+```
+
+Read the memory and graphics checks before downloading a runtime. On Windows, check the RAM available inside WSL 2. A profile can appear in the catalog even if WSL has too little RAM to boot it.
+
+1. Open **Apple simulators → Devices**. Choose an iPhone, iPad, Apple Watch, Apple TV or Apple Vision Pro.
+2. Under **Get runtimes**, download a compatible OS. Allow extra disk space for extraction. Choose **Back to devices**, name the profile and click **Create device**.
+3. Under **Saved devices**, choose **Start in Studio**. For a new pair, use **New device → Android + iPhone → Apple simulator · x86Sim**.
+
+Use [**Controls**](docs/GUIDE.md#inspect-control-and-pair-devices) for logs, network capture, accessibility, performance and Watch pairing. **All tools** lists the installed engine’s tools. Choose **Open hub** for interactive Web Inspector, audio, streaming or 3D views in a separate tab.
+
+## Device groups
+
+Choose **Device groups** next to **New device** on the start screen. If a device is already running, open **Run test → Device groups**.
+
+Start with two devices. Pick an Android template and a copy count, or use **List devices** to select powered-off x86Sim profiles. You can mix Android and Apple devices in one group.
+
+1. **Check capacity** estimates how many devices fit while leaving RAM free for the host.
+2. **Start live group** boots one device at a time and keeps the screens open. Retry failed starts while the others keep running.
+3. Under **Run test → Live sessions**, select the group and click **Measure selected devices** before and after launching your app. Select a device and press <kbd>P</kbd> to inspect its CPU and memory use.
+
+For unattended tests, [queue up to 64 jobs](docs/GUIDE.md#start-a-device-group) and set **Parallel tests** to run up to eight at once. Each worker stops when its test finishes.
+
+### Install one build on selected devices
+
+We sent one APK to Pixel 07 through Pixel 12. The six recipients in the bottom row kept independent counts. We checked all six devices in the top row to confirm the app was absent.
+
+[![Twelve Android emulators in Studio. The six selected devices show independent counts from 1 to 6.](assets/screenshots/studio-group-android.png)](assets/screenshots/studio-group-android.png)
+
+1. Open a device’s **More actions → Install on selected devices…**. Choose an APK for Android or a compatible IPA for x86Sim or vphone.
+2. Check the recipients by name or use **Select by count in list order**. Enable **Compare RAM before and after install** if you want both readings. Review the names and install.
+3. Under **Live sessions**, use **Check an app on selected devices** with the Android package or x86Sim bundle ID. Include one device outside the original selection to verify where the app went.
+
+**Adding a seventh Android phone?** Select all seven, choose the same APK and enter its package ID in **Skip identical APKs for this package**. If the first six match, they keep running and only the seventh installs the app.
+
+### Which resources do devices share?
+
+Each device has its own writable app data. Temporary Android copies discard changes when stopped. x86Sim profiles keep their apps and data.
+
+- **Android** can share unchanged pages of a [file-backed Quick Boot snapshot](docs/GUIDE.md#share-android-startup-memory). A write gives that device a private page. For screenshots, use a standard Android image. An automated test device (ATD) can return a black preview.
+- **x86Sim** can reuse translated code. **Check shared code** finds compatible files before boot. **Measure selected devices** checks for shared pages in RAM on supported hosts. The optional [density preset](setup/x86sim/README.md#a-density-preset-for-small-foreground-apps) reduces background services and can affect apps that depend on them.
+
+### How many devices fit on one computer?
+
+These are separate runs of a small counter app. Each group ran on one Linux host with eight virtual CPUs, 32,096 MiB of RAM, KVM and an NVIDIA Tesla T4. Larger apps can use more memory.
+
+| Live group | What we verified | Host PSS |
+| --- | --- | ---: |
+| [31 iPhones + 5 Android devices](assets/screenshots/studio-group-36.png) | 20 taps across eight counters | 20.04 GiB |
+| [44 iPhones](assets/screenshots/studio-group-44.png) on x86Sim 0.22.1 | 485 inputs with the app preinstalled | 19.17 GiB |
+| 12 standard Android 15 emulators | 1,224 inputs including a check after 90 seconds idle | 17.41 GiB |
+| 34 Android 15 ATDs (640 MiB per guest) | 3,468 inputs with shared snapshot pages | 19.04 GiB |
+| 43 Android 11 ATDs (512 MiB per guest) | Two of three runs passed 4,386 inputs each | 20.91–20.93 GiB |
+
+Proportional set size (PSS) divides shared memory among processes. The totals count the x86Sim graphics helper once and exclude browser and GPU memory. On x86Sim 0.22.1, reinstalling the app on all 44 phones took the host below its memory reserve.
+
+On 12 iPhones with x86Sim 0.22.0, the density preset cut active RAM by **20.6%**. On three standard Android 15 emulators, lowering guest RAM from 2 GiB to 1 GiB each cut active host RAM by **40.4%** and added **6.8 seconds** to the median cold start.
+
+[Full results and limits](PERFORMANCE.md#live-device-group-results) · [Installation isolation test](PERFORMANCE.md#can-one-installation-affect-a-different-device) · [Measurements on a 16 GB Windows PC](PERFORMANCE.md#windows-memory-usage-with-multiple-devices)
+
+<details>
+<summary>See 36 devices in one window and 44 iPhones sharing a GPU helper</summary>
+
+**31 iPhones and five Android emulators**
+
+![All 36 screens visible at once in Studio. The bottom row contains both platforms.](assets/screenshots/studio-group-36.png)
+
+**44 iPhones with the Performance panel open**
+
+This capture comes from a [separate run](assets/screenshots/README.md#a-group-of-44-iphones) with ten active counters and 34 home screens.
+
+![Studio shows 44 iPhone screens and separate memory readings for the selected phone and the shared GPU helper.](assets/screenshots/studio-group-44.png)
+
+[Capture notes for both sessions](assets/screenshots/README.md#live-device-group)
+
+</details>
 
 ## Test your own app
 
-Can a new user reach your sign-up screen on both platforms? Try this check with an agent or run it yourself in Studio.
+Suppose someone taps **Get started** on Android and iPhone. Do both builds show **Create account**?
 
-### Ask your agent
+Open **Run test** (<kbd>T</kbd>) and select both phones under **Live sessions**. In **Apps**, enter the Android package name (`applicationId`) and Apple bundle ID (`CFBundleIdentifier`). Choose **Installed app** or select **Local build** and add its path.
 
-[Connect your agent to Studio](#connect-your-ai-agent), then copy this prompt. Replace the build paths, app IDs and screen labels with yours.
+| Engine | Local build |
+| --- | --- |
+| Android | `.apk` |
+| Xcode | Simulator `.app` |
+| x86Sim | [Compatible bundle or archive](docs/GUIDE.md#using-x86sim) |
+| vphone | Device `.ipa` |
 
-```text
-Use Mobile Runner to test my app on the Android phone and iPhone
-already open in Studio. Resolve these paths from the project root.
-
-On Android, install build/app-debug.apk and launch com.example.myapp.debug.
-On iPhone, install build/MyApp.app and launch com.example.myapp.
-
-On each phone, wait for "Welcome", tap "Get started" once
-and verify that "Create account" appears.
-Stop there without creating an account.
-
-Save a screenshot on each phone, even if a step fails. Return a table
-with one row per phone, the result (pass or fail) and the screenshot
-path. For failures, include the first failed step, what you expected
-and what you saw instead.
-```
-
-### Run it yourself in Studio
-
-Click **Run test** (or press <kbd>T</kbd>) and select your devices. Under **Apps**, choose **Local build** and enter the app ID and full build path for each platform. For an **Installed app**, enter just its ID.
-
-| Platform | App ID | Local build |
-| --- | --- | --- |
-| Android | **Package name** from your build’s `applicationId` | `app-debug.apk` |
-| iPhone | **Bundle ID** from your app’s `CFBundleIdentifier` | A Simulator `.app` for Xcode, a device `.ipa` for vPhone, or a [compatible x86Sim build](docs/GUIDE.md#using-x86sim) |
-
-Under **Steps**, use the exact labels from your app.
+Under **Steps**, replace these labels with the ones in your app.
 
 | Wait for | Tap | Expect |
 | --- | --- | --- |
 | `Welcome` | `Get started` | `Create account` |
 
-Choose **Every run** under **Screenshots and step timings** to capture both results. Click **Run on 2 devices**. If one phone fails, open its screenshot to see where it stopped. After a fix, click **Rerun failed device** to retry just that phone.
+Set **Screenshots and step timings** to **Every run** and start the test. If a step fails, the other devices continue. Inspect the screenshot, fix the build and rerun just the failed device.
 
-[Build an iOS app from source](docs/GUIDE.md#compile-a-trusted-ios-project) · [Save screenshots and step timings](docs/GUIDE.md#test-your-own-builds-in-studio)
+### Run one test on every device
+
+Choose **Copy scenario** and save the JSON as `test.json`. Set `MOBILE_STUDIO_URL` in your terminal to the private value from **Connect an AI agent**. Keep Studio open and run the test on the same sessions.
+
+```sh
+mobile-runner run --join test.json
+```
+
+For CI, use a scenario that starts and stops its own devices. The [Android example](examples/android-counter.json) taps one of two counters and checks that the other stays at zero. The [Android and iPhone example](examples/pair-counter.json) checks that both reach one. [Build and run the paired sample](docs/GUIDE.md#run-the-same-test-on-android-and-iphone).
 
 ## Connect your AI agent
 
-**Share the devices you see in Studio.** Click **Connect an AI agent** at the bottom of the sidebar, choose your client and click **Copy configuration**. Add it where Studio tells you (for Claude Code, `.mcp.json` in your project folder), then restart the agent with Studio still open. Your agent then works on the same devices you are looking at, and Studio shows each call it makes.
-
-<p align="center">
-  <img src="assets/screenshots/studio-agent-dark.png" alt="Studio’s Activity panel shows Claude Code reading the iPhone screen and tapping Live on the Pixel, with both YouTube screens visible" width="100%">
-</p>
+Choose **Connect an AI agent** in Studio. Pick Claude Code, Codex, Cursor or another Model Context Protocol (MCP) client. Click **Copy configuration**, follow the instructions for that client and restart it while Studio stays open.
 
 > [!IMPORTANT]
-> That configuration contains a private link to this Studio. Anyone who has it can control all your devices and install files from your computer on them. Studio hides its token until you click **Reveal token**. The link works only while this Studio is open: after a restart, copy the configuration again. Never paste it anywhere public.
+> The copied configuration contains a private link. Anyone with access to it can control every device in this Studio and install local files. Keep it out of source control and chat. Copy a fresh configuration after restarting Studio.
 
-**Or run a headless MCP server.** Add this to your client's MCP configuration (`.mcp.json` in your project folder for Claude Code, `.cursor/mcp.json` for Cursor), with `mobile-runner` on your `PATH`. Devices it starts are separate from Studio's and stop when the agent exits.
+### Ask your agent
+
+With both builds already on the welcome screen, try this prompt.
+
+```text
+Use the Android phone and iPhone already open in Mobile Runner.
+Read both screens. On each phone, tap “Get started” once and check
+that “Create account” appears. Stop before creating an account.
+Save a screenshot for each phone, even on failure. Report the result
+and screenshot path for each device. If a tap fails, don’t repeat it.
+```
+
+Follow calls in [**Activity**](docs/GUIDE.md#run-several-phones-on-one-pc). Choose **Take over** to block agent actions on one phone while you inspect it. The agent can still read that screen and work on the other phone. Click **Hand back** when you’re done. The hold also expires after 30 minutes of inactivity.
+
+<details>
+<summary>Run an MCP server without Studio</summary>
+
+With `mobile-runner` on your `PATH`, use this configuration for Claude Code (`.mcp.json`) or Cursor (`.cursor/mcp.json`).
 
 ```json
 {
@@ -220,7 +254,7 @@ Choose **Every run** under **Screenshots and step timings** to capture both resu
 }
 ```
 
-For Codex, add the same server to `~/.codex/config.toml`:
+For Codex, add this entry to `~/.codex/config.toml`.
 
 ```toml
 [mcp_servers.mobile-runner]
@@ -228,104 +262,34 @@ command = "mobile-runner"
 args = ["mcp"]
 ```
 
-Try the [example prompt](#ask-your-agent). In headless mode, ask the agent to start the devices with `start_pair` first.
+This server manages separate sessions. Ask the agent to call `devices`, start a configured pair with `start_pair`, then call `sessions` with `{"capabilities":true}`. Use the returned target and session number together so a later command cannot act on a replacement device.
 
-Calls to different devices run in parallel, and calls to the same device keep their order. Start with `sessions` and `{"capabilities":true}` to see which tools each device supports. Use `scroll_until` to find a control, then `tap_and_observe` with `expect` to verify the result. See the [MCP examples](docs/MCP-IMPROVEMENTS.md#using-the-managed-server) or run `mobile-runner tools` for the full catalog.
+</details>
 
-## Run one test on every device
-
-Once you’ve [tested your app in Studio](#test-your-own-app), you can save the same steps and run them from a terminal or in CI.
-
-**Copy scenario**, at the bottom of the Test panel, copies the test as JSON. Save it as `test.json` and set `MOBILE_STUDIO_URL` to Studio's private link: the configuration from **Connect an AI agent** contains it ([details in the guide](docs/GUIDE.md#test-your-own-builds-in-studio)). Then run it again on the same devices while Studio is open:
-
-```sh
-mobile-runner run --join test.json
-```
-
-To run a test without Studio, for example in CI, add the steps that start and stop devices. A scenario is a list of the same tool calls an agent makes. [This one](examples/pair-counter.json) starts an Android phone and an iPhone, installs the app on each, waits for **Count 0**, taps it, requires **Count 1** on both and saves a screenshot of each:
-
-```json
-[
-  {"name":"start_pair","arguments":{"avd":"MobileRunner"}},
-  {"name":"run_matrix","arguments":{
-    "targets":["android","ios"],
-    "steps":[
-      {"name":"wait_ready","arguments":{"timeout_ms":300000}},
-      {"name":"install","only":["android"],"arguments":{"path":"artifacts/counter.apk"}},
-      {"name":"install","only":["ios"],"arguments":{"path":"artifacts/counter.app"}},
-      {"name":"launch","arguments":{"id":"org.example.mobilercounter"}},
-      {"name":"wait_for","arguments":{"label":"Count 0","timeout_ms":30000}},
-      {"name":"tap_element","arguments":{"label":"Count 0"}},
-      {"name":"wait_for","arguments":{"label":"Count 1","timeout_ms":30000}}
-    ],
-    "snapshot":{"limit":40}
-  }},
-  {"name":"screenshot","arguments":{"target":"android"}},
-  {"name":"screenshot","arguments":{"target":"ios"}},
-  {"name":"stop","arguments":{"target":"android"}},
-  {"name":"stop","arguments":{"target":"ios"}}
-]
-```
-
-As written, it runs on a Mac with one iPhone Simulator. With several, add `"ios":{"udid":"<UDID>"}` to the `start_pair` arguments, with a UDID from `mobile-runner doctor`. From a clone of this repository, build the two counter apps first, then run it. The Android build needs `ANDROID_HOME` set to an Android SDK with a platform and Build Tools installed: set `COMPILE_SDK` and `BUILD_TOOLS` to their versions:
-
-```sh
-COMPILE_SDK=35 BUILD_TOOLS=35.0.1 bash tests/counter/build.sh
-bash tests/counter-ios/build.sh
-mobile-runner run examples/pair-counter.json artifacts/pair
-```
-
-On Windows or Linux, point the iPhone steps to your engine and build ([see the guide](docs/GUIDE.md#run-the-same-test-on-android-and-iphone)).
-
-Each device runs its steps in order and stops at its first failure; the others carry on. The two `screenshot` steps save their PNGs in `artifacts/pair`. Add `"evidence":{"when":"always"}` to the `run_matrix` arguments to keep a screenshot of every device and a report of the run in the `reports` folder of the Mobile Runner home folder.
-
-## What runs where
-
-| Your computer | Android | iPhone | How it is tested |
-| --- | --- | --- | --- |
-| **Windows x64** | Android Emulator (WHPX) | [vphone-windows](https://github.com/atomsprout/vphone-windows), or [x86Sim](https://github.com/x86sim/x86sim) in WSL2 | Manual runs on a 16 GB PC: Android 15 with an iPhone on vphone-windows, and Android 15 with isim. CI builds and runs simulated-device tests. iPhone engines are experimental |
-| **Linux x64** | Android Emulator (KVM) | [vphone-linux](https://github.com/YahiaAngelo/vphone-linux) or [x86Sim](https://github.com/x86sim/x86sim) | In CI: two Android 15 emulators, then Android 17 with isim (not real iOS). iPhone engines are experimental |
-| **macOS** | Android Emulator | Xcode Simulator through [Appium XCUITest](https://github.com/appium/appium-xcuitest-driver) | In CI: the iPhone Simulator on Apple Silicon and Intel Macs, and Android 10 with the iPhone Simulator together on an Intel Mac |
-
-On Windows or Linux, open **Apple simulators** in Studio after setting up [x86Sim](docs/GUIDE.md#using-x86sim). Choose an iPhone, iPad, Apple Watch, Apple TV or Apple Vision Pro, install a compatible runtime and choose **Create device**. Choose [**Start in Studio**](docs/GUIDE.md#create-and-run-an-apple-simulator) to open the screen on the same grid as Android. **Controls** shows live usage, hardware buttons, inspection tools and Watch pairing. **All tools** reads the installed engine's MCP catalog. **Open hub** brings up the local x86Sim interface in another tab for audio, streaming, 3D views and other interactive tools.
-
-To test supported UIKit code without any Apple image on Windows or Linux, Mobile Runner supports [isim](docs/GUIDE.md#test-from-source-without-an-apple-image). You can also attach a USB Android phone over ADB or an iPhone through an existing Appium server. Those two connections are only tested against simulated protocols so far ([attached phones](docs/GUIDE.md#optional-attached-phones)).
-
-> [!NOTE]
-> **About iPhone on Windows and Linux.** Mobile Runner ships no Apple software. The iPhone engines above are independent projects with their own requirements (vphone-windows, for example, needs a compatible Vulkan GPU, 16 GB of RAM, WSL2 and about 150 GiB of free disk to create an image) and they are experimental: on vphone, app launches under ARM emulation can be slow. Apple's [Xcode](https://www.apple.com/legal/sla/docs/xcode.pdf) and [Developer Program](https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf#page=16) agreements restrict the use of Apple software on non-Apple hardware. Check the terms that apply to you before preparing any image. Compare the engines in [WINDOWS-IOS.md](WINDOWS-IOS.md).
-
-**How many devices?** Start with two. On a 16 GB Windows PC, with reduced guest RAM and display size, we have run one iPhone with one Android 15 emulator, or three Android 15 emulators, through the same test. See the [memory measurements](PERFORMANCE.md#windows-memory-usage-with-multiple-devices).
+[Tool catalog and examples](docs/MCP-IMPROVEMENTS.md#using-the-managed-server) · [Check a screen before tapping](docs/MCP-IMPROVEMENTS.md#check-the-selected-page-before-tapping) · [Share devices across agents](docs/GUIDE.md#run-several-phones-on-one-pc)
 
 ## Commands
 
-| Command | What it does |
+| Command | Use it to |
 | --- | --- |
-| `mobile-runner studio` | Open Studio in your browser. `--no-browser` starts it without opening a browser |
-| `mobile-runner mcp` | Start the MCP server for an AI agent. `--join` connects it to the open Studio (the configuration from **Connect an AI agent** does this). `--studio` also starts a Studio for the same devices, without a browser: its private link is printed in a terminal, otherwise saved in `studio-url-<port>.txt` in the Mobile Runner home folder |
-| `mobile-runner run [--join] SCENARIO.json [DIR]` | Run a test scenario. Prints one JSON line per step and saves screenshots in DIR (default `artifacts`). `--join` runs it on the devices of the open Studio |
-| `mobile-runner setup android` / `setup ios` | Install and check what each platform needs. `setup isim` and `setup x86sim` set up the Linux engines |
-| `mobile-runner list-x86sim` | List Apple models, resolutions, installed runtimes and saved devices |
-| `mobile-runner android adb devices -l` | Run an installed Android SDK tool in the terminal. Use `adb`, `emulator`, `avdmanager` or `sdkmanager` followed by its native arguments |
-| `mobile-runner x86sim help` | Show every command of the configured x86Sim installation. Replace `help` with any native command and its arguments |
-| `mobile-runner x86sim mcp` | Run x86Sim's native agent server directly, independently of Studio sessions |
-| `mobile-runner doctor` | Show the devices and engines found on this computer, as JSON |
-| `mobile-runner tools` | List Mobile Runner's managed MCP tools and their arguments |
+| `mobile-runner doctor` | Find configured engines and devices |
+| `mobile-runner list-x86sim` | List Apple models, runtimes and saved profiles |
+| `mobile-runner android adb devices -l` | Check attached Android devices |
+| `mobile-runner tools` | Inspect the managed MCP tools and their arguments |
+| `mobile-runner mcp --studio` | Start an MCP server with a Studio view of its sessions |
+| `mobile-runner run scenario.json out` | Run a standalone scenario and save screenshots in `out` |
 
-Run `mobile-runner --help` for the rest. The [guide](docs/GUIDE.md#commands) explains each command.
+[All commands](docs/GUIDE.md#commands) · [Build an iOS app from source](docs/GUIDE.md#compile-a-trusted-ios-project) · [Native x86Sim tools](docs/GUIDE.md#managed-and-native-automation)
 
 ## Privacy and security
 
-- **Local only.** Studio listens only on `127.0.0.1`, on a port the system picks. It answers only requests addressed to exactly that address and port, and every action needs a token created when Studio starts. The Studio page loads nothing from the internet.
-- **Native x86Sim access.** The hub has its own control link. Keep it private. Native tools and the hub operate directly on x86Sim, outside Studio's agent holds. Some can change files, expose a device through a share link or publish builds. Review the arguments before running them.
-- **The private link.** Studio prints its link (address and token) only when it runs in an interactive terminal. Started without one, for example by an MCP client with `mcp --studio`, in CI or with its output sent to a log, it prints only its address and the path of `studio-url-<port>.txt` in the Mobile Runner home folder. That file holds the link. Studio creates it for your user account only (mode 0600 on Linux and macOS, an access list for your account alone on Windows), checks this before it writes the link, and deletes the file when it exits. In a folder that cannot keep the file private, such as one on a FAT or exFAT drive or some network shares, it saves no file and says why: run Studio in a terminal, or set `MOBILE_RUNNER_HOME` to a private folder on a local disk. If Studio is killed, the file's link no longer opens anything, and the next Studio started without a terminal usually removes it.
-- **The Mobile Runner home folder** is `MOBILE_RUNNER_HOME` if you set it, otherwise `%LOCALAPPDATA%\mobile-runner` on Windows or `~/.local/share/mobile-runner` on Linux and macOS.
-- **Who can see the token.** Inside Studio, only the agent configuration shows the token, hidden until you click **Reveal token**. The link in your browser's address bar, the terminal that started Studio and the `studio-url-<port>.txt` file also hold it: keep them to yourself. To open your browser, `mobile-runner studio` hands it the link on a command line, which other accounts on a shared computer may be able to see. On such a computer, use `--no-browser` and open the printed link yourself.
-- **A new start means a new token.** After a restart, old tabs show **Link expired** and agent configurations copied before stop working. Open the new link and copy the configuration again.
-- **Your data.** Reports, screenshots and device logs can contain what is on the screen. Use test accounts and treat reports as private. Studio's activity feed shows typing as a character count, never the text, and is kept in memory only. Studio saves your display names, theme and layout in `studio-prefs.json` in the home folder, never the token.
+Studio listens on `127.0.0.1` and creates a new token at startup. On a shared computer, use `mobile-runner studio --no-browser` and open the printed link yourself. Outside an interactive terminal, Studio prints the location of a [private link file](docs/GUIDE.md#one-computer-two-local-devices).
+
+Studio’s **Take over** applies to connected agents and joined scenarios. The native x86Sim hub and tools act independently. Keep the hub link private and use test accounts. Cloned profiles, screenshots, device logs and reports can contain personal data.
 
 ## Build from source
 
-You need a recent stable Rust (tested with Rust 1.100).
+Use a recent stable Rust toolchain. We tested with Rust 1.100.
 
 ```sh
 git clone https://github.com/nassim-arifette/mobile-runner
@@ -334,21 +298,9 @@ cargo build --release --locked
 ./target/release/mobile-runner studio
 ```
 
-On Windows, the executable is `.\target\release\mobile-runner.exe`. The Windows GNU target also needs a MinGW linker. Build it with `cargo build --release --locked --target x86_64-pc-windows-gnu`; the executable is then in `.\target\x86_64-pc-windows-gnu\release`.
+On Windows, run `.\target\release\mobile-runner.exe studio`. Before submitting a change, run `python -B tests/preflight.py`. These checks run without a device.
 
-Studio's HTTP server is tiny_http 0.12.0 with local fixes, kept in `third_party/tiny_http` ([what changed](third_party/tiny_http/PATCHED.md)).
-
-Run `python -B tests/preflight.py` to check a change without a phone. The [architecture guide](docs/ARCHITECTURE.md) covers the prerequisites, module boundaries, adding a tool and bundling Studio.
-
-## Learn more
-
-- **[Full guide](docs/GUIDE.md)**: every engine, test option, environment variable and MCP detail. Good places to start:
-  - [Studio at a glance](docs/GUIDE.md#studio-at-a-glance): every part of the window, named as in Studio.
-  - [Test your own builds in Studio](docs/GUIDE.md#test-your-own-builds-in-studio): the Test panel step by step, and `run --join`.
-  - [Run several phones on one PC](docs/GUIDE.md#run-several-phones-on-one-pc): several agents, **Take over** and **Hand back**.
-  - [Using x86Sim](docs/GUIDE.md#using-x86sim) and [Test from source without an Apple image](docs/GUIDE.md#test-from-source-without-an-apple-image): iPhone options on Windows and Linux.
-- **[Performance](PERFORMANCE.md)**: measured timings and memory use.
-- **[iPhone engines on Windows](WINDOWS-IOS.md)**: how vphone-windows, x86Sim and other projects compare.
+[Architecture and prerequisites](docs/ARCHITECTURE.md) · [Local HTTP server patches](third_party/tiny_http/PATCHED.md) · [CI workflow](.github/workflows/test.yml)
 
 ## License
 
@@ -356,4 +308,4 @@ Mobile Runner is available under the [MIT license](LICENSE-MIT) or the [Apache L
 
 Unless you state otherwise, any contribution you submit for inclusion in Mobile Runner, as defined in the Apache License 2.0, is dual licensed as above, without any additional terms or conditions.
 
-<p align="center"><sub>Studio uses the <a href="https://github.com/vercel/geist-font">Geist</a> and Geist Mono typefaces (SIL Open Font License 1.1).</sub></p>
+Studio uses [Geist and Geist Mono](studio/fonts/OFL.txt) under the SIL Open Font License 1.1.

@@ -136,7 +136,7 @@ $("copyReportPath").onclick = async () => {
 };
 // Puts the cursor where a validation message points.
 function focusInvalid(message) {
-  if (farmState.enabled && /farm jobs|Android copies/.test(message))
+  if (farmState.enabled && (message === GROUP_SIZE_ERROR || message === ANDROID_COPIES_ERROR))
     return ($("farmAvd").value ? $("farmCopies") : $("farmAvd")).focus();
   const field = matrixAdvanced && !/process name|Select 1|device changed/.test(message) ? "matrixSteps"
     : /Select 1/.test(message) ? null

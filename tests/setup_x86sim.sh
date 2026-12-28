@@ -231,7 +231,7 @@ PY
 fi
 
 timeout 60 "$exe" mcp > "$tmp/mcp.jsonl" <<'EOF'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mobile-runner","version":"0.1.0"}}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mobile-runner","version":"0.2.0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sim_devices","arguments":{}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}

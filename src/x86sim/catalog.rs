@@ -20,7 +20,7 @@ pub fn list_phones(
     if let Some(names) = cache_for {
         code::validate(names)?;
     }
-    // Keep ordinary discovery fast. A farm asks for fresh state explicitly,
+    // Keep ordinary discovery fast. Device groups request fresh state explicitly,
     // then checks it again under the exclusive lock when the device starts.
     let mut inventory = mcp::query(|client| {
         let controls = if live {
@@ -56,7 +56,7 @@ pub fn list_phones(
                 device["state"] = json!(current.and_then(|row| row["state"].as_str()));
                 let kind = current.and_then(|row| row["kind"].as_str());
                 // Explicit null keeps an incomplete firmware-capable row out
-                // of the farm picker. Legacy inventories omit this field.
+                // of the device group picker. Legacy inventories omit this field.
                 if kind.is_some() || client.supports_firmware() {
                     device["kind"] = json!(kind);
                 }
@@ -69,7 +69,7 @@ pub fn list_phones(
             }
         }
         // Firmware inventory scans installed volumes. Keep it off ordinary
-        // discovery, farm planning and status polls.
+        // discovery, group planning and status polls.
         if include_firmware {
             inventory["firmwares"] = json!(firmware::list(client)?);
         }

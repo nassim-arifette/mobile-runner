@@ -66,7 +66,7 @@ pub struct Fleet {
 #[derive(Default)]
 struct Watch {
     progress: BTreeMap<String, Progress>,
-    /// Reserved for one temporary farm, including jobs still waiting for RAM.
+    /// Reserved for one device group, including jobs still waiting for RAM.
     farm: BTreeSet<String>,
     /// The id of the latest `run_matrix` call.
     runs: u64,
@@ -226,7 +226,7 @@ pub fn catalog() -> Value {
         "name": "run_matrix",
         "description": format!(concat!(
             "Run ordered steps on 1–64 targets, up to 8 at once. Set parallelism to bound workers. ",
-            "For a device farm, supply farm.devices keyed by target to boot and stop ",
+            "For a device group, supply farm.devices keyed by target to boot and stop ",
             "read-only Android copies or powered-off x86Sim profiles. Use farm.plan_only to ",
             "check estimated memory before booting. To keep several guests live, use ",
             "farm.keep_running=true with steps=[] and parallelism=1. Successful boots ",
@@ -313,7 +313,7 @@ impl Fleet {
         if let Some(slot) = slots.get(key) {
             ensure!(
                 !self.watch().farm.contains(key),
-                "target {key:?} belongs to a running farm"
+                "target {key:?} belongs to an active device group"
             );
             return Ok(slot.clone());
         }

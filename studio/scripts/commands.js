@@ -45,8 +45,13 @@ command("run-test", "Run a test…", () => {
   ...TEST, icon: "play", keys: ["T"],
   why: () => ($("matrixBtn").disabled && !matrixBusy && !$("matrixDialog").open ? "Start a device first" : ""),
 });
+command("device-groups", "Device groups…", () => $("emptyFarm").onclick(),
+  "start live group android copies x86sim capacity", {
+    ...TEST, icon: "grid", when: () => canFarm() && !$("matrixDialog").open,
+    why: () => matrixBusy || farmState.launching ? "Wait for the current run" : "",
+  });
 command("install-group", "Install one app on selected devices…", () => openGroupInstaller(),
-  "apk ipa upload group distribute farm", {
+  "apk ipa upload groups distribute", {
     ...TEST, icon: "upload", when: () => cards.size > 0,
     why: () => matrixBusy || farmState.launching ? "Wait for the current run" : "",
   });
@@ -106,7 +111,7 @@ command("layout-focus", "Focus layout", () => focusLayout(), "spotlight one larg
 });
 const RATES = [
   ["auto", "-1", "Automatic", "Shares capture time across visible devices"],
-  ["farm", String(FARM_REFRESH), "Farm", "Keep the selected device sharp and reduce work on the rest"],
+  ["selected-first", String(SELECTED_FIRST_REFRESH), "Selected first", "Refresh smaller previews of other devices less often"],
   ["manual", "0", "Manual", "Only when you refresh"],
   ["1", "1000", "Live · 1 fps", ""],
   ["2", "500", "Live · 2 fps", ""],

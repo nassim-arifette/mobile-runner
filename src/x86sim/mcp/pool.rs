@@ -71,7 +71,7 @@ pub(in crate::x86sim) fn sharing_enabled() -> Result<bool> {
     )
 }
 
-// A live farm can budget for another profile only when its launcher
+// A live group can budget for another profile only when its launcher
 // still matches a pooled session. Checking the pool never spawns a worker.
 pub(in crate::x86sim) fn low_ram_session() -> Option<Mcp> {
     if !sharing_enabled().ok()? {

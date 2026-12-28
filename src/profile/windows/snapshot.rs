@@ -1,4 +1,4 @@
-//! Check mapped Quick Boot images for explicit measurements and opt-in farm trims.
+//! Check mapped Quick Boot images for explicit measurements and opt-in group trims.
 //! No addresses, file paths or page contents leave this module.
 use super::{
     super::{Reading, Source},
@@ -145,7 +145,7 @@ fn overlap(sources: &[&Source], scratch: Vec<usize>) -> Option<f64> {
     (Image::open(&first.path)? == image && Instant::now() < deadline).then(|| common.mib())
 }
 
-// VirtualQueryEx may need to walk many regions in a busy farm. Allow one
+// VirtualQueryEx may need to walk many regions in a large group. Allow one
 // helper per runner, only for large selections. Keep the same deadline and
 // reject the whole sample if either half cannot verify every mapping.
 fn scan_all<T: Sync>(items: &[T], scan: impl Fn(&T) -> Option<()> + Sync) -> Option<()> {

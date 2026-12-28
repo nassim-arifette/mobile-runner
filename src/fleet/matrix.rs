@@ -1,5 +1,5 @@
 //! Validate before dispatch. A bounded worker pool keeps steps sequential
-//! on each device, including temporary guests managed by a farm.
+//! on each device, including temporary guests in a device group.
 
 mod farm;
 mod install;
@@ -48,14 +48,14 @@ pub(super) struct Matrix {
     /// Every selected target must have at least one applicable step.
     #[schemars(length(min = 1, max = 64))]
     targets: Vec<String>,
-    /// Maximum concurrent targets, 1 to 8. Defaults to 1 for a farm and
+    /// Maximum concurrent targets, 1 to 8. Defaults to 1 for a device group and
     /// 8 for live sessions. Linux uses 2 for live calls launching apps
     /// on more than 8 runner-owned Android emulators.
     #[schemars(range(min = 1, max = 8))]
     parallelism: Option<usize>,
     /// Preview capacity, start a live group, or run tests on temporary workers.
     farm: Option<farm::Farm>,
-    /// One to 100 steps. Use [] for a farm capacity check or a live group start.
+    /// One to 100 steps. Use [] to check capacity or start a live group.
     #[schemars(length(max = 100))]
     steps: Vec<MatrixStep>,
     /// Include a compact UI snapshot at the last successful step. A final
@@ -146,7 +146,7 @@ impl Matrix {
         );
         ensure!(
             self.farm.is_none() || self.sessions.is_none(),
-            "a farm requires unused targets, omit sessions"
+            "a device group requires unused targets. Omit sessions"
         );
         if let Some(snapshot) = &self.snapshot {
             snapshot.validate()?;
@@ -370,7 +370,7 @@ impl Fleet {
         let watch = self.watch();
         ensure!(
             !targets.iter().any(|name| watch.farm.contains(name)),
-            "a selected target belongs to a running farm"
+            "a selected target belongs to an active device group"
         );
         targets
             .iter()

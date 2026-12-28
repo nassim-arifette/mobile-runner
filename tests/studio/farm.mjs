@@ -1,4 +1,4 @@
-// Device farm flows share the real Studio page and its JSON transport.
+// Device group flows share the real Studio page and its JSON transport.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { studio, submit, settle, deepText } from "./harness.mjs";
@@ -90,6 +90,20 @@ test("An inventory refresh failure does not repeat a successful copy", async () 
   assert.equal(ui.requests.filter((r) => r.name === "clone_x86sim").length, 1);
 });
 
+test("The Device groups command opens the group editor only on supported hosts", async () => {
+  const available = (ui) => ui.paletteSections("device groups").some((section) =>
+    section.items.some((item) => item.label === "Device groups…"));
+  const empty = await studio(0, () => Response.json({}), {});
+  assert.equal(available(empty), false);
+  const ui = await studio(0, () => Response.json({}), devices);
+  assert.equal(available(ui), true);
+  ui.runCommand("device-groups");
+  assert.equal(ui.document.getElementById("matrixDialog").open, true);
+  assert.equal(ui.document.getElementById("farmControls").hidden, false);
+  assert.equal(available(ui), false);
+  assert.equal(ui.requests.length, 0);
+});
+
 test("The empty Studio can plan 64 jobs without a device, test, or guest boot", async () => {
   const ui = await studio(0, ({ name, arguments: args }) => {
     assert.equal(name, "run_matrix");
@@ -102,6 +116,7 @@ test("The empty Studio can plan 64 jobs without a device, test, or guest boot", 
   }, devices);
   const $ = ui.document.getElementById;
   assert.equal($("emptyFarm").hidden, false);
+  assert.equal($("matrixBtn").title, "Run a test on a device group");
   assert.equal($("matrixBtn").disabled, false);
   $("emptyFarm").onclick();
   assert.equal($("matrixTargets").hidden, true);
@@ -120,7 +135,7 @@ test("The empty Studio can plan 64 jobs without a device, test, or guest boot", 
   assert.equal(args.parallelism, 3);
   assert.equal(args.targets.length, 64);
   assert.equal(args.farm.reserve_mib, 768);
-  assert.deepEqual(args.farm.devices["farm-android-64"], {
+  assert.deepEqual(args.farm.devices["group-android-64"], {
     avd: "Pixel", options: { compact: true, low_ram: true, memory_mb: 1024, quick_boot: false },
   });
   $("farmAvd").value = "XR";
@@ -130,10 +145,31 @@ test("The empty Studio can plan 64 jobs without a device, test, or guest boot", 
   assert.equal($("farmMemory").disabled, true);
 });
 
-test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only failed profiles", async () => {
+test("Editing a saved group keeps its original target names when adding a copy", async () => {
+  const ui = await studio(0, ({ name }) => {
+    assert.equal(name, "list_x86sim");
+    return Response.json(inventory);
+  }, devices);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  await $("farmLoadPhones").onclick();
+  const saved = { "farm-android-1": { avd: "Pixel" }, "farm-ios-1": { x86sim: "Test phone λ" } };
+  ui.setFarmMode(true, { farm: { devices: saved } });
+  $("farmCopies").value = "2";
+  $("farmCopies").onchange();
+  $("matrixAndroidId").value = "com.test.android";
+  $("matrixIosId").value = "com.test.apple";
+  await $("copyScenario").onclick();
+  const args = JSON.parse(ui.clipboard.text)[0].arguments;
+  assert.deepEqual(args.targets, ["farm-android-1", "group-android-1", "farm-ios-1"]);
+  assert.deepEqual(Object.keys(args.farm.devices), args.targets);
+  assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
+});
+
+test("Mixed device groups scope Android waits, preserve Unicode, and rerun only failed profiles", async () => {
   const ui = await studio(0, ({ name, arguments: args }) => {
     if (name === "list_x86sim") return Response.json(inventory);
-    const results = args.targets.map((target) => target === "farm-ios-1"
+    const results = args.targets.map((target) => target === "group-ios-1"
       ? { target, ok: false, phase: "admission", code: "FARM_LOW_MEMORY", error: "Need more memory" }
       : { target, ok: true, completed: 2, boot_ms: 500, stop_ms: 40 });
     return Response.json({ ok: false, farm: { peak_active: 1 }, results });
@@ -152,8 +188,8 @@ test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only fail
   $("matrixIosId").value = "com.test.apple";
   await $("copyScenario").onclick();
   const args = JSON.parse(ui.clipboard.text)[0].arguments;
-  assert.deepEqual(args.targets, ["farm-android-1", "farm-android-2", "farm-ios-1"]);
-  assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
+  assert.deepEqual(args.targets, ["group-android-1", "group-android-2", "group-ios-1"]);
+  assert.equal(args.farm.devices["group-ios-1"].x86sim, "Test phone λ");
   assert.equal(args.farm.plan_only, undefined);
   assert.equal(args.parallelism, undefined);
   assert.equal(args.sessions, undefined);
@@ -161,12 +197,12 @@ test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only fail
   assert.deepEqual(args.steps[0].only, args.targets.slice(0, 2));
   await $("matrixForm").onsubmit(submit);
   assert.deepEqual(ui.requests[1].arguments, args);
-  assert.match($("matrixRunMeta").textContent, /peak 1 active/);
+  assert.match($("matrixRunMeta").textContent, /Device group · peak 1 active/);
   assert.match(deepText($("matrixRows")), /Need more memory/);
   $("rerunFailed").onclick();
   await settle(ui);
   const retry = ui.requests.at(-1).arguments;
-  assert.deepEqual(retry.targets, ["farm-ios-1"]);
+  assert.deepEqual(retry.targets, ["group-ios-1"]);
   assert.deepEqual(Object.keys(retry.farm.devices), retry.targets);
   assert.deepEqual(retry.steps.map((s) => s.name), ["launch"]);
   assert.equal(retry.sessions, undefined);
@@ -176,7 +212,7 @@ test("Mixed farm jobs scope Android waits, preserve Unicode, and rerun only fail
   assert.equal($("matrixTargetCount").textContent, "1 job");
 });
 
-test("Switching to live sessions drops the farm recipe and keeps an explicit concurrency bound", async () => {
+test("Switching to live sessions drops the group configuration and keeps an explicit concurrency bound", async () => {
   const sessions = Array.from({ length: 10 }, (_, n) => ({ target: "test-" + n, engine: "Android" }));
   const ui = await studio(0, () => Response.json({}), devices, sessions);
   const $ = ui.document.getElementById;
@@ -240,11 +276,11 @@ test("Only a live group can change the total time spent waiting for RAM", async 
 test("A live group uses ATD defaults, keeps existing sessions and sends no application inputs", async () => {
   const ui = await studio(0, () => Response.json({
     ok: false, farm: { started: 1, keep_running: true, pressure_waited_ms: 750 }, results: [
-      { target: "farm-android-2", ok: true, session: 11, kept_awake: true },
-      { target: "farm-android-3", ok: false, code: "FARM_LOW_MEMORY", error: "Need more memory" },
+      { target: "group-android-2", ok: true, session: 11, kept_awake: true },
+      { target: "group-android-3", ok: false, code: "FARM_LOW_MEMORY", error: "Need more memory" },
     ],
   }), { ...devices, avd_details: [{ name: "XR", api: 35, image_tag: "aosp_atd" }] },
-    [{ target: "farm-android-1", engine: "Android", session: 3 }]);
+    [{ target: "group-android-1", engine: "Android", session: 3 }]);
   const $ = ui.document.getElementById;
   $("matrixBtn").onclick();
   $("matrixFarm").onclick();
@@ -258,12 +294,12 @@ test("A live group uses ATD defaults, keeps existing sessions and sends no appli
   await $("farmStart").onclick();
   const args = ui.requests[0].arguments;
   assert.equal(args.parallelism, 1);
-  assert.deepEqual(args.targets, ["farm-android-2", "farm-android-3"]);
+  assert.deepEqual(args.targets, ["group-android-2", "group-android-3"]);
   assert.deepEqual(args.steps, []);
   assert.equal(args.evidence, undefined);
   assert.equal(args.farm.keep_running, true);
   assert.equal(args.farm.pressure_wait_ms, undefined);
-  assert.deepEqual(args.farm.devices["farm-android-3"].options, {
+  assert.deepEqual(args.farm.devices["group-android-3"].options, {
     memory_mb: 640, compact: true, low_ram: false, quick_boot: true,
   });
   assert.match($("farmSummary").textContent, /1 of 2 started.*0\.75 s for free memory.*Need more memory/);
@@ -285,8 +321,8 @@ test("A partial live group can check and retry only the missing iPhone", async (
     return Response.json({
       ok: !partial,
       farm: { keep_running: true, started: partial ? 2 : 1,
-        retry_targets: partial ? ["farm-ios-1"] : undefined },
-      results: args.targets.map((target, i) => partial && target === "farm-ios-1"
+        retry_targets: partial ? ["group-ios-1"] : undefined },
+      results: args.targets.map((target, i) => partial && target === "group-ios-1"
         ? { target, ok: false, phase: "boot", code: "FARM_BOOT_FAILED", completed: 0, stop_ms: 15, error: "Boot stopped" }
         : { target, ok: true, kept_awake: true, session: i + 10 }),
     });
@@ -318,9 +354,9 @@ test("A partial live group can check and retry only the missing iPhone", async (
   assert.equal(calls().length, 3);
   assert.equal(calls()[2].farm.plan_only, undefined);
   for (const args of calls().slice(1)) {
-    assert.deepEqual(args.targets, ["farm-ios-1"]);
-    assert.deepEqual(args.farm.devices, { "farm-ios-1": calls()[0].farm.devices["farm-ios-1"] });
-    assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
+    assert.deepEqual(args.targets, ["group-ios-1"]);
+    assert.deepEqual(args.farm.devices, { "group-ios-1": calls()[0].farm.devices["group-ios-1"] });
+    assert.equal(args.farm.devices["group-ios-1"].x86sim, "Test phone λ");
     assert.equal(args.farm.reserve_mib, 2048);
     assert.equal(args.farm.pressure_wait_ms, undefined);
     assert.equal(args.farm.trim_after_boot, undefined);
@@ -332,7 +368,7 @@ test("A partial live group can check and retry only the missing iPhone", async (
   assert.equal($("farmStart").textContent, "Start live group");
 });
 
-test("Changing farm choices discards retries and incomplete cleanup never offers one", async () => {
+test("Changing the group settings discards retries and incomplete cleanup never offers one", async () => {
   for (const fault of ["none", "stopping", "mismatch", "unconfirmed", "malformed"]) {
     const ui = await studio(0, ({ arguments: args }) => Response.json({
       ok: false, farm: { keep_running: true, started: 1,
@@ -356,7 +392,7 @@ test("Changing farm choices discards retries and incomplete cleanup never offers
   }
 });
 
-test("The farm ignores a stale capacity response after a selection change", async () => {
+test("Studio ignores a stale capacity response after a selection change", async () => {
   let answer;
   const ui = await studio(0, () => new Promise((resolve) => { answer = resolve; }), devices);
   const $ = ui.document.getElementById;
@@ -655,10 +691,10 @@ test("Only a live group can use the calibrated cost of another low-RAM profile",
   assert.equal(plan.farm.plan_only, true);
   assert.equal(plan.parallelism, 1);
   assert.match($("farmSummary").textContent, /2 of 2/);
-  assert.equal(plan.farm.devices["farm-ios-2"].x86sim_low_ram, true);
+  assert.equal(plan.farm.devices["group-ios-2"].x86sim_low_ram, true);
 });
 
-test("A tuned x86Sim launcher supplies the farm default and exposes its estimate without changing the reserve", async () => {
+test("A tuned x86Sim launcher supplies the group default and exposes its estimate without changing the reserve", async () => {
   const ui = await studio(0, ({ name, arguments: args }) => {
     if (name === "list_x86sim") return Response.json(inventory);
     assert.equal(args.farm.plan_only, true);
@@ -679,15 +715,15 @@ test("A tuned x86Sim launcher supplies the farm default and exposes its estimate
   await $("farmCheck").onclick();
   const plan = ui.requests.at(-1).arguments.farm;
   assert.equal(plan.reserve_mib, 768);
-  assert.deepEqual(plan.devices, { "farm-ios-1": { x86sim: "Test phone λ", x86sim_low_ram: true } });
+  assert.deepEqual(plan.devices, { "group-ios-1": { x86sim: "Test phone λ", x86sim_low_ram: true } });
   $("farmIosMemory").value = "normal";
   $("farmIosMemory").onchange();
   assert.equal($("farmIosMemoryNote").hidden, true);
   await $("farmCheck").onclick();
-  assert.equal(ui.requests.at(-1).arguments.farm.devices["farm-ios-1"].x86sim_low_ram, false);
+  assert.equal(ui.requests.at(-1).arguments.farm.devices["group-ios-1"].x86sim_low_ram, false);
 });
 
-test("Rendering overrides and the x86Sim soft target apply only to their own farm engines", async () => {
+test("Rendering overrides and the x86Sim soft target apply only to the matching engines in the group", async () => {
   const ui = await studio(0, ({ name, arguments: args }) => {
     if (name === "list_x86sim") return Response.json(inventory);
     assert.equal(args.farm.plan_only, true);
@@ -717,10 +753,10 @@ test("Rendering overrides and the x86Sim soft target apply only to their own far
   assert.equal($("farmIosMemoryNote").hidden, false);
   await $("farmCheck").onclick();
   const jobs = ui.requests.at(-1).arguments.farm.devices;
-  assert.deepEqual(jobs["farm-android-1"].options, {
+  assert.deepEqual(jobs["group-android-1"].options, {
     memory_mb: 544, compact: true, low_ram: true, quick_boot: false, gpu: "host", scale: 0.25,
   });
-  assert.deepEqual(jobs["farm-ios-1"], { x86sim: "Test phone λ", x86sim_low_ram: true });
+  assert.deepEqual(jobs["group-ios-1"], { x86sim: "Test phone λ", x86sim_low_ram: true });
   $("farmAvd").value = "";
   $("farmAvd").onchange();
   assert.equal($("farmRendering").hidden, true);
@@ -729,7 +765,7 @@ test("Rendering overrides and the x86Sim soft target apply only to their own far
   assert.equal($("farmIosMemoryNote").hidden, true);
   await $("farmCheck").onclick();
   assert.deepEqual(ui.requests.at(-1).arguments.farm.devices, {
-    "farm-ios-1": { x86sim: "Test phone λ", x86sim_low_ram: false },
+    "group-ios-1": { x86sim: "Test phone λ", x86sim_low_ram: false },
   });
 });
 
@@ -1073,7 +1109,7 @@ test("A serialized Quick Boot state can restore without shared RAM or a Windows 
   $("farmMemory").onchange();
   assert.match($("farmAndroidNote").textContent, /snapshot records 640 MiB/);
 });
-test("The farm identifies snapshot RAM mismatches without assuming that sharing will work", async () => {
+test("Studio identifies snapshot RAM mismatches without assuming that sharing will work", async () => {
   const ui = await studio(0, () => Response.json({}), {
     ...devices, avds: { ok:true, output:"Ready\nClean" }, avd_details: [
       { name:"Ready", image_tag:"aosp_atd", api:35, quick_boot:true, quick_boot_memory_mb:640 },
@@ -1340,7 +1376,7 @@ test("A mixed live group trims only restored Android copies and keeps each iPhon
     assert.equal(args.parallelism, 1);
     assert.equal(args.farm.trim_after_boot, true);
     assert.equal(args.farm.keep_running, true);
-    assert.equal(args.farm.devices["farm-ios-1"].x86sim, "Test phone λ");
+    assert.equal(args.farm.devices["group-ios-1"].x86sim, "Test phone λ");
   }
   $("farmAvd").value = "";
   $("farmAvd").onchange();

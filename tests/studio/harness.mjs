@@ -17,7 +17,7 @@ const script = new vm.Script(source + `\n({
   tailLines, hostHeadroom, hostInfo, applyKeepAwake, keepAwake, hudHit, hudElement,
   captureNote, deviceStep, failedAtText, foreignStarts, nextName, targetsInUse, scrubSecrets,
   displayQuotes, addInspectStep, scopeWord, bootQueue, hudText, setKeepAwake, clipText, perf,
-  perfReading, openPerf,
+  perfReading, openPerf, setFarmMode,
 })`, { filename: "studio.js" });
 
 class Element {

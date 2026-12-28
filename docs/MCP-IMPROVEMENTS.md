@@ -8,7 +8,7 @@ Run `mobile-runner tools` to see the same catalog as a modern MCP client's `tool
 
 Call `sessions` with `{"capabilities":true}`. An empty server returns `{"sessions":[]}` in structured data and `[]` in text. Each live row includes the target name and a numeric session. Check `capabilities.tools`, `capabilities.limits` and any `press_key.keys`. If `capabilities.available` is false, check again when the device is free. Discovery reads session metadata and leaves paused devices asleep.
 
-If an emulator started by Mobile Runner exits, the next `sessions` call can detect the exit locally, retire its session and release its port. A busy runner remains visible. An attached phone stays attached. A temporary farm keeps control of its own cleanup. Refresh the session number before sending input to a replacement, even if it uses the same Android serial.
+If an emulator started by Mobile Runner exits, the next `sessions` call can detect the exit locally, retire its session and release its port. A busy runner remains visible. An attached phone stays attached. Each device group cleans up its own temporary sessions. Refresh the session number before sending input to a replacement, even if it uses the same Android serial.
 
 Use the returned `target` and `session` together on subsequent calls, including `stop`. A name can be reused after a device is closed. The server checks the number while holding the device lock. After reconnecting or restarting Studio, fetch fresh numbers. They are scoped to one running server.
 
@@ -101,13 +101,15 @@ Use `check_x86sim` before troubleshooting boot. Review `diagnosis.failed_checks`
 
 **Preflight validates and then runs the steps.** It checks arguments and known platform restrictions for all targets before starting, then pins the observed sessions. It cannot predict an app's state or guarantee the driver will remain connected. Inspect `results` for each target's outcome. A failed `tap_and_observe` expectation stops that target's sequence. Use `only` to scope a step to selected targets.
 
-### Farm jobs and selective installs
+### Device groups and selective installs
+
+Studio’s **Device groups** panel uses `run_matrix`. The `farm` field holds the group settings in MCP requests, saved scenarios and results.
 
 The official x86Sim 0.21.0, 0.22.0 and 0.22.1 launchers and those advertising `mobileRunnerM2` can service several matching device sessions over one MCP process. JSON-RPC IDs route out-of-order replies. Session numbers still pin each installation and input to its device. Discovery and cleanup use separate connections. A missed reply invalidates the affected session. A broken pipe affects every session sharing it. Check the current device state before deciding whether to repeat a command. To isolate the processes, set `MOBILE_X86SIM_SHARED_MCP=0`.
 
-For dedicated x86Sim 0.22.0 or 0.22.1 low-memory sessions a host can also enable [the density preset](../setup/x86sim/README.md#a-density-preset-for-small-foreground-apps) with `MOBILE_X86SIM_DENSITY=1`. The `devices` result exposes this host setting as `x86sim_density`. A null value signals an invalid switch. A low-memory farm plan rejects that value before starting any jobs. MCP tool arguments cannot change the active worker's policy. It reduces background services and logging. Use the regular settings when testing those features.
+For dedicated x86Sim 0.22.0 or 0.22.1 low-memory sessions a host can also enable [the density preset](../setup/x86sim/README.md#a-density-preset-for-small-foreground-apps) with `MOBILE_X86SIM_DENSITY=1`. The `devices` result exposes this host setting as `x86sim_density`. A null value signals an invalid switch. A low-memory device group rejects that value before starting any jobs. MCP tool arguments cannot change the active worker's policy. It reduces background services and logging. Use the regular settings when testing those features.
 
-On stock 0.21.0, 0.22.0 and 0.22.1, simultaneous boot checks can share one `phones_list` read. Each check arriving after dispatch gets a new sample. On 0.22.0 and 0.22.1 the launcher locks GPU allocation, so a second starter avoids the extra cold-start poll needed by 0.21.0. The per-phone status command, skipped CPU samples and exact-label shortcuts require their own fork extensions. Set `live` on `list_x86sim` to see the reported `kind` alongside the power state. Farm jobs require an independent, powered-off simulator.
+On stock 0.21.0, 0.22.0 and 0.22.1, simultaneous boot checks can share one `phones_list` read. Each check arriving after dispatch gets a new sample. On 0.22.0 and 0.22.1 the launcher locks GPU allocation, so a second starter avoids the extra cold-start poll needed by 0.21.0. The per-phone status command, skipped CPU samples and exact-label shortcuts require their own fork extensions. Set `live` on `list_x86sim` to see the reported `kind` alongside the power state. Each job in a device group requires an independent, powered-off simulator.
 
 To create a persistent test profile from a prepared template, first call `list_x86sim` with `live` enabled. Look for `supports_clone` and choose an independent, powered-off simulator. Use a clean test profile without credentials. The copy includes all apps, accounts and private data. Nothing starts or stays in sync. Disk allocation depends on the filesystem.
 
@@ -136,7 +138,7 @@ Mobile Runner have an applicable `launch` step, the live call defaults
 to two workers. This limits concurrent activity starts. A later call
 with only taps can use eight again. Each emulator counts once, even
 with multiple launch steps. Attached devices do not count toward the
-threshold. A farm uses `farm.parallelism` and still defaults to one.
+threshold. For a new device group, `farm.parallelism` reports the worker limit, which defaults to one.
 
 For new devices, omit `sessions` and give one recipe per target in `farm.devices`. This example validates a live group and reads the current memory budget. Replace the AVD and phone names with installed test profiles.
 
@@ -226,7 +228,7 @@ On Linux this check requires a complete private mapping of the same `ram.img` in
 
 A separate `gpu_helper_share_mib` apportions each reported helper across all its users, including unselected ones. `gpu_helper_users` without a share indicates insufficient user counts. Helper charges, swap and KSM mappings are outside the proportional total. The plain text array is unchanged.
 
-For clients that read the array, sum `performance.resident.proportional_mib` where available. If absent, use `performance.memory_mib` only when `memory_kind` is `pss`. Count other rows as missing. A separate GPU helper can serve multiple phones. The [measurements](../PERFORMANCE.md#device-farm-measurements) explain why shared totals and guest RAM differ from physical memory usage.
+For clients that read the array, sum `performance.resident.proportional_mib` where available. If absent, use `performance.memory_mib` only when `memory_kind` is `pss`. Count other rows as missing. A separate GPU helper can serve multiple phones. The [measurements](../PERFORMANCE.md#device-group-measurements) explain why shared totals and guest RAM differ from physical memory usage.
 
 For a selection containing only x86Sim devices on Linux or Windows with WSL, `accounting.translated_overlap_mib` can report common resident offsets in translated runtime files, their indexes and the 0.21 prelude. Select at least two different running phones. Each selected row repeats the same group value. Count it once. The check requires stable process trees, `/usr/bin/python3` on the Linux host and access to file mapping metadata. A verified zero differs from an unavailable comparison. A missing value leaves ordinary proportional measurements usable. Device identifiers, addresses, paths and page numbers are not included in this counter.
 
@@ -245,7 +247,7 @@ When `list_x86sim` reports `supports_firmware: true`, use `include_firmware` to 
 {"name":"create_x86sim","arguments":{"model":"iPhone 14","firmware":"iPhone14-7_27.3.1_24C101","name":"Firmware QA"}}
 ```
 
-A firmware ID and a simulator runtime are mutually exclusive. Creation leaves the device powered off. Check the [memory and disk requirements](GUIDE.md#experimental-firmware-devices) before starting a retail profile individually. Use simulator profiles for the farm.
+A firmware ID and a simulator runtime are mutually exclusive. Creation leaves the device powered off. Check the [memory and disk requirements](GUIDE.md#experimental-firmware-devices) before starting a retail profile individually. Use simulator profiles for device groups.
 
 ### Install on exactly the chosen copies
 
@@ -255,7 +257,7 @@ To select by count, choose the first N eligible rows in the intended order and k
 
 Studio sends a checked group one archive through `/upload-group`. The response contains a single `apk_sha256` or `ipa_sha256` for the bytes received, alongside each installation result. The hash identifies the uploaded file even if a device fails. An IPA is unpacked on installation. Use `app_status` with its bundle ID to check presence and exercise the app to verify separate state. The installed APK comparison and skip options apply only to Android.
 
-For a reproducible Android test, use the [farm benchmark](../PERFORMANCE.md) with `--copies 4 --recipients 3` or `--copies 4 --select 3 1 4`. These are benchmark options. The MCP request below uses explicit session pins.
+For a reproducible Android test, use the [device group benchmark](../PERFORMANCE.md#device-group-measurements) with `--copies 4 --recipients 3` or `--copies 4 --select 3 1 4`. These are benchmark options. The MCP request below uses explicit session pins.
 
 ```json
 {

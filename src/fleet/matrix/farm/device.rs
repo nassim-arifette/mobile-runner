@@ -19,7 +19,7 @@ pub(super) enum Device {
         options: Option<android::BootOptions>,
     },
     X86Sim {
-        /// Exact simulator profile name. It must be off, independent and unique within this farm. Retail firmware is excluded.
+        /// Exact simulator profile name. It must be off, independent and unique within this group. Retail firmware is excluded.
         x86sim: String,
         /// Optional Linux cache pressure reduction. May increase WSL swap.
         x86sim_low_ram: Option<bool>,
@@ -192,10 +192,10 @@ pub(super) fn prepare<'a>(
     for target in &run.matrix.targets {
         let device = devices
             .get(target)
-            .with_context(|| format!("missing farm device for {target:?}"))?;
+            .with_context(|| format!("missing device for group target {target:?}"))?;
         let job = inventory
             .prepare(device)
-            .with_context(|| format!("farm device {target:?}"))?;
+            .with_context(|| format!("group target {target:?}"))?;
         run.matrix.validate_device(target, &job.capabilities())?;
         jobs.push(job);
     }

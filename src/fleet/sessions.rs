@@ -210,7 +210,7 @@ impl Fleet {
         let slots = self.slots.lock().unwrap();
         let mut watch = self.watch();
         if on && watch.farm.contains(target) {
-            return Err("farm workers stop after their test".into());
+            return Err("temporary devices stop after their test".into());
         }
         if on && !slots.get(target).is_some_and(|slot| live(slot)) {
             return Err(format!("{target} has no session"));
@@ -373,7 +373,7 @@ impl Fleet {
             .iter()
             .filter_map(|(name, slot)| {
                 let view = SessionView::read(slot)?;
-                // Only retire registered owners. A temporary farm has its
+                // Only retire registered owners. A device group has its
                 // own cleanup and must keep its reservations until it ends.
                 if view.exited && watch.devices.contains_key(name) && !watch.farm.contains(name) {
                     exited.push(name.clone());

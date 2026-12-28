@@ -142,7 +142,7 @@ impl Runner {
         self.free()?;
         let (mut session, timeout) = X86Sim::claim(phone, Some(low_ram))?;
         let ready = session.boot(timeout, true, wait_load);
-        // Keep ownership even when readiness fails. The farm always closes
+        // Keep ownership even when readiness fails. The group always closes
         // this slot and must see a failed shutdown before admitting more work.
         self.device = Some(Device::X86Sim(Box::new(session)));
         ready?;

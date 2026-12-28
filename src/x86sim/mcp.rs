@@ -202,7 +202,7 @@ impl Mcp {
     }
 
     /// On launchers with watch pairing, one start or stop may also control
-    /// the companion. Farm workers own only the selected profile.
+    /// the companion. Group workers own only the selected profile.
     pub(super) fn profile_controls(&mut self) -> Result<ProfileControls> {
         // The pinned release offers both tools. Query other launchers once
         // per admission and always refresh the actual pairs when supported.
@@ -261,7 +261,7 @@ impl Mcp {
     }
 
     /// Check all aliases on admission. While an owned device is booting,
-    /// avoid surveying the whole farm on launchers with per-phone status.
+    /// avoid querying every profile on launchers with per-phone status.
     /// A rejected optional read can fall back once on a healthy channel.
     pub(super) fn boot_phones(
         &mut self,

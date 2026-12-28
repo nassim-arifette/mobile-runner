@@ -1,4 +1,4 @@
-//! Only one farm boot at a time. A running test can overlap another boot.
+//! Start one device at a time. A running test can overlap another boot.
 //! Count reservations until shutdown, including a guest still starting up.
 use super::group::Group;
 use std::sync::{Condvar, Mutex};

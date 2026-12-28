@@ -677,7 +677,7 @@ fn discovery_retires_exited_emulators_once_and_keeps_busy_or_attached_devices() 
     drop(held);
     drop(slot);
 
-    // A temporary farm owns its cleanup until it releases the target.
+    // A device group owns its cleanup until it releases the target.
     fleet.watch().farm.insert("pixel-1".into());
     assert_eq!(fleet.sessions()[1]["farm_reserved"], true);
     fleet.watch().farm.clear();

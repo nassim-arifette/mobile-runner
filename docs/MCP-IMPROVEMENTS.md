@@ -121,6 +121,8 @@ With a compatible x86Sim launcher, request prepared code status only for the pro
 {"name":"list_x86sim","arguments":{"cache_for":["QA 1","QA 2"]}}
 ```
 
+You can run the same check in a terminal with `mobile-runner list-x86sim --live --cache-for "QA 1" --cache-for "QA 2"`. Both interfaces reject empty selections, repeated names and invalid names before starting the launcher. Every selected profile has to exist, be installed and have an unambiguous name. When using a [custom cache](../setup/x86sim/README.md#checking-a-custom-translation-cache), check the launcher's version and settings before interpreting an empty image.
+
 Each `code_groups` entry contains a list of profile names, `code_mib`, the count of `current_profiles` and a `room_low` flag. Profiles only match when the launcher reports the same nonempty code image, translator version and size. This check cannot establish which pages are mapped or the amount of RAM saved. It does not expose cache paths, build code or start devices.
 
 Use `run_matrix` for 1–64 unique target names. With live sessions, set `parallelism` to 1–8 to bound execution. Results keep the input order. A queued call pins the sessions it observes before dispatch. Include the session numbers from `sessions` to also guard against replacement since the last listing.

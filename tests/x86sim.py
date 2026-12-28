@@ -521,6 +521,29 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual([n for _, n, _ in self.calls() if n.startswith(("sim_", "aot_"))],
                          ["sim_devices", "aot_status"])
 
+    def test_cache_selection_preflight_never_starts_an_engine(self):
+        for names in ([], ["qa", "qa"], ["../test"], [" qa"], ["Profile λ"] * 65):
+            with self.subTest(names=names[:2]):
+                result = self.client.tool("list_x86sim", live=True, cache_for=names,
+                                          include_firmware=True)
+                self.assertTrue(result["isError"])
+                self.assertFalse((self.root / "calls.jsonl").exists())
+
+    def test_live_inventory_cli_checks_profiles_without_booting_them(self):
+        (self.root / "stock-022").write_text("0.22.1")
+        env = dict(os.environ, HOME=str(self.root), MOBILE_RUNNER_HOME=str(self.root),
+                   MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
+        result = subprocess.run([BINARY, "list-x86sim", "--cache-for", "qa", "--live", "--firmware"],
+                                env=env, capture_output=True, timeout=16, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        view = json.loads(result.stdout)
+        self.assertTrue(view["firmwares"] and view["supports_clone"])
+        self.assertEqual(view["phones"][0]["state"], "off")
+        self.assertEqual(view["code_groups"], [
+            dict(profiles=["qa"], code_mib=216, current_profiles=1, room_low=False)])
+        self.assertNotIn("/private", result.stdout)
+        self.assertFalse(any(tool in ("sim_start", "sim_stop") for _, tool, _ in self.calls()))
+
     def test_create_and_catalog_keep_platforms_and_never_boot(self):
         catalog = self.value("list_x86sim")
         self.assertEqual(len(catalog["models"]), 5)

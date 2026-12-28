@@ -15,6 +15,22 @@ struct Group {
     room_low: bool,
 }
 
+// Validate the full request before resolving a launcher or listing devices.
+pub(super) fn validate(names: &[String]) -> Result<()> {
+    ensure!(
+        (1..=crate::fleet::MAX_MATRIX_TARGETS).contains(&names.len()),
+        "Select 1–64 x86Sim profiles for the code check"
+    );
+    let mut seen = BTreeSet::new();
+    for name in names {
+        ensure!(
+            valid_name(name) && seen.insert(name),
+            "Select distinct x86Sim profile names"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(client: &mut Mcp, devices: &Value, names: &[String]) -> Result<Value> {
     let deadline = Instant::now() + RPC_TIMEOUT;
     inspect_with(devices, names, |name| {
@@ -32,16 +48,7 @@ fn inspect_with(
     mut read: impl FnMut(&str) -> Result<Value>,
 ) -> Result<Value> {
     let devices = devices.as_array().context("missing x86Sim devices")?;
-    ensure!(
-        (1..=crate::fleet::MAX_MATRIX_TARGETS).contains(&names.len()),
-        "Select 1–64 x86Sim profiles for the code check"
-    );
-    let mut seen = BTreeSet::new();
     for name in names {
-        ensure!(
-            valid_name(name) && seen.insert(name),
-            "Select distinct x86Sim profile names"
-        );
         let mut rows = devices.iter().filter(|d| d["name"] == *name);
         ensure!(
             rows.next().is_some_and(|d| d["installed"] == true) && rows.next().is_none(),
@@ -116,7 +123,9 @@ mod tests {
         let devices = json!([{"name":"A","installed":true},{"name":"B","installed":false}]);
         for names in [vec![], vec!["A", "A"], vec!["A", "B"], vec!["A", "unknown"]] {
             let names = names.into_iter().map(str::to_owned).collect::<Vec<_>>();
-            assert!(inspect_with(&devices, &names, |_| unreachable!()).is_err());
+            assert!(validate(&names)
+                .and_then(|_| inspect_with(&devices, &names, |_| unreachable!()))
+                .is_err());
         }
         assert!(inspect_with(&devices, &["A".into()], |_| Ok(
             json!({"phone":"B", "image_mb":4})

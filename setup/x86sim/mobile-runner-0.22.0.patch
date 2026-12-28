@@ -173,3 +173,26 @@
          if prefetch {
              watches.push(self.prefetch_record(&st, &dev, &jc));
          }
+--- a/tools/launcher/core/src/bin/mcp_parts/mod.rs
++++ b/tools/launcher/core/src/bin/mcp_parts/mod.rs
+@@ -961,7 +961,18 @@
+         "aot_status" => {
+-            // the phone's iOS version decides the image and its cache dir
+             let rt = sim::device_runtime(&device);
+-            let p = aot::Paths::new(&sim::jc_for(&rt));
++            // A simulator boot drops the caller's cache and runtime overrides,
++            // then sources the dedicated launcher configuration for this device.
++            // Match that choice without touching this shared MCP process's env.
++            let mut env: std::collections::HashMap<_, _> = std::env::vars().collect();
++            env.remove("A64_RUNTIME");
++            env.remove("X86SIM_A64_JITCACHE_DIR");
++            env.insert("A64_DEVICE".into(), device.to_string_lossy().into_owned());
++            let settings = x86sim_core::config::source(Some(&env), &[])?;
++            let jc = settings.all.get("X86SIM_A64_JITCACHE_DIR")
++                .filter(|s| !s.is_empty())
++                .map(std::path::PathBuf::from)
++                .unwrap_or_else(|| sim::jc_for(&rt));
++            let p = aot::Paths::new(&jc);
+             let mut cfg = p.load_config();
+             cfg.runtime_root = rt;
+             cfg.device = Some(device.clone());

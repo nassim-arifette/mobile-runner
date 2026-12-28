@@ -32,15 +32,52 @@ enum Command {
     Android(Vec<String>),
     X86Sim(Vec<String>),
     Doctor,
-    ListX86Sim {
-        include_firmware: bool,
-    },
+    ListX86Sim(Inventory),
     CheckX86Sim,
     InspectX86Sim(PathBuf),
     CheckVphone(Option<PathBuf>),
     Tools,
     Version,
     Help,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Inventory {
+    live: bool,
+    include_firmware: bool,
+    cache_for: Vec<String>,
+}
+
+impl Inventory {
+    const USAGE: &'static str = "list-x86sim [--live] [--firmware] [--cache-for PROFILE]...";
+
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
+        let mut inventory = Self::default();
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--live" if !inventory.live => inventory.live = true,
+                "--firmware" if !inventory.include_firmware => inventory.include_firmware = true,
+                "--cache-for" => {
+                    let name = args.next().context("missing x86Sim profile name")?;
+                    if name.starts_with("--") {
+                        bail!("expected a profile name after --cache-for");
+                    }
+                    inventory.cache_for.push(name);
+                }
+                _ => bail!("use {}", Self::USAGE),
+            }
+        }
+        Ok(inventory)
+    }
+
+    fn print(&self) -> Result<()> {
+        let selected = (!self.cache_for.is_empty()).then_some(self.cache_for.as_slice());
+        pretty(&x86sim::list_phones(
+            self.live,
+            selected,
+            self.include_firmware,
+        )?)
+    }
 }
 
 impl Command {
@@ -64,13 +101,7 @@ impl Command {
             Some("android") => Self::Android(args.collect()),
             Some("x86sim") => Self::X86Sim(args.collect()),
             Some("doctor") => Self::Doctor,
-            Some("list-x86sim") => Self::ListX86Sim {
-                include_firmware: match args.next().as_deref() {
-                    None => false,
-                    Some("--firmware") if args.next().is_none() => true,
-                    _ => bail!("use list-x86sim [--firmware]"),
-                },
-            },
+            Some("list-x86sim") => Self::ListX86Sim(Inventory::parse(args)?),
             Some("check-x86sim") => Self::CheckX86Sim,
             Some("inspect-x86sim") => {
                 let path = args.next().context("use inspect-x86sim BUILD")?;
@@ -118,7 +149,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         Command::Android(options) => return android::run_native(options.into_iter()),
         Command::X86Sim(options) => return x86sim::run_native(options.into_iter()),
         Command::Doctor => pretty(&actions::doctor())?,
-        Command::ListX86Sim { include_firmware } => pretty(&x86sim::list_phones(false, None, include_firmware)?)?,
+        Command::ListX86Sim(inventory) => inventory.print()?,
         Command::CheckX86Sim => pretty(&x86sim::check_host()?)?,
         Command::InspectX86Sim(path) => pretty(&x86sim::inspect_build(&path)?)?,
         Command::CheckVphone(path) => pretty(&vphone_check::check_host(path.as_deref()))?,
@@ -127,13 +158,13 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         Command::Help => println!(
             concat!(
                 "mobile-runner [studio | mcp [--studio | --join] | doctor | ",
-                "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | list-x86sim [--firmware] | ",
+                "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | {} | ",
                 "check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | ",
                 "setup ios --use LINUX_ENGINE_DIR | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | ",
                 "setup x86sim --use LINUX_PATH --optimized | ",
                 "{} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]"
             ),
-            build_ios::USAGE
+            Inventory::USAGE, build_ios::USAGE
         ),
     }
     Ok(())
@@ -243,18 +274,48 @@ mod tests {
     }
 
     #[test]
-    fn firmware_discovery_is_explicit() {
-        for (args, include_firmware) in [
-            (&["list-x86sim"][..], false),
-            (&["list-x86sim", "--firmware"][..], true),
+    fn inventory_reads_only_the_requested_x86sim_details() {
+        for (args, live, include_firmware) in [
+            (&["list-x86sim"][..], false, false),
+            (&["list-x86sim", "--firmware"][..], false, true),
+            (&["list-x86sim", "--live"][..], true, false),
+            (&["list-x86sim", "--firmware", "--live"][..], true, true),
         ] {
             assert_eq!(
                 parse(args).unwrap(),
-                Command::ListX86Sim { include_firmware }
+                Command::ListX86Sim(Inventory {
+                    live,
+                    include_firmware,
+                    ..Inventory::default()
+                })
             );
         }
-        assert!(parse(&["list-x86sim", "--firmware", "fetch"]).is_err());
-        assert!(parse(&["list-x86sim", "--unknown"]).is_err());
+        let args = [
+            "list-x86sim",
+            "--cache-for",
+            "Test λ",
+            "--live",
+            "--cache-for",
+            "東京",
+        ];
+        assert_eq!(
+            parse(&args).unwrap(),
+            Command::ListX86Sim(Inventory {
+                live: true,
+                include_firmware: false,
+                cache_for: vec!["Test λ".into(), "東京".into()],
+            })
+        );
+        for args in [
+            &["list-x86sim", "--firmware", "fetch"][..],
+            &["list-x86sim", "--firmware", "--firmware"],
+            &["list-x86sim", "--live", "--live"],
+            &["list-x86sim", "--unknown"],
+            &["list-x86sim", "--cache-for"],
+            &["list-x86sim", "--cache-for", "--live"],
+        ] {
+            assert!(parse(args).is_err());
+        }
     }
 
     #[test]

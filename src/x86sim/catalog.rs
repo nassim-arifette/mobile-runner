@@ -17,6 +17,9 @@ pub fn list_phones(
     cache_for: Option<&[String]>,
     include_firmware: bool,
 ) -> Result<Value> {
+    if let Some(names) = cache_for {
+        code::validate(names)?;
+    }
     // Keep ordinary discovery fast. A farm asks for fresh state explicitly,
     // then checks it again under the exclusive lock when the device starts.
     let mut inventory = mcp::query(|client| {

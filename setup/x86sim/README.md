@@ -156,6 +156,30 @@ test devices sharing that cache, then run `xsim aot --device mr-template
 maintain` and check status again. A maintenance pass can change the
 image, so keep it outside timed comparisons.
 
+### Checking a custom translation cache
+
+The regular device catalog needs no translation scan. Request one
+explicitly with `list_x86sim.cache_for` or the CLI. The staged 0.22.0
+and 0.22.1 launchers resolve the cache for each selected profile
+using its boot configuration. This matters when a dedicated launcher
+sets `X86SIM_A64_JITCACHE_DIR` in the file selected by `X86SIM_CONFIG`.
+An override supplied only in the calling terminal can be dropped
+before the guest starts. Keep a separate cache per runtime build.
+
+Verify the image on an offline test profile with the same configuration.
+For example, set `jc` to the prepared directory for that profile.
+
+```bash
+"$MOBILE_X86SIM_BIN" aot --jc "$jc" --device "QA 1" status --json
+mobile-runner list-x86sim --live --cache-for "QA 1" --cache-for "QA 2"
+```
+
+Compare `image_mb` with `code_mib`. With a partial image some chunks
+may be missing. A group can have matching code even when none of the
+profiles has full coverage. A stock launcher can report the default
+runtime directory instead of the configured one. Recheck the selected
+files before concluding that the image is absent.
+
 ### Check apparent memory failures in Home Screen web apps
 
 On 0.22.0, if creating one 64 KiB WebAssembly memory page fails in a

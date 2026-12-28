@@ -495,6 +495,14 @@ Choose a model to see the build, download size and prepared size. **Download fir
 
 [Upstream documents the limitations](https://github.com/x86sim/x86sim/blob/v0.22.1/docs/RETAIL.md). Some actions are unavailable. [First boot on iPhone and iPad can require 16–19 GB of RAM](https://github.com/x86sim/x86sim/releases/tag/v0.22.1). Check the memory available inside Linux or WSL first. Use simulator profiles for device farms. The offline capacity planner assumes simulator profiles and checks the actual device kind under lock at launch.
 
+Use `mobile-runner list-x86sim --live` to check power state, pairing and clone support before a group start. To compare the prepared code for specific profiles, repeat `--cache-for` with their exact names.
+
+```sh
+mobile-runner list-x86sim --live --cache-for "QA 1" --cache-for "QA 2"
+```
+
+The [code groups](MCP-IMPROVEMENTS.md) describe reusable translations. Measure a running group to check how many pages it actually shares. For a [custom cache](../setup/x86sim/README.md#checking-a-custom-translation-cache), use the same launcher and configuration as the group.
+
 Use `mobile-runner list-x86sim --firmware` for the offered firmware IDs and sizes. Ordinary device discovery skips this disk scan. The [MCP examples](MCP-IMPROVEMENTS.md#experimental-firmware) cover discovery and creation.
 
 ### Create and run an Apple simulator

@@ -110,7 +110,7 @@ class SelectionTests(unittest.TestCase):
                 patch.object(bench.time, "sleep") as pause, \
                 patch.object(bench.time, "perf_counter", side_effect=[0, .1, 1, 1.75, 3, 3.1]), \
                 patch.object(bench, "counter_pid", side_effect=["7011", "7012"] * 2):
-            data = bench.verify_after_idle(None, self.live[:2], "adb", 101, 90)
+            data = bench.verify_after_idle(None, self.live[:2], "adb", 101, 90, input_workers=1)
         self.assertEqual((data["count_before"], data["count_after"]), (101, 102))
         self.assertEqual([p.args for p in pause.call_args_list], [(90,), (1.1,)])
         self.assertNotIn("7011", json.dumps(data))
@@ -119,6 +119,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual([c.args[1] for c in call.call_args_list], ["sessions", "run_matrix", "sessions"])
         resume = call.call_args_list[1].kwargs
         self.assertTrue(resume["preflight"])
+        self.assertEqual(resume["parallelism"], 1)
         self.assertEqual(resume["sessions"], pins)
         self.assertEqual(resume["targets"], self.names[:2])
         self.assertEqual(resume["steps"], [bench.counter(101), bench.step("tap_element", label="Count 101"),
@@ -344,12 +345,40 @@ class SelectionTests(unittest.TestCase):
         send.assert_called_once_with("local", args.variant, [self.live[2]])
         self.assertEqual(list(builds.values()), ["A", "absent", "B", "A"])
 
+    def test_limit_input_workers_without_changing_the_number_of_recipients(self):
+        chosen = self.live[:3]
+        names = self.names[:3]
+        calls = []
+
+        def run(agent, name, **request):
+            self.assertEqual(name, "run_matrix")
+            self.assertEqual(request["targets"], names)
+            calls.append(request["parallelism"])
+            return {"results": [{"target": t, "ok": True,
+                                 "snapshot": {"elements": [{"label": "Count 11"}]}} for t in names]}
+
+        with patch.object(bench, "tool", run):
+            checks = bench.exercise(None, self.live, 1, selected=chosen, input_workers=2)
+        self.assertEqual(calls, [2] * 4)
+        self.assertEqual(checks["isolated_counts"], [1, 0, 0])
+        self.assertEqual(checks["verified_per_selection"], 11)
+
+    def test_invalid_input_width_stops_before_starting_any_emulator(self):
+        for width in (-1, 0, 2.5, True, 9):
+            args = SimpleNamespace(copies=3, recipients=None, select=None, rounds=1,
+                                   compare_trim_ms=None, input_workers=width)
+            with self.subTest(width=width), patch.object(bench, "Agent") as agent, \
+                    self.assertRaisesRegex(RuntimeError, "input workers"):
+                bench.benchmark(args)
+            agent.assert_not_called()
+
     def test_one_recipient_uses_no_empty_step_filters(self):
         chosen = self.live[2:3]
 
         def run(agent, name, **request):
             self.assertEqual(name, "run_matrix")
             self.assertEqual(request["sessions"], {"copy-3": 73})
+            self.assertNotIn("parallelism", request)
             for step in request["steps"]:
                 self.assertNotEqual(step.get("only"), [])
             return {"results": [{"target": "copy-3", "ok": True,

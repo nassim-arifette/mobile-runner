@@ -368,6 +368,13 @@ runner's SHA-256 and `profile_timings` with the individual calls, median,
 per-device memory readings and overlap coverage. A null overlap is unavailable. A verified zero
 counts as a complete reading.
 
+When the host is busy, set `--input-workers 2` to limit parallel
+launches and input checks to two recipients at a time. Use 1 through
+8 workers or omit the option to use the runner's default. All selected
+devices stay live. The benchmark boots one at a time, and the upload
+uses its own worker limit. Keep the input setting fixed across timing
+comparisons.
+
 Use `--idle-seconds 90` to check the same group after a quiet interval
 of 2 to 600 seconds. This leaves the devices awake and the app in the
 foreground. It measures the pinned recipients at rest, verifies the

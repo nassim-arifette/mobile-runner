@@ -4,7 +4,7 @@ Usage: python tests/benchmark_farm.py BINARY --avd TEST_AVD --apk counter.apk
        [--reader mobile-runner-ui.apk] [--copies 6] [--rounds 5] [--variant counter-b.apk]
        [--quick-boot [--trim-after-boot]] [--check-reinstall]
        [--trim-after-warmup | --compare-trim-ms 30000]
-       [--gpu host] [--memory-mb 1024] [--idle-seconds 90]
+       [--gpu host] [--memory-mb 1024] [--idle-seconds 90] [--input-workers 2]
        [--recipients N | --select 1 3 5] [--pressure-wait-ms 15000] [--profile-samples 3]
 
 The AVD must not already contain the counter. Only disposable copies are
@@ -399,17 +399,18 @@ def trim_selected(agent, selected):
     return {"before": before, "seconds": round(time.perf_counter() - start, 4)}
 
 
-def run_checks(agent, sessions, steps):
+def run_checks(agent, sessions, steps, input_workers):
     names = list(sessions)
+    options = {} if input_workers is None else {"parallelism": input_workers}
     start = time.perf_counter()
     response = tool(agent, "run_matrix", targets=names, sessions=sessions,
-                    steps=steps, snapshot={"limit": 32}, preflight=True)
+                    steps=steps, snapshot={"limit": 32}, preflight=True, **options)
     elapsed = time.perf_counter() - start
     check_rows(response, names)
     return elapsed, response["results"]
 
 
-def verify_after_idle(agent, selected, adb, count, seconds):
+def verify_after_idle(agent, selected, adb, count, seconds, *, input_workers=None):
     """Check a quiet interval without restarting the app or changing session pins."""
     pins = {row["target"]: row["session"] for row in selected}
     processes = [counter_pid(adb, row) for row in selected]
@@ -418,7 +419,7 @@ def verify_after_idle(agent, selected, adb, count, seconds):
     resting, _, _ = fresh_group(agent, pins, previous, active=True)
     elapsed, _ = run_checks(agent, pins, [
         counter(count), step("tap_element", label=f"Count {count}"), counter(count + 1),
-    ])
+    ], input_workers)
     # A cached pre-input sample would hide the cost of the new action.
     time.sleep(1.1)
     resumed, _, _ = fresh_group(agent, pins, previous, active=True)
@@ -429,13 +430,13 @@ def verify_after_idle(agent, selected, adb, count, seconds):
 
 
 def exercise(agent, live, rounds, *, selected=None, trim_after_warmup=False,
-             compare_trim_ms=None, adb="adb", reserve=768):
+             compare_trim_ms=None, adb="adb", reserve=768, input_workers=None):
     chosen = recipients(live) if selected is None else selected
     names = [s["target"] for s in chosen]
     sessions = {s["target"]: s["session"] for s in chosen}
 
     def run(steps):
-        return run_checks(agent, sessions, steps)
+        return run_checks(agent, sessions, steps, input_workers)
 
     # Only the first guest receives the initial tap. Check every other counter.
     run([step("launch", id=PACKAGE), counter(0),
@@ -501,6 +502,9 @@ def live_recipe(targets, args):
 def benchmark(args):
     targets = [f"farm-{i + 1}" for i in range(args.copies)]
     requested = requested_recipients(targets, args.recipients, args.select)
+    workers = getattr(args, "input_workers", None)
+    require(workers is None or (type(workers) is int and 1 <= workers <= 8),
+            "Expected 1 to 8 input workers")
     idle = getattr(args, "idle_seconds", 0)
     require(type(idle) is int and (idle == 0 or 2 <= idle <= 600), "Invalid idle interval")
     if args.compare_trim_ms is not None:
@@ -513,6 +517,7 @@ def benchmark(args):
     farm = live_recipe(targets, args)
     result = {"requested": len(targets), "avd": args.avd, "quick_boot_requested": args.quick_boot,
               "requested_options": farm["devices"][targets[0]]["options"],
+              "input_workers": workers,
               "runner_sha256": file_digest(Path(BINARY))}
     with contextlib.closing(Agent("--studio", env)) as agent:
         url = agent.studio_url()
@@ -569,13 +574,15 @@ def benchmark(args):
             result["apk_sha256"] = upload["apk_sha256"]
             result["checks"] = exercise(agent, live, args.rounds, selected=selected,
                                         trim_after_warmup=args.trim_after_warmup,
-                                        compare_trim_ms=args.compare_trim_ms, adb=args.adb, reserve=args.reserve)
+                                        compare_trim_ms=args.compare_trim_ms, adb=args.adb, reserve=args.reserve,
+                                        input_workers=workers)
             result["active"] = [profile(url, s) for s in live]
             record_group(result, "measured", agent, selected, args.profile_samples)
             result["active_apps"] = check_apps(agent, live, after, True)
             final = result["checks"]["verified_per_selection"]
             if idle:
-                result["stability"] = verify_after_idle(agent, selected, args.adb, final, idle)
+                result["stability"] = verify_after_idle(agent, selected, args.adb, final, idle,
+                                                        input_workers=workers)
                 final = result["stability"]["count_after"]
                 check_apps(agent, live, after, True)
             if args.check_reinstall:
@@ -633,6 +640,8 @@ if __name__ == "__main__":
                         help="Save 1–9 readings of the selected group per stage, with fresh counters for repeats")
     parser.add_argument("--idle-seconds", type=int, default=0,
                         help="After input, idle for 2–600 s and verify one more tap per recipient (0 disables)")
+    parser.add_argument("--input-workers", type=int, choices=range(1, 9),
+                        help="Limit concurrent launch and input checks without changing farm size")
     parser.add_argument("--rounds", type=int, default=3)
     options = parser.parse_args()
     if options.trim_after_boot and not options.quick_boot:

@@ -1,4 +1,4 @@
-//! Fast compatibility check for the optional x86Sim 0.22.0 upkeep deferral.
+//! Fast compatibility check for the optional x86Sim 0.22.0 and 0.22.1 upkeep deferral.
 //! Read only the dyld identity and A64JC06 header, even for a sparse image.
 //! A partial training set can be usable. Coverage still needs a full AOT status check.
 use std::fs::File;

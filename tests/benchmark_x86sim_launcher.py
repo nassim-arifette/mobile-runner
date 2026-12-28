@@ -35,8 +35,8 @@ def prepare(root, launcher):
     version = subprocess.check_output([launcher, "--version"], env=env, cwd=root,
                                       text=True, timeout=120)
     release = version.split()[:2]
-    if release not in (["x86Sim", "0.21.0"], ["x86Sim", "0.22.0"]):
-        raise RuntimeError("Use the official 0.21.0 or 0.22.0 AppRun")
+    if release not in (["x86Sim", "0.21.0"], ["x86Sim", "0.22.0"], ["x86Sim", "0.22.1"]):
+        raise RuntimeError("Use the official 0.21.0, 0.22.0 or 0.22.1 AppRun")
     env["MOBILE_BENCH_VERSION"] = release[1]
     for i in range(1, 9):
         profile = root / "X86SIM_DATA/var" / f"device-a64-bench-{i}"

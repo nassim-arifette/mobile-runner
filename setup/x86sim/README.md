@@ -2,7 +2,7 @@
 
 Use the [mobile-runner branch](https://github.com/nassim-arifette/x86sim/tree/mobile-runner) for the launcher, `libarm64jit` and `mtlvk` changes. The fork follows upstream on its own `main` branch. See the [integration guide](../../docs/GUIDE.md#use-the-optimized-x86sim-fork) to register an existing build on Linux or WSL2. The CLI negotiates the available operations with each launcher.
 
-## Optional iOS service routing for 0.21.0 and 0.22.0
+## Optional iOS service routing for 0.21.0, 0.22.0 and 0.22.1
 
 Keep the standard launcher for comparison. On some WSL 2 hosts the iOS
 simulator can hang while looking up an IOKit service. A phone may reach
@@ -29,14 +29,16 @@ new executable. The launcher checks those paths before it offers
 firmware. A release without the helpers keeps its original restrictions.
 Run `firmware list --json` on both launchers to compare the offered IDs
 without downloading anything. The following example assumes you have
-installed 0.22.0 with Mobile Runner.
+installed 0.22.1 with Mobile Runner. The reviewed 0.22.0 and 0.22.1
+sources use the same patch. Their source digests and translation caches
+are different.
 
 ```bash
-ref=e9df69f01a9a8306bd61009e889051a80a685e6b
+ref=595a04912eb2f597894311f16fd383c72190b84a
 work=$(mktemp -d "$HOME/x86sim-test.XXXXXX")
 curl -fL "https://codeload.github.com/x86sim/x86sim/tar.gz/$ref" -o "$work/source.tgz"
 bash setup/x86sim/build.sh "$work/source.tgz" \
-  "$HOME/.local/lib/x86sim/0.22.0" "$work/build"
+  "$HOME/.local/lib/x86sim/0.22.1" "$work/build"
 export MOBILE_X86SIM_BIN="$work/build/launcher/x86sim"
 export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
 export X86SIM_MOBILE_RUNNER=1
@@ -53,7 +55,7 @@ does not change a running guest.
 
 ## A density preset for small foreground apps
 
-For a dedicated simulator group using 0.22.0, start a new Mobile Runner
+For a dedicated simulator group using 0.22.0 or 0.22.1, start a new Mobile Runner
 process with the following options. Start with one phone and an empty
 test account. The same variables can be set on the Windows process
 that starts Studio. The runner passes the preset into WSL.
@@ -116,7 +118,8 @@ after installing the apps. Avoid accounts and sensitive data in templates.
 
 ## Run cache maintenance between groups
 
-The staged 0.22.0 launcher has a separate option for a prepared group.
+The staged 0.22.0 and 0.22.1 launchers have a separate option for a
+prepared group.
 First check the shared system image with `xsim aot --device mr-template
 status --json` using your template name and the same cache as the group.
 Keep automatic upkeep for new runtimes or while collecting training data.
@@ -141,9 +144,11 @@ This avoids repeated scans of one cache by idle phones. It also skips
 the worker's resident-program inventory, cleanup and status check.
 A partial training set can still be usable. Run a full status check for
 coverage and stale chunks after a runtime or launcher change. For example,
-[the post-0.22 translator change](https://github.com/x86sim/x86sim/pull/1010)
+[the 0.22.1 translator change](https://github.com/x86sim/x86sim/pull/1010)
 uses code generation version `0x5e` and needs a fresh image. Keep the
-released 0.22.0 image with its own translator.
+0.22.0 image with its own translator. Budget time and memory for a
+new set of translations on the first 0.22.1 boot. The two versions can
+use the same installed runtime with separate test data and caches.
 
 To resume normal housekeeping on the next boot, unset
 `X86SIM_MOBILE_RUNNER_DEFER_UPKEEP`. To run maintenance manually, stop all
@@ -158,16 +163,16 @@ Home Screen web app, run the same page in Safari and check the host's
 available memory and the group's `memory.events` counters. A successful
 Safari allocation with no sign of pressure can indicate a
 [known guest limit issue](https://github.com/x86sim/x86sim/issues/1012).
-The [upstream fix](https://github.com/x86sim/x86sim/pull/1017) landed
-after the 0.22.0 release and is outside this staged patch. Recheck
-with a release that includes the fix before sizing a farm from that error.
+[Version 0.22.1](https://github.com/x86sim/x86sim/releases/tag/v0.22.1)
+includes the [guest limit fix](https://github.com/x86sim/x86sim/pull/1017).
+Recheck the page with this release before sizing a farm from that error.
 
 ## Keep one phone pausable within a shared budget
 
-The optional 0.22.0 build can place the MCP worker, helper and individual
+The optional 0.22.0 and 0.22.1 builds can place the MCP worker, helper and individual
 device scopes under the same user slice, `mobilerunner022.slice`. A pause
 then freezes one phone at a time. This mode requires user systemd, cgroup
-v2, the memory and swap controllers, and the staged **0.22.0** launcher.
+v2, the memory and swap controllers, and a staged **0.22.0** or **0.22.1** launcher.
 Keep `pool.sh` and `slice.sh` together. In a separate Linux wrapper,
 configure the isolated catalog, then run the following command.
 
@@ -184,7 +189,7 @@ its limits. Omit `MOBILE_X86SIM_POOL_CORES` for no CPU quota. Keep
 `X86SIM_IO_MAX` nonzero so x86Sim creates the device scopes. A per-device
 limit can only reduce the memory available to that device.
 
-On [x86Sim 0.22.0](https://github.com/x86sim/x86sim/releases/tag/v0.22.0),
+On [x86Sim 0.22.0](https://github.com/x86sim/x86sim/releases/tag/v0.22.0) and 0.22.1,
 a phone that remains paused for a minute can move inactive pages to
 compressed RAM. This requires zram-only swap, a kernel supporting
 `memory.reclaim` with a swappiness argument, swap permission on the phone

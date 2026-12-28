@@ -52,12 +52,12 @@ impl Features {
             exact_tap: ext["mobileRunnerExactTap"] == true,
             wave2: ext["mobileRunnerWave2"] == true,
             single_status: ext["mobileRunnerM2"] == true,
-            // Both reviewed mcp_parts/mod.rs dispatch requests by ID and lock
+            // Reviewed releases dispatch requests by ID in mcp_parts/mod.rs and lock
             // actions by device. Recheck that contract before adding releases.
             reviewed_stock: hello["serverInfo"]["name"] == "x86sim"
                 && matches!(
                     hello["serverInfo"]["version"].as_str(),
-                    Some("0.21.0" | "0.22.0")
+                    Some("0.21.0" | "0.22.0" | "0.22.1")
                 )
                 && hello["protocolVersion"] == "2025-06-18"
                 && caps["prompts"].is_object()
@@ -249,7 +249,7 @@ impl Mcp {
     pub(super) fn firmware_launcher(&self) -> Result<std::process::Command> {
         ensure!(
             self.supports_firmware(),
-            "select the official x86Sim 0.21.0 or 0.22.0 launcher for experimental firmware"
+            "select the official x86Sim 0.21.0, 0.22.0 or 0.22.1 launcher for experimental firmware"
         );
         // Use the installation that produced this client's inventory even
         // if a different launcher is registered while the panel is open.

@@ -132,7 +132,7 @@ mod tests {
             "protocolVersion":"2025-06-18",
             "capabilities":{"tools":{}, "prompts":{}, "resources":{}},
         });
-        for version in ["0.21.0", "0.22.0"] {
+        for version in ["0.21.0", "0.22.0", "0.22.1"] {
             let mut release = hello.clone();
             release["serverInfo"]["version"] = json!(version);
             let official = Features::from_hello(&release);
@@ -142,8 +142,8 @@ mod tests {
         for (field, value) in [
             ("/serverInfo/name", json!("other")),
             ("/serverInfo/version", json!("0.21.1")),
-            ("/serverInfo/version", json!("0.22.1")),
-            ("/serverInfo/version", json!("0.22.0-rc.1")),
+            ("/serverInfo/version", json!("0.22.2")),
+            ("/serverInfo/version", json!("0.22.1-rc.1")),
             ("/serverInfo/version", json!("0.18.0")),
             ("/protocolVersion", Value::Null),
             ("/capabilities/resources", Value::Null),

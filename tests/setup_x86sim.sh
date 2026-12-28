@@ -10,7 +10,7 @@ export HOME="$tmp/home with spaces" MOBILE_X86SIM_PRINT_PATH=1
 export X86SIM_DATA="$tmp/data" X86SIM_CACHE="$tmp/cache"
 export XDG_DATA_HOME="$tmp/xdg" XDG_CACHE_HOME="$tmp/xdg-cache" XDG_CONFIG_HOME="$tmp/config"
 base="$HOME/.local/lib/x86sim"
-target="$base/0.22.0"
+target="$base/0.22.1"
 
 reject() {
     local reason=$1
@@ -54,12 +54,14 @@ SCRIPT
 printf '#!/bin/sh\necho stock\n' > "$app/tools/launcher/target/release/x86sim"
 printf '#!/bin/sh\necho "staged $1"\n' > "$tmp/custom"
 chmod 700 "$app/AppRun" "$app/tools/launcher/target/release/x86sim" "$tmp/custom"
-for version in 0.16.0 0.21.0 0.22.0; do
-    test -s "$compat/mobile-runner-$version.patch"
+for version in 0.16.0 0.21.0 0.22.0 0.22.1; do
+    profile=$version
+    if [[ $version == 0.22.1 ]]; then profile=0.22.0; fi
+    test -s "$compat/mobile-runner-$profile.patch"
     echo "$version" > "$app/usr/share/x86sim/VERSION"
     dest="$tmp/alternative $version"
     helpers="$app/usr/share/x86sim/bin"
-    if [[ $version == 0.22.0 ]]; then
+    if [[ $profile == 0.22.0 ]]; then
         mkdir -p "$helpers/guest" "$helpers/guest-mac" "$helpers/gpu"
         for name in ikernel fwprep; do
             printf '#!/bin/sh\nexit 0\n' > "$helpers/$name"
@@ -74,7 +76,7 @@ for version in 0.16.0 0.21.0 0.22.0; do
     test "$("$dest/x86sim" 'two words')" = 'staged two words'
     test "$(readlink "$dest/usr")" = "$(realpath "$app/usr")"
     test "$("$app/AppRun")" = stock
-    if [[ $version == 0.22.0 ]]; then
+    if [[ $profile == 0.22.0 ]]; then
         # The launcher checks its own directory before offering firmware.
         for name in ikernel fwprep guest guest-mac gpu; do
             [[ -L "$dest/bin/$name" && "$dest/bin/$name" -ef "$helpers/$name" ]]
@@ -147,24 +149,29 @@ chmod 700 "$tmp/commands/"*
     for value in --user --scope --collect MemoryHigh=2048M MemoryMax=2304M MemorySwapMax=0M CPUQuota=400% "$backend"; do
         grep -Fxq -- "$value" "$HOME/parameters"
     done
-    # Only the staged 0.22.0 build can route sibling guest scopes
+    # Only reviewed, patched builds can route sibling guest scopes
     # without changing caps on the upstream user slice.
     unset X86SIM_MEM_HIGH
     if "${session[@]}" --scopes 1792 2064 4608 "$backend" mcp 2>"$tmp/error"; then exit 1; fi
     grep -q 'staged Mobile Runner' "$tmp/error"
-    echo 0.22.0 > "$app/usr/share/x86sim/VERSION"
-    managed="$tmp/alternative 0.22.0/x86sim"
-    if "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
-    printf '# mobilerunner022.slice\n' >> "$tmp/alternative 0.22.0/bin/x86sim"
-    test "$("${session[@]}" --scopes 1792 2064 4608 "$managed" version)" = 'staged version'
-    if X86SIM_IO_MAX=0 "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
-    grep -q 'nonzero X86SIM_IO_MAX' "$tmp/error"
-    # A fake systemd-run leaves the process outside its declared scope.
-    # It must refuse to apply any limits or start a guest.
-    if "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
-    grep -q 'dedicated Mobile Runner cgroup' "$tmp/error"
-    for value in --slice=mobilerunner022.slice 1792 2064 4608 4 "$managed"; do
-        grep -Fxq -- "$value" "$HOME/parameters"
+    for version in 0.22.0 0.22.1; do
+        echo "$version" > "$app/usr/share/x86sim/VERSION"
+        managed="$tmp/alternative $version/x86sim"
+        if "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
+        printf '# mobilerunner022.slice\n' >> "$tmp/alternative $version/bin/x86sim"
+        test "$("${session[@]}" --scopes 1792 2064 4608 "$managed" version)" = 'staged version'
+        if X86SIM_IO_MAX=0 "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
+        grep -q 'nonzero X86SIM_IO_MAX' "$tmp/error"
+        # A fake systemd-run leaves the process outside its declared scope.
+        # It must refuse to apply any limits or start a guest.
+        if "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
+        grep -q 'dedicated Mobile Runner cgroup' "$tmp/error"
+        for value in --slice=mobilerunner022.slice 1792 2064 4608 4 "$managed"; do
+            grep -Fxq -- "$value" "$HOME/parameters"
+        done
+        echo 0.22.2 > "$app/usr/share/x86sim/VERSION"
+        if "${session[@]}" --scopes 1792 2064 4608 "$managed" version 2>"$tmp/error"; then exit 1; fi
+        grep -q 'staged Mobile Runner' "$tmp/error"
     done
 )
 
@@ -192,7 +199,7 @@ python3 -I - "$tmp/mcp.jsonl" <<'PY'
 import json, sys
 with open(sys.argv[1]) as log:
     replies = {r["id"]: r["result"] for r in map(json.loads, log) if "id" in r}
-assert replies[1]["serverInfo"] == {"name": "x86sim", "version": "0.22.0"}
+assert replies[1]["serverInfo"] == {"name": "x86sim", "version": "0.22.1"}
 assert {"prompts", "resources", "tools"} <= replies[1]["capabilities"].keys()
 tools = {t["name"]: t["inputSchema"]["properties"] for t in replies[3]["tools"]}
 assert {"sim_devices", "sim_pairs", "phones_list", "sim_pause", "sim_resume", "sim_clone", "screenshot", "app_install", "aot_status"} <= tools.keys()

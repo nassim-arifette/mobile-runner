@@ -121,11 +121,11 @@ class OfflineCache(unittest.TestCase):
                 cache.profile("launcher", self.phone, self.root / "jc-24C63")
 
     def test_only_reviewed_releases_can_plan_a_trained_cache(self):
-        for version in ("0.22.0", "0.22.1", "0.22.0-dev"):
+        for version in ("0.22.0", "0.22.1", "0.22.2", "0.22.1-dev"):
             target = self.root / ("plan-" + version)
             replies = ["x86Sim " + version + " (Darling)", json.dumps({"phones": [self.row]}), json.dumps(plan())]
             with self.subTest(version=version), patch.object(cache.subprocess, "check_output", side_effect=replies) as run:
-                if version == "0.22.0":
+                if version in ("0.22.0", "0.22.1"):
                     self.assertFalse(cache.measure("launcher", self.phone, self.source, target, False)["built"])
                 else:
                     with self.assertRaises(ValueError):

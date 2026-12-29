@@ -20,6 +20,20 @@ mod router;
 use router::{Packet, Router, MAX_IN_FLIGHT};
 
 const MAX_REQUEST: usize = 128 * 1024;
+
+/// Ctrl-C in a terminal goes to all processes of its foreground group. Give
+/// the simulator server a group of its own. It must outlive that moment to
+/// stop the devices, which run apart from it and would stay on.
+fn survive_ctrl_c(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        command,
+        windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP,
+    );
+}
+
 #[cfg(windows)]
 pub fn wsl(distro: Option<&str>) -> Result<Command> {
     let mut cmd = Command::new("wsl.exe");
@@ -136,6 +150,7 @@ impl Connection {
     }
 
     fn spawn(mut command: Command) -> Result<Arc<Self>> {
+        survive_ctrl_c(&mut command);
         let mut child = OwnedChild::from_child(
             command
                 .stdin(Stdio::piped())

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1512,6 +1513,15 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop", target="phone", session=row["session"])
         self.assertEqual(self.value("sessions"), [])
         self.assertTrue(self.farm(devices, [], plan_only=True)["ok"])
+
+    def test_ctrl_c_in_a_terminal_stops_the_phones(self):
+        # A terminal signals the whole group, so a launcher in it would die first.
+        env = dict(HOME=str(self.root), MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
+        with contextlib.closing(Agent("--studio", env, start_new_session=True)) as agent:
+            self.assertNotIn("isError", agent.tool("start_ios", target="phone", x86sim="qa"))
+            os.killpg(agent.proc.pid, signal.SIGINT)
+            self.assertEqual(agent.proc.wait(timeout=10), 130)
+        self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_st")], ["sim_start", "sim_stop"])
 
     def test_pair_and_matrix(self):
         pair = self.value("start_pair", avd="Template", ios={"x86sim": "qa"})

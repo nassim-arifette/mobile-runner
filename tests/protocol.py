@@ -67,7 +67,7 @@ class Remote(BaseHTTPRequestHandler):
 
 
 class Agent:
-    def __init__(self, mode, env, real_home=False):
+    def __init__(self, mode, env, real_home=False, **popen):
         """Starts `mobile-runner mcp <mode>` with `env` added to this environment.
 
         A Studio owner (`--studio`) gets a new temporary runner home, removed by
@@ -82,7 +82,7 @@ class Agent:
             env = {**env, "MOBILE_RUNNER_HOME": self.home}
         self.proc = subprocess.Popen([BINARY, "mcp", mode], env={**os.environ, **env},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, encoding="utf-8")
+                                     stderr=subprocess.PIPE, encoding="utf-8", **popen)
         self.seq = 0
         self.link_file = None
 

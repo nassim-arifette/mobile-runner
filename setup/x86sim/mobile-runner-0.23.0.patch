@@ -1,0 +1,200 @@
+--- a/tools/launcher/core/src/mksimdevice.rs
++++ b/tools/launcher/core/src/mksimdevice.rs
+@@ -1090,6 +1090,11 @@
+         crate::applesim::Hid::None(_) => {}
+     }
+ 
++    // Apply this before deriving the launchd and application environments.
++    if platform == Platform::Ios && env.is("X86SIM_MOBILE_RUNNER", "1") {
++        sim.put("IOS_SIMULATOR_IOKITSIMD", "1".into());
++    }
++
+     // HOME, CFFIXED_USER_HOME and TMPDIR only as defaults, as CoreSimulator: an app's own (its container) wins
+     let child_env = sim.clone().unset("HOME").unset("CFFIXED_USER_HOME").unset("TMPDIR");
+     let mut bootstrap = dict([
+--- a/tools/launcher/core/src/limits.rs
++++ b/tools/launcher/core/src/limits.rs
+@@ -533,10 +533,44 @@
+     (meminfo_mb("SwapFree"), meminfo_mb("SwapTotal"))
+ }
+ 
++// The Mobile Runner wrapper owns this slice's aggregate limits. Each phone
++// keeps its own scope, so a pause only freezes that phone.
++pub(crate) fn managed_pool() -> bool {
++    std::env::var("X86SIM_MOBILE_RUNNER_POOL").as_deref() == Ok("1")
++}
++
++pub(crate) fn device_slice() -> &'static str {
++    if managed_pool() { "mobilerunner022.slice" } else { "x86sim.slice" }
++}
++
++// Some WSL mount namespaces show /zram0 instead of /dev/zram0. Require
++// the kernel block device, a matching active partition and zram metadata.
++// A swap file or an unrecognized entry must keep automatic paging off.
++fn wsl_zram(name: &str, kind: Option<&str>, size: Option<&str>) -> bool {
++    use std::os::unix::fs::FileTypeExt;
++    let Some(index) = name.strip_prefix("/zram") else { return false };
++    if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) || kind != Some("partition") || !managed_pool() {
++        return false;
++    }
++    let Some(kib) = size.and_then(|s| s.parse::<u64>().ok()) else { return false };
++    let sys = std::path::PathBuf::from(format!("/sys/block/zram{index}"));
++    std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| s.contains("WSL2"))
++        && matches!(std::path::Path::new(name).try_exists(), Ok(false))
++        && std::fs::metadata(format!("/dev/zram{index}")).is_ok_and(|s| s.file_type().is_block_device())
++        && sys.join("mm_stat").is_file()
++        && std::fs::read_to_string(sys.join("disksize")).ok().and_then(|s| s.trim().parse::<u64>().ok())
++            .is_some_and(|bytes| kib > 0 && kib.checked_add(4).and_then(|k| k.checked_mul(1024)) == Some(bytes))
++}
++
+ /// Active swap devices from /proc/swaps: (name, is zram)
+ pub fn swaps() -> Vec<(String, bool)> {
+     let s = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
+-    s.lines().skip(1).filter_map(|l| l.split_whitespace().next()).map(|n| (n.to_string(), n.starts_with("/dev/zram"))).collect()
++    s.lines().skip(1).filter_map(|line| {
++        let mut fields = line.split_whitespace();
++        let name = fields.next()?;
++        let zram = name.starts_with("/dev/zram") || wsl_zram(name, fields.next(), fields.next());
++        Some((name.to_owned(), zram))
++    }).collect()
+ }
+ 
+ /// A setting that says off
+@@ -690,7 +724,7 @@
+ }
+ 
+ fn slice_status_now() -> Slice {
+-    let out = crate::devlife::output_within(Command::new("systemctl").args(["--user", "show", "x86sim.slice", "-p", "MemoryCurrent", "-p", "MemoryMax"]), std::time::Duration::from_secs(5));
++    let out = crate::devlife::output_within(Command::new("systemctl").args(["--user", "show", device_slice(), "-p", "MemoryCurrent", "-p", "MemoryMax"]), std::time::Duration::from_secs(5));
+     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+     let num = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')?.parse().ok());
+     Slice { memory_current: num("MemoryCurrent"), memory_max: num("MemoryMax") }
+@@ -776,7 +810,7 @@
+         writeln!(f, "memory     {:.1} GB available / boot needs {floor}", u.mem_available_mb as f64 / 1024.0)?;
+         writeln!(f, "load       {:.1} / boot needs under {} ({} CPUs)", u.load1, or(l.max_load.to_string(), "no limit"), u.nproc)?;
+         let cur = u.slice.memory_current.filter(|c| *c > 0).map_or("-".into(), |c| format!("{:.1} GB", c as f64 / (1u64 << 30) as f64));
+-        writeln!(f, "all devs   {cur} used / {} (x86sim.slice)", or(l.total_mem_max.clone(), "no cap"))?;
++        writeln!(f, "all devs   {cur} used / {} ({})", or(l.total_mem_max.clone(), "no cap"), device_slice())?;
+         writeln!(f, "swap       devices {} (X86SIM_DEVICE_SWAP {})", if l.device_swap { "may swap" } else { "do not swap" }, l.device_swap_why)?;
+         for h in &u.gpu_helpers {
+             let x = &h.indices;
+--- a/tools/launcher/core/src/oom.rs
++++ b/tools/launcher/core/src/oom.rs
+@@ -36,7 +36,7 @@
+ pub(crate) fn cgroup_dir(unit: &str) -> std::path::PathBuf {
+     // SAFETY: plain libc call.
+     let uid = unsafe { libc::getuid() };
+-    format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/x86sim.slice/{unit}").into()
++    format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/{}/{unit}", crate::limits::device_slice()).into()
+ }
+ 
+ /// #308: a phone's scope (`.../x86sim.slice/x86sim-N.scope`) from a process's cgroup (boot::proc::Proc::cgroup), its
+--- a/tools/launcher/core/src/boot/container.rs
++++ b/tools/launcher/core/src/boot/container.rs
+@@ -146,6 +146,9 @@
+     }
+     let swap = if crate::limits::device_swap(&var("X86SIM_DEVICE_SWAP")).0 { "infinity" } else { "0" };
+     let ctl = |props: &[String]| {
++        if crate::limits::managed_pool() {
++            return;
++        }
+         let _ = Command::new("systemctl").args(["--user", "set-property", "--runtime", "x86sim.slice"]).args(props).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success());
+     };
+     let total = var("X86SIM_TOTAL_MEM_MAX");
+@@ -158,7 +161,7 @@
+     let iops = io_iops(var);
+     let weight = Some(var("X86SIM_CPU_WEIGHT")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40".into());
+     let mut c = Command::new("systemd-run");
+-    c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={unit}"), "--slice=x86sim.slice", "-p", "Delegate=yes"]);
++    c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={unit}"), &format!("--slice={}", crate::limits::device_slice()), "-p", "Delegate=yes"]);
+     let mut p = |kv: String| {
+         c.args(["-p", &kv]);
+     };
+--- a/tools/launcher/core/src/boot/mtlvk.rs
++++ b/tools/launcher/core/src/boot/mtlvk.rs
+@@ -200,7 +200,7 @@
+     let log = std::fs::OpenOptions::new().create(true).write(true).append(append_log).truncate(!append_log).open(with(base, "log")).ok()?;
+     let mut cmd = if in_scope {
+         let mut c = Command::new("systemd-run");
+-        c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={}", unit(base)), "--slice=x86sim.slice"]);
++        c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={}", unit(base)), &format!("--slice={}", crate::limits::device_slice())]);
+         for p in MEMORY_CAP {
+             c.args(["-p", p]);
+         }
+--- a/tools/launcher/core/src/boot/mod.rs
++++ b/tools/launcher/core/src/boot/mod.rs
+@@ -32,6 +32,7 @@
+ pub mod jobs;
+ pub mod mtlvk;
+ pub mod prep;
++mod prepared;
+ pub mod proc;
+ 
+ use crate::exit::fail;
+@@ -636,6 +637,23 @@
+     keep: bool,
+ }
+ 
++// The generated file name includes placement, host CPU features, flags and
++// the installed translator's codegen. Old images can coexist in this directory.
++fn prepared_image(jc: &Path, runtime: &Path) -> bool {
++    use crate::{dyldcache, key};
++    let facts = key::translator_facts();
++    if facts.key_scheme != Some(key::KEY_SCHEME) || facts.codegen.is_none() {
++        return false;
++    }
++    let cache = dyldcache::Cache::cache_dir(runtime).join(dyldcache::CACHE_NAME);
++    let Some(uuid) = prepared::runtime_uuid(&cache) else {
++        return false;
++    };
++    let build = key::build_id(&jc.join("placement.txt"));
++    let image = jc.join(key::image_name(&crate::hex(&uuid), build));
++    prepared::matches(&image, uuid, build)
++}
++
+ impl Boot {
+     fn metal(&self) -> bool {
+         !matches!(self.cfg.var("X86SIM_METAL").as_str(), "" | "0")
+@@ -763,7 +781,16 @@
+                 watches.push(std::thread::spawn(move || mtlvk::watch(&bin, Path::new(sock.strip_suffix(".sock").unwrap_or(&sock)), &p, &env, &log)));
+             }
+         }
+-        watches.push(self.start_upkeep(&dev, &st, &prefix, &jc));
++        // A prepared test group can maintain its shared image between
++        // runs. Even with updates off, each idle phone normally runs
++        // maintain and status after 90 s, reading the same training data.
++        let prepared = self.cfg.var("X86SIM_MOBILE_RUNNER_DEFER_UPKEEP") == "1"
++            && self.cfg.var("X86SIM_AOT_AUTOUPDATE") == "0"
++            && self.cfg.var("X86SIM_APP_AOT") == "0"
++            && prepared_image(&jc, &self.runtime);
++        if !prepared {
++            watches.push(self.start_upkeep(&dev, &st, &prefix, &jc));
++        }
+         if prefetch {
+             watches.push(self.prefetch_record(&st, &dev, &jc));
+         }
+--- a/tools/launcher/core/src/bin/mcp_parts/mod.rs
++++ b/tools/launcher/core/src/bin/mcp_parts/mod.rs
+@@ -969,9 +969,20 @@
+             };
+         }
+         "aot_status" => {
+-            // the phone's iOS version decides the image and its cache dir
+             let rt = sim::device_runtime(&device);
+-            let p = aot::Paths::new(&sim::jc_for(&rt));
++            // A simulator boot drops the caller's cache and runtime overrides,
++            // then sources the dedicated launcher configuration for this device.
++            // Match that choice without touching this shared MCP process's env.
++            let mut env: std::collections::HashMap<_, _> = std::env::vars().collect();
++            env.remove("A64_RUNTIME");
++            env.remove("X86SIM_A64_JITCACHE_DIR");
++            env.insert("A64_DEVICE".into(), device.to_string_lossy().into_owned());
++            let settings = x86sim_core::config::source(Some(&env), &[])?;
++            let jc = settings.all.get("X86SIM_A64_JITCACHE_DIR")
++                .filter(|s| !s.is_empty())
++                .map(std::path::PathBuf::from)
++                .unwrap_or_else(|| sim::jc_for(&rt));
++            let p = aot::Paths::new(&jc);
+             let mut cfg = p.load_config();
+             cfg.runtime_root = rt;
+             cfg.device = Some(device.clone());

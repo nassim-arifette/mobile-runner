@@ -57,7 +57,7 @@ impl Features {
             reviewed_stock: hello["serverInfo"]["name"] == "x86sim"
                 && matches!(
                     hello["serverInfo"]["version"].as_str(),
-                    Some("0.21.0" | "0.22.0" | "0.22.1")
+                    Some("0.21.0" | "0.22.0" | "0.22.1" | "0.23.0")
                 )
                 && hello["protocolVersion"] == "2025-06-18"
                 && caps["prompts"].is_object()
@@ -249,7 +249,7 @@ impl Mcp {
     pub(super) fn firmware_launcher(&self) -> Result<std::process::Command> {
         ensure!(
             self.supports_firmware(),
-            "select the official x86Sim 0.21.0, 0.22.0 or 0.22.1 launcher for experimental firmware"
+            "select the official x86Sim 0.21.0, 0.22.0, 0.22.1 or 0.23.0 launcher for experimental firmware"
         );
         // Use the installation that produced this client's inventory even
         // if a different launcher is registered while the panel is open.

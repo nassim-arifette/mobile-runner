@@ -67,14 +67,14 @@ SCRIPT
 printf '#!/bin/sh\necho stock\n' > "$app/tools/launcher/target/release/x86sim"
 printf '#!/bin/sh\necho "staged $1"\n' > "$tmp/custom"
 chmod 700 "$app/AppRun" "$app/tools/launcher/target/release/x86sim" "$tmp/custom"
-for version in 0.16.0 0.21.0 0.22.0 0.22.1; do
+for version in 0.16.0 0.21.0 0.22.0 0.22.1 0.23.0; do
     profile=$version
     if [[ $version == 0.22.1 ]]; then profile=0.22.0; fi
     test -s "$compat/mobile-runner-$profile.patch"
     echo "$version" > "$app/usr/share/x86sim/VERSION"
     dest="$tmp/alternative $version"
     helpers="$app/usr/share/x86sim/bin"
-    if [[ $profile == 0.22.0 ]]; then
+    if [[ $profile == 0.2[23].0 ]]; then
         mkdir -p "$helpers/guest" "$helpers/guest-mac" "$helpers/gpu"
         for name in ikernel fwprep; do
             printf '#!/bin/sh\nexit 0\n' > "$helpers/$name"
@@ -89,7 +89,7 @@ for version in 0.16.0 0.21.0 0.22.0 0.22.1; do
     test "$("$dest/x86sim" 'two words')" = 'staged two words'
     test "$(readlink "$dest/usr")" = "$(realpath "$app/usr")"
     test "$("$app/AppRun")" = stock
-    if [[ $profile == 0.22.0 ]]; then
+    if [[ $profile == 0.2[23].0 ]]; then
         # The launcher checks its own directory before offering firmware.
         for name in ikernel fwprep guest guest-mac gpu; do
             [[ -L "$dest/bin/$name" && "$dest/bin/$name" -ef "$helpers/$name" ]]
@@ -167,7 +167,7 @@ chmod 700 "$tmp/commands/"*
     unset X86SIM_MEM_HIGH
     if "${session[@]}" --scopes 1792 2064 4608 "$backend" mcp 2>"$tmp/error"; then exit 1; fi
     grep -q 'staged Mobile Runner' "$tmp/error"
-    for version in 0.22.0 0.22.1; do
+    for version in 0.22.0 0.22.1 0.23.0; do
         echo "$version" > "$app/usr/share/x86sim/VERSION"
         managed="$tmp/alternative $version/x86sim"
         if "${session[@]}" --scopes 1792 2064 4608 "$managed" mcp 2>"$tmp/error"; then exit 1; fi
@@ -182,9 +182,11 @@ chmod 700 "$tmp/commands/"*
         for value in --slice=mobilerunner022.slice 1792 2064 4608 4 "$managed"; do
             grep -Fxq -- "$value" "$HOME/parameters"
         done
-        echo 0.22.2 > "$app/usr/share/x86sim/VERSION"
-        if "${session[@]}" --scopes 1792 2064 4608 "$managed" version 2>"$tmp/error"; then exit 1; fi
-        grep -q 'staged Mobile Runner' "$tmp/error"
+        for other in 0.22.2 0.23.1 10.22.0; do
+            echo "$other" > "$app/usr/share/x86sim/VERSION"
+            if "${session[@]}" --scopes 1792 2064 4608 "$managed" version 2>"$tmp/error"; then exit 1; fi
+            grep -q 'staged Mobile Runner' "$tmp/error"
+        done
     done
 )
 

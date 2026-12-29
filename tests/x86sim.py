@@ -2,7 +2,7 @@
 """Exercise mobile-runner mcp against a local x86Sim stdio fixture on Linux.
 
 python3 tests/x86sim.py PATH_TO_BINARY
-Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0, v0.22.0 and v0.22.1, docs/JSON.md and mcp_parts/mod.rs.
+Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0, v0.22.0, v0.22.1 and v0.23.0, docs/JSON.md and mcp_parts/mod.rs.
 """
 import contextlib
 import hashlib
@@ -530,7 +530,7 @@ class X86SimTest(unittest.TestCase):
                 self.assertFalse((self.root / "calls.jsonl").exists())
 
     def test_live_inventory_cli_checks_profiles_without_booting_them(self):
-        (self.root / "stock-022").write_text("0.22.1")
+        (self.root / "stock-022").write_text("0.23.0")
         env = dict(os.environ, HOME=str(self.root), MOBILE_RUNNER_HOME=str(self.root),
                    MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
         result = subprocess.run([BINARY, "list-x86sim", "--cache-for", "qa", "--live", "--firmware"],
@@ -568,6 +568,9 @@ class X86SimTest(unittest.TestCase):
 
     def test_reviewed_0221_inventory_supports_copy_and_firmware_without_a_boot(self):
         self.check_stock_inventory("0.22.1")
+
+    def test_reviewed_023_inventory_supports_copy_and_firmware_without_a_boot(self):
+        self.check_stock_inventory("0.23.0")
 
     def check_stock_inventory(self, version):
         (self.root / "stock-022").write_text(version)

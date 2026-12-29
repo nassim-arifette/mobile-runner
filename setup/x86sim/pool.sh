@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # By default, wrap only low-memory MCP sessions in a single scope.
-# --scopes uses the patched 0.22.0 or 0.22.1 launcher for independently pausable
-# devices and places every MCP process under the same slice.
+# --scopes uses the patched 0.22.0, 0.22.1 or 0.23.0 launcher for independently
+# pausable devices and places every MCP process under the same slice.
 set -euo pipefail
 scopes=0
 if [[ ${1-} == --scopes ]]; then scopes=1; shift; fi
@@ -18,9 +18,10 @@ fi
 if (( scopes )); then
     dir=${launcher%/*}
     if [[ ${launcher##*/} != x86sim || ! -x $dir/bin/x86sim ||
-          ! -r $dir/usr/share/x86sim/VERSION || $(<"$dir/usr/share/x86sim/VERSION") != 0.22.[01] ]] ||
+          ! -r $dir/usr/share/x86sim/VERSION ||
+          ! $(<"$dir/usr/share/x86sim/VERSION") =~ ^0\.(22\.[01]|23\.0)$ ]] ||
        ! LC_ALL=C grep -aFq 'mobilerunner022.slice' "$dir/bin/x86sim"; then
-        echo "Use the staged Mobile Runner 0.22.0 or 0.22.1 launcher for separate scopes" >&2
+        echo "Use the staged Mobile Runner 0.22.0, 0.22.1 or 0.23.0 launcher for separate scopes" >&2
         exit 2
     fi
     export X86SIM_MOBILE_RUNNER_POOL=1

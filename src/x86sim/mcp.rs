@@ -305,6 +305,11 @@ impl Mcp {
         self.phones(left, false).map(inventory::Snapshot::new)
     }
 
+    /// Boot checks return at once, yet still cover every phone on the host.
+    pub(super) fn surveys_at_once(&self) -> bool {
+        self.features.light_status && !self.features.single_status
+    }
+
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {
         // Only a launcher that announces it understands sample_cpu. Stock ones
         // reject unknown arguments. Keep CPU sampling for Studio's stats panel.

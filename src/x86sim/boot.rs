@@ -15,13 +15,16 @@ const START_TIMEOUT: Duration = Duration::from_secs(240);
 const REGISTRATION_GRACE: Duration = Duration::from_secs(10);
 // Preserve quick readiness for warm phones. Long cold starts should not
 // spend hundreds of host surveys waiting for SpringBoard.
-fn poll_delay(elapsed: Duration) -> Duration {
-    Duration::from_millis(match elapsed.as_secs() {
+fn poll_delay(elapsed: Duration, instant_survey: bool) -> Duration {
+    let ms = match elapsed.as_secs() {
         0..=1 => 100,
         2..=9 => 250,
         10..=59 => 500,
         _ => 1000,
-    })
+    };
+    // Every survey also asks each open phone whether its input answers. The
+    // stock launcher's CPU sample keeps them apart. Without it, wait longer.
+    Duration::from_millis(if instant_survey { ms.max(500) } else { ms })
 }
 
 fn boot_timeout(value: Option<&str>) -> Result<Duration> {
@@ -367,8 +370,12 @@ impl X86Sim {
                 }
                 Next::Wait => {}
             }
+            // A phone that already ran or was paused can be ready at any moment.
+            // One started here needs seconds.
+            let survey = self.started.is_some() && self.client.surveys_at_once();
             thread::sleep(
-                poll_delay(began.elapsed()).min(deadline.saturating_duration_since(Instant::now())),
+                poll_delay(began.elapsed(), survey)
+                    .min(deadline.saturating_duration_since(Instant::now())),
             );
         }
     }
@@ -521,19 +528,16 @@ mod tests {
 
     #[test]
     fn cold_start_polling_backs_off_but_stays_responsive() {
-        assert_eq!(poll_delay(Duration::ZERO), Duration::from_millis(100));
-        assert_eq!(
-            poll_delay(Duration::from_secs(3)),
-            Duration::from_millis(250)
-        );
-        assert_eq!(
-            poll_delay(Duration::from_secs(20)),
-            Duration::from_millis(500)
-        );
-        assert_eq!(
-            poll_delay(Duration::from_secs(1800)),
-            Duration::from_secs(1)
-        );
+        for (elapsed, single, survey) in [
+            (0, 100, 500),
+            (3, 250, 500),
+            (20, 500, 500),
+            (1800, 1000, 1000),
+        ] {
+            let elapsed = Duration::from_secs(elapsed);
+            assert_eq!(poll_delay(elapsed, false), Duration::from_millis(single));
+            assert_eq!(poll_delay(elapsed, true), Duration::from_millis(survey));
+        }
     }
 
     #[test]

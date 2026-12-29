@@ -992,23 +992,25 @@ profiles. A proxy between Mobile Runner and the launcher then reported each
 started phone as ready after a fixed time. The table shows one live group of
 three phones per row, started one after the other.
 
-| Simulated boot | Other processes | Stock total | Patched total | Saved per phone | Launcher CPU per phone |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 7.9 s | about 100 | 29.59 s | 24.50 s | 1.7 s | not measured |
-| 8.5 s | about 100 | 29.64 s | 26.03 s | 1.2 s | not measured |
-| 9.1 s | about 100 | 33.45 s | 27.73 s | 1.9 s | not measured |
-| 8.5 s | about 2,600 | 31.29 s | 26.46 s | 1.6 s | 0.47 → 1.27 s |
+| Simulated boot | Host processes | Stock total | Patched total | Saved per phone | Status reads per phone | Launcher CPU per phone |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7.9 s | about 100 | 29.64 s | 24.43 s | 1.7 s | 8 → 16 | 0.05 → 0.07 s |
+| 8.5 s | about 100 | 29.63 s | 26.97 s | 0.9 s | 8 → 18 | 0.05 → 0.07 s |
+| 9.1 s | about 100 | 33.46 s | 28.59 s | 1.6 s | 9 → 19 | 0.06 → 0.08 s |
+| 8.5 s | about 2,600 | 30.85 s | 26.66 s | 1.4 s | 8 → 17 | 0.45 → 0.50 s |
 
 The first three pairs ran side by side, the last pair one after the other.
 In those three pairs a start took 1.4 to 2.0 s longer than the simulated
-boot on the stock launcher and 0.1 to 0.3 s longer on the patched one. The
+boot on the stock launcher and 0.2 to 0.5 s longer on the patched one. The
 saving does not grow with the boot time, so it matters most for fast starts
 and long groups.
 
-The patched launcher answers more often, about 36 to 43 times per phone
-instead of 8 or 9. Each answer reads the host's process list: 15 ms with 88
-processes, 39 ms with 2,589 and 61 ms with 5,098. A stock answer took 1,019,
-1,067 and 1,113 ms.
+Every status read walks the host's process list and asks each open phone
+whether its input answers. The stock launcher's CPU sample keeps those reads
+a second apart. With the patched one, Mobile Runner waits at least 500 ms
+between them while a phone it started boots. Intervals of 100 to 250 ms
+saved up to 0.3 s more per phone but took 36 to 43 reads. No phone was open
+during this test, so repeat it with a live group before relying on the gain.
 
 ### Measuring translated pages across live simulators
 

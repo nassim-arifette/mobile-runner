@@ -110,10 +110,8 @@ fn copy_tree(src: &Path, copy: &Path) -> Result<()> {
         cmd.arg("-a");
         #[cfg(target_os = "linux")]
         cmd.arg("--reflink=auto");
-        let status = cmd
-            .arg(src)
-            .arg(copy)
-            .status()
+        let status = crate::proc::start(cmd.arg(src).arg(copy))
+            .and_then(|mut child| child.wait())
             .context("failed to clone VM")?;
         ensure!(status.success(), "VM copy failed with {status}");
     }

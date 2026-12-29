@@ -4,8 +4,9 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wait_timeout::ChildExt;
 
@@ -51,6 +52,64 @@ pub fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Start a command. macOS cannot create a pipe that is private from the start:
+/// a process that another thread starts at that moment inherits it, and keeps
+/// it open for as long as it runs. Let one command start at a time there.
+pub(crate) fn start(cmd: &mut Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "macos")]
+    let _alone = {
+        static STARTING: Mutex<()> = Mutex::new(());
+        STARTING.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    cmd.spawn()
+}
+
+/// What a command prints, read while it runs.
+struct Printed {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    end: mpsc::Receiver<Result<()>>,
+}
+
+impl Printed {
+    fn read(mut pipe: impl Read + Send + 'static, limit: usize) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (done, end) = mpsc::channel();
+        let printed = bytes.clone();
+        thread::spawn(move || {
+            let mut chunk = vec![0; 16 * 1024];
+            let result = loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        let mut bytes = printed.lock().unwrap();
+                        bytes.extend_from_slice(&chunk[..n]);
+                        if bytes.len() > limit {
+                            break Err(anyhow::anyhow!("response exceeds {limit} bytes"));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e.into()),
+                }
+            };
+            let _ = done.send(result);
+        });
+        Self { bytes, end }
+    }
+
+    /// The pipe closes with the command, unless a process that it left behind
+    /// holds it open. What the command itself printed has arrived by then.
+    fn take(self, until: Instant) -> Result<Vec<u8>> {
+        let wait = until.saturating_duration_since(Instant::now());
+        match self.end.recv_timeout(wait) {
+            Ok(result) => result?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("reading the output failed"),
+        }
+        Ok(std::mem::take(&mut *self.bytes.lock().unwrap()))
+    }
+}
+
+/// Run a command to its end. The timeout also bounds the wait for its output.
 pub fn output(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
     output_with_input(cmd, timeout, &[])
 }
@@ -60,20 +119,17 @@ pub fn output(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
 pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> Result<Vec<u8>> {
     anyhow::ensure!(input.len() <= 32 * 1024, "Command input too long");
     let name = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .stdin(if input.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("starting {name}"))?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let out = thread::spawn(move || read_limited(stdout, LIMIT));
-    let err = thread::spawn(move || read_limited(stderr, 1024 * 1024));
+    cmd.stdin(if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = start(cmd).with_context(|| format!("starting {name}"))?;
+    let deadline = Instant::now() + timeout;
+    let out = Printed::read(child.stdout.take().unwrap(), LIMIT);
+    let err = Printed::read(child.stderr.take().unwrap(), 1024 * 1024);
     if let Some(mut stdin) = child.stdin.take() {
         // Do not block the deadline if a command never reads a long input.
         // Closing the child releases its pipe, even on timeout.
@@ -87,8 +143,10 @@ pub fn output_with_input(cmd: &mut Command, timeout: Duration, input: &[u8]) -> 
         let _ = child.wait();
         bail!("{name} timed out after {}s", timeout.as_secs());
     };
-    let data = out.join().unwrap()?;
-    let error = err.join().unwrap()?;
+    // Even at the deadline, leave the last output a moment to arrive.
+    let until = deadline.max(Instant::now() + Duration::from_secs(1));
+    let data = out.take(until)?;
+    let error = err.take(until)?;
     if !status.success() {
         let details = if error.is_empty() { &data } else { &error };
         bail!(
@@ -126,11 +184,7 @@ impl OwnedChild {
             }
             None => (Stdio::null(), Stdio::inherit()),
         };
-        let child = cmd
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
+        let child = start(cmd.stdin(Stdio::null()).stdout(stdout).stderr(stderr))
             .with_context(|| format!("starting {:?}", cmd.get_program()))?;
         #[cfg(windows)]
         let job = attach_windows_job(&child).map(std::sync::Arc::new);
@@ -615,6 +669,27 @@ mod tests {
         )?;
         assert_eq!(output, b"no");
         Ok(())
+    }
+
+    #[test]
+    fn a_process_left_behind_does_not_hold_up_the_output() -> Result<()> {
+        let start = Instant::now();
+        let out = output(
+            Command::new("sh").args(["-c", "sleep 20 & printf ready"]),
+            Duration::from_secs(1),
+        )?;
+        assert_eq!(out, b"ready");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        Ok(())
+    }
+
+    #[test]
+    fn output_over_the_limit_is_refused() {
+        for (limit, bytes) in [(4, None), (5, Some(b"ready"))] {
+            let printed = Printed::read(&b"ready"[..], limit);
+            let result = printed.take(Instant::now() + Duration::from_secs(5));
+            assert_eq!(result.ok().as_deref(), bytes.map(|b| &b[..]));
+        }
     }
 
     #[test]

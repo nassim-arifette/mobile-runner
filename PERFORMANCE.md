@@ -2433,7 +2433,7 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
-| `MOBILE_MCP_WORKERS` | 4 | Set 1–32 per stdio client. More workers can overlap I/O on distinct targets. A single `run_matrix` accepts up to 64 targets and at most eight parallel tests. |
+| `MOBILE_MCP_WORKERS` | 16 | Set 1–32 per stdio client. This is the number of devices one client can act on at the same moment. Calls on one device always run in order. At most four calls install or start an app at a time, because apps that start together compete for the CPU. Lower it on a host that stalls when many Android guests are read at once. A single `run_matrix` accepts up to 64 targets and at most eight parallel tests. |
 | `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 240 | Allow 1–1800 seconds for an x86Sim phone to become interactive. The benchmark includes additional time for the runner to finish and close its session. |
 | `MOBILE_ANDROID_BOOT_PARALLELISM` | 2 | Set 1 on hosts with large memory or CPU spikes at boot. This limits concurrent boots, not running guests. Studio runs at most eight boot workers and queues eight more starts. |
 | `MOBILE_ANDROID_CORES`, `MOBILE_ANDROID_RAM_MB` | 2, 1024 | Increase RAM if the guest repeatedly restarts services or fails to draw. More vCPUs can increase host contention. |

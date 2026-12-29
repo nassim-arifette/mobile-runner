@@ -1,4 +1,5 @@
-//! Bounded request queue with FIFO ordering per device and a separate boot limit.
+//! Bounded request queue with FIFO ordering per device and separate limits for
+//! boots and app starts.
 use super::{err, handle, Dispatch, Response};
 use anyhow::{ensure, Result};
 use serde_json::Value;
@@ -26,6 +27,19 @@ impl Job {
             )
     }
 
+    /// Installs and app starts, also as steps of a matrix on live devices.
+    fn loads_app(&self) -> bool {
+        let loads = |call: &Value| {
+            matches!(
+                call["name"].as_str(),
+                Some("install" | "launch" | "reload_app")
+            )
+        };
+        let params = &self.request["params"];
+        let steps = params["arguments"]["steps"].as_array();
+        !self.boots_vm() && (loads(params) || steps.is_some_and(|steps| steps.iter().any(loads)))
+    }
+
     fn new(request: Value) -> Self {
         let params = &request["params"];
         let args = &params["arguments"];
@@ -41,6 +55,13 @@ impl Job {
 }
 
 const MAX_PENDING: usize = 32;
+/// Calls that run at once by default, on as many devices. A call mostly waits
+/// for its device, so this follows the number of devices an agent drives
+/// together, not the number of CPUs. Boots have their own limit.
+const WORKERS: usize = 16;
+/// Calls among them that install or start an app. These do need the CPUs:
+/// eight cold launches at once have timed out in large Android groups.
+const APP_LOADS: usize = 4;
 
 #[derive(Default)]
 struct Queue {
@@ -48,6 +69,7 @@ struct Queue {
     busy: HashSet<String>,
     booting: usize,
     boot_limit: usize,
+    loading: usize,
     eof: bool,
     failure: Option<anyhow::Error>,
 }
@@ -58,9 +80,10 @@ impl Queue {
     fn next_ready(&mut self) -> Option<Job> {
         let mut blocked = HashSet::new();
         let index = self.pending.iter().position(|job| {
-            // Waiting boots must not consume the workers needed to interact
-            // with phones that are already running.
+            // Waiting boots and app starts must not consume the workers needed
+            // to interact with phones that are already running.
             if (job.boots_vm() && self.booting >= self.boot_limit)
+                || (job.loads_app() && self.loading >= APP_LOADS)
                 || job
                     .targets
                     .iter()
@@ -74,6 +97,7 @@ impl Queue {
         })?;
         let job = self.pending.remove(index)?;
         self.booting += usize::from(job.boots_vm());
+        self.loading += usize::from(job.loads_app());
         self.busy.extend(job.targets.iter().cloned());
         Some(job)
     }
@@ -103,12 +127,13 @@ impl Pool {
                 self.changed.notify_all();
             }
             drop(queue);
-            let boot = job.boots_vm();
+            let (boot, load) = (job.boots_vm(), job.loads_app());
             let result = handle(Some(call), job.request)
                 .map(Response::send)
                 .transpose();
             queue = self.queue.lock().unwrap();
             queue.booting -= usize::from(boot);
+            queue.loading -= usize::from(load);
             for key in job.targets {
                 queue.busy.remove(&key);
             }
@@ -164,7 +189,7 @@ pub fn serve(call: &Dispatch<'_>) -> Result<()> {
     let count = std::env::var("MOBILE_MCP_WORKERS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(4)
+        .unwrap_or(WORKERS)
         .clamp(1, 32);
     let pool = Arc::new(Pool::default());
     pool.queue.lock().unwrap().boot_limit = crate::android::boot_parallelism().unwrap_or(1);
@@ -256,6 +281,41 @@ mod tests {
         q.booting = 0;
         assert!(q.next_ready().unwrap().boots_vm());
         assert!(q.next_ready().is_none());
+    }
+
+    #[test]
+    fn app_starts_wait_for_each_other_but_hold_up_no_other_call() {
+        let mut q = Queue::default();
+        let mut add = |name: &str, args: Value| {
+            q.pending
+                .push_back(Job::new(json!({"params":{"name":name,"arguments":args}})));
+        };
+        add("launch", json!({"target":"a"}));
+        add("install", json!({"target":"b"}));
+        add("reload_app", json!({"target":"c"}));
+        add(
+            "run_matrix",
+            json!({"targets":["d"],"steps":[{"name":"launch"},{"name":"tap"}]}),
+        );
+        add("launch", json!({"target":"e"}));
+        add("tap", json!({"target":"e"}));
+        add("tap", json!({"target":"f"}));
+        add(
+            "run_matrix",
+            json!({"targets":["g"],"steps":[{"name":"tap"}]}),
+        );
+        let mut next = || q.next_ready().map(|job| job.targets.concat());
+        let ready: Vec<_> = std::iter::from_fn(&mut next).collect();
+        // The tap on e keeps its place behind the launch on the same device.
+        assert_eq!(ready, ["a", "b", "c", "d", "f", "g"]);
+        q.loading -= 1;
+        let job = q.next_ready().unwrap();
+        assert!(job.loads_app() && job.targets == ["e"]);
+        assert!(q.next_ready().is_none());
+        // A group that boots devices counts as a boot, whatever its steps.
+        let farm = json!({"farm":{},"targets":["h"],"steps":[{"name":"launch"}]});
+        let farm = Job::new(json!({"params":{"name":"run_matrix","arguments":farm}}));
+        assert!(farm.boots_vm() && !farm.loads_app());
     }
 
     #[test]

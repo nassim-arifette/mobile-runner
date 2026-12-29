@@ -335,7 +335,11 @@ impl X86Sim {
                     deferred_for_gpu = true;
                 }
                 Next::Start => {
-                    let r = self.call("sim_start", json!({}), RPC_TIMEOUT)?;
+                    // At a host limit, a start of normal priority stops phones
+                    // that no call has named for 30 minutes. They may still be
+                    // open here. A background start only takes free room.
+                    let args = json!({"priority": "background"});
+                    let r = self.call("sim_start", args, RPC_TIMEOUT)?;
                     ensure!(
                         r["structuredContent"]["starting"] == true,
                         "x86Sim did not confirm startup"

@@ -193,7 +193,8 @@ def serve():
                     active.touch()
                     return  # Drop a status reply after acknowledging sim_start.
                 # The first running device is deliberately not the requested phone.
-                data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                evicted = (Path.home() / "busy-evicted").exists()
+                data = {"limits": None, "phones": [phone("busy", "off" if evicted else "running"), phone("qa", state)]}
                 if (Path.home() / "busy-host").exists():
                     data["phones"][0] = phone("busy", "off")
                     data["limits"] = dict(can_boot=False, reasons=["load"], limits={"max_load": 16},
@@ -215,8 +216,14 @@ def serve():
                     state = "running"
             elif name == "sim_start" and target == "busy" and (Path.home() / "busy-host").exists():
                 text, error = "not starting busy: host limit reached: load 17.1, a boot needs it under 16.0", True
+            elif name == "sim_start" and (Path.home() / "no-room").exists() and args.get("priority") == "background":
+                text, error = ("not starting qa: host limit reached: 2.0 GB of memory available, "
+                               "a boot needs 3.0 GB free (X86SIM_MIN_FREE_MEM)"), True
             elif name == "sim_start":
                 assert target == "qa" and state == "off"
+                # Without room, any other priority stops phones left alone for 30 minutes.
+                if (Path.home() / "no-room").exists():
+                    (Path.home() / "busy-evicted").touch()
                 state = "starting"
                 data = dict(phone=target, starting=True, pid=os.getpid())
             elif name == "sim_stop":
@@ -1177,6 +1184,26 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop")
         self.assertFalse(any(name in ("sim_start", "sim_stop") for _, name, _ in self.calls()))
 
+    def test_a_start_without_room_is_refused_and_never_stops_an_open_phone(self):
+        for version in ("0.13.2", "0.23.0"):
+            with self.subTest(version=version):
+                if version != "0.13.2":
+                    (self.root / "stock-022").write_text(version)
+                (self.root / "no-room").touch()
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                result = self.client.tool("start_ios", x86sim="qa")
+                self.assertTrue(result.get("isError"), result)
+                self.assertIn("X86SIM_MIN_FREE_MEM", result["content"][0]["text"])
+                calls = self.calls()[before:]
+                self.assertEqual([args for _, op, args in calls if op == "sim_start"],
+                                 [{"phone": "qa", "priority": "background"}])
+                self.assertNotIn("sim_stop", [op for _, op, _ in calls])
+                self.assertFalse((self.root / "busy-evicted").exists())
+                # Once there is room, the same request starts the phone.
+                (self.root / "no-room").unlink()
+                self.ok("start_ios", x86sim="qa")
+                self.ok("stop")
+
     def test_no_replay_after_failure(self):
         self.ok("start_ios", x86sim="qa")
         rejected = self.client.tool("tap", x=13, y=8)
@@ -1297,7 +1324,7 @@ class X86SimTest(unittest.TestCase):
                 self.assertEqual(report["farm"]["pressure_holds"], int(bool(wait)))
                 calls = self.calls()[before:]
                 self.assertEqual([args for _, op, args in calls if op == "sim_start"],
-                                 [{"phone": "qa"}, {"phone": "busy"}])
+                                 [{"phone": name, "priority": "background"} for name in ("qa", "busy")])
                 self.assertNotIn("isError", agent.tool("stop", target="qa"))
 
     def test_stock_farm_rechecks_kind_under_lock_before_boot(self):

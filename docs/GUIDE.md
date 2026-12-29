@@ -497,6 +497,8 @@ The official 0.21.0, 0.22.0, 0.22.1 and 0.23.0 launchers and the optimized M2 la
 
 On x86Sim 0.22.0, 0.22.1 or 0.23.0, pausing a simulator for at least a minute can release RAM on hosts with compressed swap only. Resume can take longer. A separate systemd scope for each device keeps the rest of the group active. See [shared limits and pausing](../setup/x86sim/README.md#keep-one-phone-pausable-within-a-shared-budget).
 
+x86Sim refuses a start when less than 3 GB of memory is available (`X86SIM_MIN_FREE_MEM`) or when `X86SIM_MAX_DEVICES` phones already run. A start from Mobile Runner only takes free room, so it never stops an open phone, not even one left untouched for a long time. Stop a device or free some memory, then start again. The x86Sim hub and other clients can still stop a phone that nothing has used for 30 minutes. To exempt it, run `x86sim limits keep` with its name.
+
 For a group of trusted local devices, select **Use less memory on new starts** to release large capture buffers and opt new launcher processes into Linux page merging where available. Captures can take longer. Turn it off for latency-sensitive previews. The setting leaves the host scanner unchanged. Set `X86SIM_KSM=0` to skip the runner's page merging request while keeping the buffer change.
 
 Open **Performance** or measure a pinned group to check how many processes opted in and the size of their merged mappings. KSM counts each mapping in full. Compare proportional memory (PSS) across the same group to assess the actual cost. Apps, accounts and changes to a device remain separate. Use the group installer to send one build only to selected devices.

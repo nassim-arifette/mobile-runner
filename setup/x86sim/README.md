@@ -172,12 +172,16 @@ their own private cache, so no phone shares it with another. In [one trial](../.
 that doubled both the start time and the memory of two phones.
 
 With `X86SIM_AOT_AUTOUPDATE=0` **no boot rebuilds the image**. After an
-upgrade, stop the group and rebuild it once with the group's cache.
+upgrade, stop the group and rebuild it once.
 
 ```bash
 xsim aot --device mr-template update --json
 xsim aot --device mr-template status --json
 ```
+
+With `--device`, both commands use the default cache of that runtime and
+ignore `X86SIM_A64_JITCACHE_DIR`. If the group has its own cache, add `--jc`
+and its directory: `xsim aot --jc "$jc" --device mr-template update --json`.
 
 Use `--workers 1` with `update` on a small host. Start the group once the
 status reports both `image_present` and `image_current`. If you leave
@@ -391,12 +395,12 @@ sudo bash setup/x86sim/memory-tune.sh ksm-idle
 bash setup/x86sim/memory-tune.sh wslconfig
 ```
 
-x86Sim lets phones swap only while **every** active swap is zram. With the
-WSL disk swap still on, a paused phone gives no memory back. Run `apply
---zram-only` to turn disk swap off until the next WSL start, or set
-`swap=0` as in the printed `.wslconfig`. Some WSL kernels list the device as
-`/zram0`. Official launchers take that for a disk. The staged launcher
-recognizes it when it runs through `pool.sh --scopes`.
+A paused phone gives memory back only on Linux 6.11 or newer, and only
+while **every** active swap is zram. Check `uname -r`. WSL's own disk swap
+counts too: run `apply --zram-only` to turn it off until the next WSL start,
+or set `swap=0` as in the printed `.wslconfig`. Some WSL kernels list the
+device as `/zram0`. Official launchers take that for a disk. The staged
+launcher recognizes it when it runs through `pool.sh --scopes`.
 
 Several phones also need more inotify instances than Linux allows one user
 by default (128). [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)

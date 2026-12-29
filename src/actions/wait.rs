@@ -156,7 +156,6 @@ impl Runner {
         let mut stability = android::Stability::default();
 
         loop {
-            let mut delay = poll.next_delay();
             // Appium can answer directly. Fall back to the XML tree only
             // when the driver cannot answer, never on a definite miss.
             let found = match self.current()? {
@@ -166,6 +165,7 @@ impl Runner {
             if found == Some(true) {
                 return Ok(None);
             }
+            let mut stable_in = Duration::MAX;
             if found.is_none() {
                 let (xml, interrupted) = match self.current()? {
                     Device::Android(d) => d.source_until(Some(until), true)?,
@@ -186,13 +186,14 @@ impl Runner {
                             return Ok(Some(WaitObservation::Xml(xml)));
                         }
                         if poll_ms.is_none() {
-                            delay = delay.min(conditions.stable.saturating_sub(elapsed));
+                            stable_in = conditions.stable.saturating_sub(elapsed);
                         }
                     }
                 } else if visible_label(&doc, label) {
                     return Ok(Some(WaitObservation::Xml(xml)));
                 }
             }
+            let delay = poll.next_delay().min(stable_in);
             let remaining = until
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| conditions.timed_out(label))?;

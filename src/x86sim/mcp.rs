@@ -41,6 +41,7 @@ pub(super) struct Features {
     pub(super) exact_tap: bool,
     pub(super) wave2: bool,
     single_status: bool,
+    light_status: bool,
     reviewed_stock: bool,
 }
 
@@ -48,10 +49,16 @@ impl Features {
     fn from_hello(hello: &Value) -> Self {
         let caps = &hello["capabilities"];
         let ext = &caps["experimental"];
+        let wave2 = ext["mobileRunnerWave2"] == true;
+        // Our patch for a reviewed release adds this one read option. The
+        // rest of its MCP contract is still the release's.
+        let light = ext["mobileRunnerLightStatus"].is_object();
+        let release = ext.is_null() || (light && ext.as_object().is_some_and(|e| e.len() == 1));
         Self {
             exact_tap: ext["mobileRunnerExactTap"] == true,
-            wave2: ext["mobileRunnerWave2"] == true,
+            wave2,
             single_status: ext["mobileRunnerM2"] == true,
+            light_status: wave2 || light,
             // Reviewed releases dispatch requests by ID in mcp_parts/mod.rs and lock
             // actions by device. Recheck that contract before adding releases.
             reviewed_stock: hello["serverInfo"]["name"] == "x86sim"
@@ -63,7 +70,7 @@ impl Features {
                 && caps["prompts"].is_object()
                 && caps["resources"].is_object()
                 && caps["tools"].is_object()
-                && ext.is_null(),
+                && release,
         }
     }
 
@@ -299,9 +306,9 @@ impl Mcp {
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {
-        // Only the extended launcher understands sample_cpu. Stock launchers
+        // Only a launcher that announces it understands sample_cpu. Stock ones
         // reject unknown arguments. Keep CPU sampling for Studio's stats panel.
-        let args = if self.features.wave2 && !sample_cpu {
+        let args = if self.features.light_status && !sample_cpu {
             json!({"sample_cpu": false})
         } else {
             json!({})

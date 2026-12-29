@@ -88,6 +88,7 @@ def serve():
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
     m2 = Path.home() / "single-phone-status"
     wave2 = (Path.home() / "wave2").is_file() or m2.exists()
+    light = (Path.home() / "light-status").exists()
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
     reverse_installs = (Path.home() / "reverse-installs").is_file()
@@ -105,6 +106,8 @@ def serve():
             if stock:
                 result["serverInfo"]["version"] = modern.read_text() if modern.exists() else "0.21.0"
                 result["capabilities"].update(prompts={}, resources={})
+                if light:
+                    result["capabilities"]["experimental"] = {"mobileRunnerLightStatus": {}}
             if exact_tap:
                 result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
             if wave2:
@@ -188,7 +191,7 @@ def serve():
                     if state == "starting":
                         state = "running"
             elif name == "phones_list":
-                assert args == {} or (wave2 and args == {"sample_cpu": False})
+                assert args == {} or ((wave2 or light) and args == {"sample_cpu": False})
                 if state == "starting" and interrupted.exists():
                     active.touch()
                     return  # Drop a status reply after acknowledging sim_start.
@@ -586,6 +589,22 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(inventory["supports_clone"] and inventory["supports_firmware"])
         self.assertTrue(inventory["firmwares"])
         self.assertFalse(any(tool in ("sim_start", "sim_stop") for _, tool, _ in self.calls()))
+
+    def test_patched_release_skips_the_cpu_sample_and_keeps_the_release_features(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        (self.root / "light-status").touch()
+        inventory = self.value("list_x86sim", live=True, include_firmware=True)
+        self.assertTrue(inventory["supports_clone"] and inventory["supports_firmware"])
+        for name in ("qa", "busy"):
+            self.ok("start_ios", target=name, x86sim=name)
+        calls = self.calls()
+        reads = [args for _, op, args in calls if op == "phones_list"]
+        self.assertGreater(len(reads), 3)
+        self.assertEqual(reads, [{"sample_cpu": False}] * len(reads))
+        # Discovery has its own connection. Both sessions share the other one.
+        self.assertEqual([op for _, op, _ in calls].count("initialize"), 2)
+        self.ok("stop", target="qa")
+        self.ok("stop", target="busy")
 
     def test_clone_stopped_simulator_checks_inventory_and_hides_paths(self):
         (self.root / "stock-021").touch()

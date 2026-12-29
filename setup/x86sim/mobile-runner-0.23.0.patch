@@ -173,9 +173,48 @@
          if prefetch {
              watches.push(self.prefetch_record(&st, &dev, &jc));
          }
+--- a/tools/launcher/core/src/instance.rs
++++ b/tools/launcher/core/src/instance.rs
+@@ -562,11 +562,16 @@
+ impl Phones {
+     /// Every device, its CPU sampled over a second, its SpringBoard probed
+     pub fn now() -> Phones {
++        Self::over(1000)
++    }
++
++    /// `now` with CPU sampled over `sample_ms`. With 0 it answers at once: CPU since this process's last report.
++    pub fn over(sample_ms: u64) -> Phones {
+         let insts = list();
+         if insts.is_empty() {
+             return Phones { limits: crate::limits::status_now().ok(), ..Default::default() };
+         }
+-        let (st, table) = sampled(&insts, 1000);
++        let (st, table) = sampled(&insts, sample_ms);
+         // the limits' use from the same walk of /proc
+         let limits = crate::limits::status_with(Some(&table.1)).ok();
+         Phones { phones: summarize(&insts, st, true), limits, ..Default::default() }
 --- a/tools/launcher/core/src/bin/mcp_parts/mod.rs
 +++ b/tools/launcher/core/src/bin/mcp_parts/mod.rs
-@@ -969,9 +969,20 @@
+@@ -114,7 +114,7 @@
+     let after = json!({"type": "string", "enum": ["full", "diff", "none"], "description": "what to answer with after the action settled: the whole screen (default), only what changed, or nothing"});
+     let mut t = json!([
+         {"name": "phones_list", "description": "Every device, as the hub shows it: name, model, iOS version and whether it is installed, state (off / starting / running / stopping, or unresponsive: its processes run but SpringBoard has not answered for 10 s or more, restart it with sim_restart), home screen reached, memory (MB), CPU %, processes, uptime; the GPU helper's memory and the GPU it renders on (gpu_name, gpu_id; sim_gpu); responsive (SpringBoard answers; null while not known), locked (the Lock Screen is up: sim_system unlock; from the last few seconds' check) and hung (running, but SpringBoard has not answered for 10 s or more: restart the device).",
+-         "inputSchema": {"type": "object", "properties": {}}},
++         "inputSchema": {"type": "object", "properties": {"sample_cpu": {"type": "boolean", "description": "false: answer at once, with CPU % since this server's last report (default true: CPU sampled over a second)"}}}},
+         {"name": "sim_status", "description": "Same as phones_list (kept for older clients).",
+          "inputSchema": {"type": "object", "properties": {}}},
+         {"name": "features_list", "description": "List a device's optional features: id, title, on/off, default, measured memory cost (MB) and whether it is paid every boot or only when used. Changes apply at the next boot.",
+@@ -549,7 +549,8 @@
+         return mcp_actions::batch(a, &|n, args| call(n, args).map(parts_of), &phone).map(|p| Answer::Parts(p, None));
+     }
+     if matches!(name, "phones_list" | "sim_status") {
+-        return Ok(Answer::Json(x86sim_core::json::value(&instance::Phones::now())?));
++        let sample_ms = if a["sample_cpu"] == false { 0 } else { 1000 };
++        return Ok(Answer::Json(x86sim_core::json::value(&instance::Phones::over(sample_ms))?));
+     }
+     if name == "sim_devices" {
+         return Ok(Answer::Json(json!({"devices": instance::list().into_iter().map(|i| json!({"name": i.name, "id": i.id, "label": format!("{} · {}", i.model, i.name), "path": i.dir, "os": i.ios, "installed": i.runtime_present, "unavailable": i.unavailable})).collect::<Vec<_>>(),
+@@ -969,9 +970,20 @@
              };
          }
          "aot_status" => {
@@ -198,3 +237,13 @@
              let mut cfg = p.load_config();
              cfg.runtime_root = rt;
              cfg.device = Some(device.clone());
+@@ -1093,7 +1105,8 @@
+     match method {
+         "initialize" => Ok(json!({
+             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+-            "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
++            // the one tool argument this build adds to the release: phones_list sample_cpu
++            "capabilities": {"tools": {}, "resources": {}, "prompts": {}, "experimental": {"mobileRunnerLightStatus": {}}},
+             "serverInfo": {"name": "x86sim", "version": x86sim_core::setup::version()},
+             "instructions": INSTRUCTIONS
+         })),

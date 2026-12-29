@@ -977,6 +977,37 @@ python3 -I tests/benchmark_x86sim_launcher.py \
   --probe "$probe" > launcher.json
 ```
 
+#### Starting a group without the CPU sample
+
+A stock launcher measures CPU for a second in every inventory, also while
+Mobile Runner waits for a phone to boot. The
+[0.23.0 patch](setup/x86sim/README.md#optional-ios-service-routing-for-0210-022-and-0230)
+lets Mobile Runner skip that sample. On 29 December 2026 we compared the
+stock and the patched 0.23.0 launcher on a 4-core Linux host.
+
+**No iPhone was started.** Both launchers read eight powered-off test
+profiles. A proxy between Mobile Runner and the launcher then reported each
+started phone as ready after a fixed time. The table shows one live group of
+three phones per row, started one after the other.
+
+| Simulated boot | Other processes | Stock total | Patched total | Saved per phone | Launcher CPU per phone |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7.9 s | about 100 | 29.59 s | 24.50 s | 1.7 s | not measured |
+| 8.5 s | about 100 | 29.64 s | 26.03 s | 1.2 s | not measured |
+| 9.1 s | about 100 | 33.45 s | 27.73 s | 1.9 s | not measured |
+| 8.5 s | about 2,600 | 31.29 s | 26.46 s | 1.6 s | 0.47 → 1.27 s |
+
+The first three pairs ran side by side, the last pair one after the other.
+In those three pairs a start took 1.4 to 2.0 s longer than the simulated
+boot on the stock launcher and 0.1 to 0.3 s longer on the patched one. The
+saving does not grow with the boot time, so it matters most for fast starts
+and long groups.
+
+The patched launcher answers more often, about 36 to 43 times per phone
+instead of 8 or 9. Each answer reads the host's process list: 15 ms with 88
+processes, 39 ms with 2,589 and 61 ms with 5,098. A stock answer took 1,019,
+1,067 and 1,113 ms.
+
 ### Measuring translated pages across live simulators
 
 In Studio select two or more live x86Sim sessions and choose **Measure

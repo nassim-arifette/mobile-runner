@@ -19,6 +19,11 @@ hardware services guest applications see. The switch is off by default
 and only applies to iOS. The full fork, JIT, graphics helper and memory
 policies have separate release schedules.
 
+The 0.23.0 patch also adds one read option to the release's MCP server.
+`phones_list` accepts `sample_cpu: false` and then answers at once
+instead of measuring CPU for a second. Mobile Runner uses it when the
+launcher announces it, which [shortens each start](../../PERFORMANCE.md#starting-a-group-without-the-cpu-sample).
+
 Use a separate test catalog without accounts or personal data. Build
 on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
 GNU tar and patch. The script checks the source archive and AppRun

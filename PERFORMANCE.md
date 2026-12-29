@@ -1417,6 +1417,39 @@ run was interrupted. The table counts only verified groups. These
 figures depend on other Windows apps, file cache and boot history.
 A smaller admission estimate cannot make a memory-limited host faster.
 
+### Where the time goes with many iPhones open
+
+On December 29, 2026 we profiled groups of 8, 24 and 44 phones on a Linux
+container with four CPUs. Mobile Runner and the x86Sim 0.23.0 launcher
+were the real programs. The phones were stand-ins with the process count,
+control group and answers of a phone, but without iOS. The delays and the
+CPU time below are therefore those of the tools. A real phone adds its
+own. To measure one, run
+[the group benchmark](setup/x86sim/README.md#measure-a-live-group-awake-asleep-and-when-it-wakes)
+on the host that runs x86Sim.
+
+| Cost | Before | Now |
+| --- | --- | --- |
+| CPU of the phones at rest | 0.11 core each ([upstream](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)), so 4.8 cores for 44 | 0 for each phone that sleeps |
+| Tap on 24 phones at once and wait for the new label, median | 883 ms with four MCP workers | 330 ms with 16 |
+| `wait_for` a label that shows after 400 ms, median | 797 ms | 410 ms |
+| Redraw after an agent's call on a phone at rest until Studio shows it, 8 or 24 phones | median 1.0 to 1.9 s, worst 3.2 s | median 0.2 s, worst 0.5 s |
+
+At rest Mobile Runner and the launcher used no measurable CPU with any of
+these groups. The automatic pause froze a phone in 28 to 64 ms and woke it
+in 6 to 35 ms.
+
+What remains, by weight:
+
+- A screenshot right after a verified step takes about 620 ms instead of
+  20. The launcher waits 600 ms for more movement on a screen that is
+  already still. This needs a change in x86Sim.
+- A labelled tap reads the element tree twice and holds the finger for
+  80 ms, together about 130 ms. Test shorter holds on real phones first.
+- `sessions` with `measure` for 44 phones takes about five seconds of CPU
+  time. Studio only asks for it when you click **Measure selected
+  devices**.
+
 ## Live device group results
 
 On December 27–28, 2026 we tested a small counter app on Linux hosts

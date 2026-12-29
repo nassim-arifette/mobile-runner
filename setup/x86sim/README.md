@@ -546,6 +546,35 @@ For an independent 15-second scrolling test, remove the second phone,
 the counter app before loading the catalog. Running the larger app on
 the pair at the counter's resource limits has caused a guest OOM kill.
 
+### Measure a live group awake, asleep and when it wakes
+
+Name powered-off test profiles on the Linux or WSL host that runs x86Sim:
+
+```bash
+python3 -B tests/benchmark_x86sim_group.py target/release/mobile-runner \
+  mr-1 mr-2 mr-3 mr-4 --ipa artifacts/counter.ipa --out artifacts/group.json
+```
+
+The script starts the profiles as one live group and installs the counter.
+It samples the group at rest, waits for the automatic pause and samples it
+again, right away and after x86Sim had time to compress the memory. Then it
+times the first verified tap on each phone and the next one. At the end it
+stops the phones, also after Ctrl-C. It changes no setting of the host and
+uses the x86Sim launcher that Mobile Runner uses.
+
+The table splits the CPU time between the phones, the GPU helper they
+share, the x86Sim launcher and Mobile Runner. Everything else on the host
+counts as other, also phones that were already open. The JSON report adds
+the memory of each part, the time of each boot, swap, KSM and kernel
+details. It leaves out the names of the profiles and your folders. After
+the starts, the default delays take about seven minutes for four phones
+and up to a quarter of an hour for forty. Add `--perf 20` to also record
+where the awake group spends its CPU time, if the host lets your user run
+`perf`. Without `--ipa` the script times element lists instead of taps.
+
+If x86Sim refuses the pause, the report gives the reason and ends after
+the awake sample.
+
 ## Plan before boot
 
 The two-counter script accepts `--start-budget-mib RAM COMMIT` and

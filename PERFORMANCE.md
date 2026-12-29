@@ -98,6 +98,7 @@ profile, with `phones_list` where it takes `phone` and `cpu`, or with
 `phone_status` on launchers advertising `mobileRunnerM2`. If this optional
 query is rejected, the session uses the full inventory again.
 Long starts back off from a 100 ms delay between checks to one second.
+Where `phones_list` takes `cpu`, the delay starts at 500 ms.
 
 On this PC the experimental service substitute could stall startup or leave
 FrontBoard unresponsive even after the home screen appeared. Mobile Runner
@@ -1013,6 +1014,16 @@ between them while a phone it started boots, and reads only that phone.
 A read of every device also asks each open phone whether its input answers.
 No phone was open during this test, so repeat it with a live group before
 relying on the gain.
+
+Phones that boot at the same time share the stock launcher's reads. With the
+patch each of them has its own, so the launcher uses more CPU. We requested
+eight starts at once, with a simulated boot of 8.5 s. By default two of them
+run at a time. Each pair ran once, side by side.
+
+| Host processes | Stock total | Patched total | Status reads | Launcher CPU |
+| ---: | ---: | ---: | ---: | ---: |
+| about 100 | 49.35 s | 35.58 s | 48 → 141 | 0.29 → 0.46 s |
+| about 2,600 | 42.98 s | 35.17 s | 40 → 133 | 2.09 → 3.74 s |
 
 ### Measuring translated pages across live simulators
 

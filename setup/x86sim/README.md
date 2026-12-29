@@ -26,6 +26,9 @@ The 0.23.0 patch also includes two fixes that x86Sim merged on
   `cpu: false` answers at once instead of measuring CPU for a second.
   `phone` reads a single device. Mobile Runner uses both when the
   launcher's tool list shows them, which [shortens each start](../../PERFORMANCE.md#starting-a-group-without-the-cpu-sample).
+  With x86Sim's own version, a list of every device can fail once after
+  another program stopped or took over one of them. This patch avoids that,
+  and Mobile Runner repeats such a list on other launchers.
 - [A pause no longer counts as idle time](https://github.com/x86sim/x86sim/commit/58c14655ea0547a6aedefebfc6641ac2853a4ff2).
   Background services survive it, also with the density preset below.
 
@@ -186,13 +189,14 @@ With `X86SIM_AOT_AUTOUPDATE=0` **no boot rebuilds the image**. After an
 upgrade, stop the group and rebuild it once.
 
 ```bash
-xsim aot --device mr-template update --json
-xsim aot --device mr-template status --json
+mobile-runner x86sim aot --device mr-template update --json
+mobile-runner x86sim aot --device mr-template status --json
 ```
 
 With `--device`, both commands use the default cache of that runtime and
-ignore `X86SIM_A64_JITCACHE_DIR`. If the group has its own cache, add `--jc`
-and its directory: `xsim aot --jc "$jc" --device mr-template update --json`.
+ignore `X86SIM_A64_JITCACHE_DIR`. If the group has its own cache, name its
+directory in both commands with `--jc`, for example `mobile-runner x86sim
+aot --jc "$jc" --device mr-template update --json`.
 
 Use `--workers 1` with `update` on a small host. Start the group once the
 status reports both `image_present` and `image_current`. If you leave
@@ -409,9 +413,18 @@ bash setup/x86sim/memory-tune.sh wslconfig
 A paused phone gives memory back only on Linux 6.11 or newer, and only
 while **every** active swap is zram. Check `uname -r`. WSL's own disk swap
 counts too: run `apply --zram-only` to turn it off until the next WSL start,
-or set `swap=0` as in the printed `.wslconfig`. Some WSL kernels list the
-device as `/zram0`. Official launchers up to 0.23.0 take that for a disk.
-The staged launcher recognizes it when it runs through `pool.sh --scopes`.
+or set `swap=0` as in the printed `.wslconfig`. Do this before you start the
+phones, since x86Sim decides at each start whether that phone may swap. It
+also keeps half of the swap free, so size zram for the whole group.
+`ZRAM_PERCENT` sets its share of RAM, 75 by default, when the script creates
+the device.
+
+Some WSL kernels list the device as `/zram0`. Official launchers up to
+0.23.0 take that for a disk. The staged launcher recognizes it when it runs
+through `pool.sh --scopes`.
+
+`apply` also starts the KSM scanner. To keep the pages of different phones
+apart, run `echo 0 | sudo tee /sys/kernel/mm/ksm/run` before you start them.
 
 Several phones also need more inotify instances than Linux allows one user
 by default (128). [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)

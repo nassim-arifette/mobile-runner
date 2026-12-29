@@ -89,6 +89,7 @@ def serve():
     m2 = Path.home() / "single-phone-status"
     wave2 = (Path.home() / "wave2").is_file() or m2.exists()
     options = Path.home() / "status-options"
+    taken_over = Path.home() / "taken-over"
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
     reverse_installs = (Path.home() / "reverse-installs").is_file()
@@ -116,6 +117,10 @@ def serve():
             assert "id" not in req
             initialized = True
             continue
+        elif method == "tools/list" and (Path.home() / "tools-error").exists():
+            error = {"code": -32603, "message": "tool list unavailable"}
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": error}), flush=True)
+            continue
         elif method == "tools/list":
             props = {"phone": {"type": "string"}, "device": {"type": "string"},
                      "delta": {"type": "number"}}
@@ -123,8 +128,9 @@ def serve():
                                 {"name": "future_tool", "inputSchema": {"properties": {}}}]}
             if stock or (Path.home() / "linked-boot").exists():
                 result["tools"].append({"name": "sim_pairs", "inputSchema": {"properties": {}}})
-            if options.exists():
-                props = {"phone": {"type": "string"}, "cpu": {"type": "boolean"}}
+            if stock or options.exists():
+                # Official launchers up to 0.23.0 offer the list without options.
+                props = {"phone": {"type": "string"}, "cpu": {"type": "boolean"}} if options.exists() else {}
                 result["tools"].append({"name": "phones_list", "inputSchema": {"properties": props}})
             if wave2:
                 props = {"settle": {"type": "boolean"}, "format": {"type": "string"}}
@@ -191,6 +197,11 @@ def serve():
                     data = {"phones": [phone("qa", state)]}
                     if state == "starting":
                         state = "running"
+            elif name == "phones_list" and not target and taken_over.exists():
+                # Said once, even to a caller that only wants the list.
+                if not taken_over.read_text():
+                    taken_over.unlink()
+                text, error = "busy is no longer this session's: its room went to one that waited", True
             elif name == "phones_list" and target and options.read_text():
                 assert args == {"phone": "qa", "cpu": False}
                 if options.read_text() == "wrong":
@@ -618,6 +629,39 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop", target="qa")
         self.ok("stop", target="busy")
 
+    def test_later_launchers_use_their_status_options_before_a_review(self):
+        (self.root / "status-options").touch()
+        for version in ("0.23.0-53-g39bb5474 (checkout)", "0.24.0"):
+            with self.subTest(version=version):
+                (self.root / "stock-022").write_text(version)
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                self.ok("start_ios", x86sim="qa")
+                self.ok("stop")
+                self.assertEqual([args for _, op, args in self.calls()[before:] if op == "phones_list"],
+                                 [{"cpu": False}, *[{"cpu": False, "phone": "qa"}] * 2])
+
+    def test_a_failed_tool_list_is_reported_before_anything_starts(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        (self.root / "tools-error").touch()
+        result = self.client.tool("start_ios", x86sim="qa")
+        self.assertTrue(result["isError"])
+        self.assertIn("tool list unavailable", result["content"][0]["text"])
+        self.assertNotIn("sim_start", [op for _, op, _ in self.calls()])
+
+    def test_a_list_refused_over_another_phone_is_read_once_more(self):
+        (self.root / "taken-over").touch()
+        self.ok("start_ios", x86sim="qa")
+        self.ok("stop")
+        calls = [op for _, op, _ in self.calls()]
+        self.assertEqual([op for op in calls if op.startswith("sim_")], ["sim_start", "sim_stop"])
+        # A launcher that keeps refusing is reported and nothing starts.
+        (self.root / "taken-over").write_text("always")
+        result = self.client.tool("start_ios", x86sim="qa")
+        self.assertTrue(result["isError"])
+        self.assertIn("no longer this session's", result["content"][0]["text"])
+        self.assertEqual([op for _, op, _ in self.calls()[len(calls):]],
+                         ["initialize", "notifications/initialized", "phones_list", "phones_list"])
+
     def test_unusable_status_options_fall_back_to_the_full_list(self):
         (self.root / "stock-022").write_text("0.23.0")
         for response in ("refused", "wrong"):
@@ -912,12 +956,21 @@ class X86SimTest(unittest.TestCase):
 
     def test_disconnected_boot_recovers_only_the_owned_stop(self):
         (self.root / "interrupted-boot").touch()
-        self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
-        calls = [(pid, action) for pid, action, _ in self.calls() if action in ("sim_start", "sim_stop")]
-        self.assertEqual([action for _, action in calls], ["sim_start", "sim_stop"])
-        self.assertNotEqual(calls[0][0], calls[1][0])
-        self.assertFalse((self.root / "qa-started").exists())
-        self.assertEqual(self.value("sessions"), [])
+        for version in (None, "0.23.0"):
+            with self.subTest(version=version):
+                if version:
+                    (self.root / "stock-022").write_text(version)
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
+                calls = self.calls()[before:]
+                actions = [(pid, action) for pid, action, _ in calls if action in ("sim_start", "sim_stop")]
+                self.assertEqual([action for _, action in actions], ["sim_start", "sim_stop"])
+                self.assertNotEqual(actions[0][0], actions[1][0])
+                # The second connection asks only for what the stop needs.
+                self.assertEqual([action for pid, action, _ in calls if pid == actions[1][0]],
+                                 ["initialize", "notifications/initialized", "phones_list", "sim_stop"])
+                self.assertFalse((self.root / "qa-started").exists())
+                self.assertEqual(self.value("sessions"), [])
 
     def test_replaced_profile_on_a_healthy_channel_is_not_adopted_or_stopped(self):
         replaced = {"id": "different-profile"}

@@ -86,7 +86,7 @@ pub(in crate::x86sim) fn low_ram_session() -> Option<Mcp> {
 
 pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Result<Mcp> {
     if !sharing_enabled()? {
-        return Mcp::initialize(install, cmd);
+        return Mcp::negotiate(install, cmd);
     }
 
     let launch = Launch::new(&cmd, low_ram);
@@ -95,7 +95,7 @@ pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Res
         return Ok(client);
     }
     // Never hold the pool lock during startup, shutdown or any RPC.
-    let mut fresh = Mcp::initialize(install, cmd)?;
+    let mut fresh = Mcp::negotiate(install, cmd)?;
     if !fresh.features.shareable() {
         return Ok(fresh);
     }

@@ -99,6 +99,12 @@ impl Features {
     }
 }
 
+/// Source builds report versions such as "0.23.0-53-g39bb5474 (checkout)".
+fn from_0_23(version: &str) -> bool {
+    let mut parts = version.split('.').map_while(|n| n.parse::<u32>().ok());
+    parts.next().zip(parts.next()) >= Some((0, 23))
+}
+
 pub(super) struct Mcp {
     pub(super) rpc: Rpc,
     install: Installation,
@@ -171,8 +177,11 @@ impl Mcp {
     }
 
     pub(super) fn cleanup_connection(&self) -> Result<Self> {
-        // Never follow a launcher registration change on a cleanup path.
-        Self::connect(self.install.clone(), None)
+        // Never follow a launcher registration change on a cleanup path. Ask
+        // only for the handshake, so nothing else can prevent the stop.
+        let mut cmd = self.install.x86sim_command()?;
+        cmd.arg("mcp");
+        Self::initialize(self.install.clone(), cmd)
     }
 
     fn connect(install: Installation, low_ram: Option<bool>) -> Result<Self> {
@@ -183,8 +192,21 @@ impl Mcp {
         cmd.arg("mcp");
         match low_ram {
             Some(low) => pool::session(install, cmd, low),
-            None => Self::initialize(install, cmd),
+            None => Self::negotiate(install, cmd),
         }
+    }
+
+    /// Connect and learn which phones_list options this launcher has. Its
+    /// other sessions copy the answer.
+    fn negotiate(install: Installation, cmd: std::process::Command) -> Result<Self> {
+        let mut mcp = Self::initialize(install, cmd)?;
+        // Only the tool list tells, and only from 0.23.0 on: x86Sim added the
+        // options after that release, and our patch adds them to it.
+        if mcp.version.as_str().is_some_and(from_0_23) {
+            // A failed request closes the connection. Report it here.
+            mcp.tools().context("x86Sim tools/list")?;
+        }
+        Ok(mcp)
     }
 
     fn initialize(install: Installation, cmd: std::process::Command) -> Result<Self> {
@@ -203,21 +225,14 @@ impl Mcp {
             "x86Sim MCP tools unavailable"
         );
         client.request("notifications/initialized", json!({}), RPC_TIMEOUT)?;
-        let mut mcp = Self {
+        Ok(Self {
             rpc: client,
             install,
             version: hello["serverInfo"]["version"].clone(),
             features: Features::from_hello(&hello),
             inventory: None,
             preview: None,
-        };
-        // From 0.23.0 on, a launcher can come with or without the phones_list
-        // options. Ask once per process. Its other sessions copy the answer.
-        let older = matches!(mcp.version.as_str(), Some("0.21.0" | "0.22.0" | "0.22.1"));
-        if mcp.features.reviewed_stock && !older {
-            let _ = mcp.tools();
-        }
-        Ok(mcp)
+        })
     }
 
     pub(super) fn call(&mut self, name: &str, args: Value, timeout: Duration) -> Result<Value> {
@@ -345,7 +360,18 @@ impl Mcp {
         } else {
             self.features.quick_list()
         };
-        let mut result = self.call("phones_list", args, timeout)?;
+        let started = Instant::now();
+        let mut result = match self.call("phones_list", args.clone(), timeout) {
+            // Launchers with the list options can refuse one list to report
+            // that a phone this process started was stopped or taken over
+            // from outside. A list changes nothing, so ask again.
+            Err(error) if error.is::<Refusal>() => self.call(
+                "phones_list",
+                args,
+                timeout.saturating_sub(started.elapsed()),
+            )?,
+            result => result?,
+        };
         let data = result["structuredContent"].take();
         ensure!(
             data["phones"].is_array(),

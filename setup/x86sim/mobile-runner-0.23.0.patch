@@ -247,6 +247,17 @@
          {"name": "features_list", "description": "List a device's optional features: id, title, on/off, default, measured memory cost (MB) and whether it is paid every boot or only when used. Changes apply at the next boot.",
           "inputSchema": {"type": "object", "properties": {"phone": phone}}},
          {"name": "feature_get", "description": "Whether one feature is on.",
+@@ -437,8 +439,8 @@
+     // role=icon target=Siri: the target icon:Siri
+     let folded = mcp_targets::apply_role(a)?;
+     let a = folded.as_ref().unwrap_or(a);
+-    // a device this session holds: its use renews the lease and takes it back when parked (mcp_hold)
+-    if mcp_hold::holds_any() && !matches!(name, "phone_take" | "phone_release" | "phone_park" | "sim_start" | "sim_stop" | "sim_delete") && has_phone(name) {
++    // a device this session holds: its use renews the lease and takes it back when parked (mcp_hold). A list uses none.
++    if mcp_hold::holds_any() && !matches!(name, "phone_take" | "phone_release" | "phone_park" | "sim_start" | "sim_stop" | "sim_delete" | "phones_list" | "sim_status") && has_phone(name) {
+         let cfg = aot::Paths::new(&aot::Paths::default_jc()).load_config();
+         if let Ok(i) = phone_of(a, &cfg) {
+             mcp_hold::used(&i.dir, &i.name)?;
 @@ -549,7 +551,9 @@
          return mcp_actions::batch(a, &|n, args| call(n, args).map(parts_of), &phone).map(|p| Answer::Parts(p, None));
      }

@@ -129,7 +129,10 @@ class SimulatorStartup(unittest.TestCase):
             log = Path(home) / "appium.log"
             env = dict(IOS_TEST_RETRY_AX="1", MOBILE_APPIUM_LOG=str(log))
             timeout = "The test runner failed to initialize for UI testing. Timed out while loading Accessibility."
+            notice = ("Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 "
+                      '"Timed out waiting for AX loaded notification"')
             for detail, enabled, attempts in [(timeout, "1", 2), (timeout, "0", 1),
+                                               (notice, "1", 2), (notice, "0", 1),
                                                ("Build failed", "1", 1), ("", "1", 1),
                                                (timeout.replace(". Timed", ".\nTimed"), "1", 1)]:
                 with self.subTest(detail=detail, enabled=enabled):

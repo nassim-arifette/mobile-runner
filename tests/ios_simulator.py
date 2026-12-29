@@ -93,6 +93,10 @@ def counter_steps(app, apk, udid, ios_first=False, prepared=False):
             ("wait_for", {"label": "Count 1"})]
 
 
+# XCTest words a cold Accessibility service that answers too late in two ways.
+AX_TIMEOUTS = ("Timed out while loading Accessibility", "Timed out waiting for AX loaded notification")
+
+
 class WdaLaunchFailed(RuntimeError):
     """Xcode reported a failed WebDriverAgent launch on the first MCP call."""
 
@@ -178,7 +182,7 @@ def run_checked_pair(binary, env, steps):
             raise
         text = path.read_text(errors="replace")
         if not any("failed to initialize for ui testing" in line.lower()
-                   and "Timed out while loading Accessibility" in line for line in text.splitlines()):
+                   and any(timeout in line for timeout in AX_TIMEOUTS) for line in text.splitlines()):
             raise
         remaining = deadline - time.monotonic()
         if remaining <= 0:

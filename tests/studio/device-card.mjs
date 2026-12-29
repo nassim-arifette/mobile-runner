@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { action, cardNote, oneAndroid, studio, submit, thumbnail } from "./harness.mjs";
+import { action, cardNote, oneAndroid, plain, studio, submit, thumbnail, unchanged } from "./harness.mjs";
 
 test("Selected first gives the selected card full detail and caps the other previews", async () => {
   const ui = await studio(-1, thumbnail);
@@ -105,6 +105,41 @@ test("Manual refresh, explicit camera shots and quick scrolling preserve the las
   frozen.el[".viewport"].show(true);
   await still.tick();
   assert.equal(still.requests.length, 1);
+});
+
+test("The press that gives a card the focus is read where the screen was, not where the hint moves it", async () => {
+  const ui = await studio(0, (req) => req.name ? new Response("ok") : thumbnail());
+  const card = ui.add("grid");
+  card.el[".viewport"].show(true);
+  await ui.tick();
+  const { img } = card.el;
+  img.onload();
+  // The typing hint takes a line under the card once it has the focus.
+  let top = 40;
+  img.getBoundingClientRect = () => ({ left: 10, top, width: 300, height: 600 });
+  const focused = [];
+  card.el.focus = (options) => { focused.push(options); top = 14; };
+  const at = (clientX, clientY) => ({ pointerId: 1, clientX, clientY });
+  const input = () => plain(ui.requests.filter((r) => r.name).at(-1));
+
+  img.onpointerdown(at(160, 340));
+  await img.onpointerup(at(160, 340));
+  assert.deepEqual(input(), { name: "tap", arguments: { target: "grid", x: 600, y: 1200 }, url: "/call", now: 0 });
+  assert.deepEqual(plain(focused), [{ preventScroll: true }]);
+
+  // The next press on the same card finds the screen where it now is.
+  img.onpointerdown(at(160, 314));
+  await img.onpointerup(at(160, 314));
+  assert.deepEqual(input().arguments, { target: "grid", x: 600, y: 1200 });
+
+  // A swipe keeps the distance the finger covered.
+  top = 40;
+  img.onpointerdown(at(160, 540));
+  await img.onpointerup(at(160, 240));
+  const { duration_ms, ...swipe } = input().arguments;
+  assert.deepEqual(swipe, { target: "grid", x: 600, y: 2000, to_x: 600, to_y: 800 });
+  assert.ok(duration_ms >= 50);
+  card.dispose();
 });
 
 test("A late preview from a scrolled card is also released after capture", async () => {

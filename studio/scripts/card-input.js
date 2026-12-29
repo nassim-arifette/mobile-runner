@@ -12,8 +12,7 @@ function attachCardInput(c, {
     screenWrap.append(dot);
     setTimeout(() => dot.remove(), 440);
   };
-  const point = (e) => {
-    const r = img.getBoundingClientRect();
+  const point = (e, r = img.getBoundingClientRect()) => {
     return [
       Math.min(
         view.width - 1,
@@ -35,10 +34,14 @@ function attachCardInput(c, {
   };
   img.onpointerdown = (e) => {
     if (!view.width || !view.height) return;
-    el.focus();
-    img.setPointerCapture(e.pointerId);
-    c.drag = [...point(e), Date.now()];
+    // The focus shows the typing hint, which moves this screen up under the
+    // pointer. Read the whole gesture where the person saw the screen.
+    const frame = img.getBoundingClientRect();
+    const start = point(e, frame);
     ripple(e);
+    el.focus({ preventScroll: true });
+    img.setPointerCapture(e.pointerId);
+    c.drag = [...start, Date.now(), frame];
   };
   img.onpointercancel = () => {
     c.drag = null;
@@ -69,8 +72,8 @@ function attachCardInput(c, {
   }
   img.onpointerup = async (e) => {
     if (!c.drag) return;
-    const [x, y, t] = c.drag;
-    const [to_x, to_y] = point(e);
+    const [x, y, t, frame] = c.drag;
+    const [to_x, to_y] = point(e, frame);
     c.drag = null;
     const tap = Math.hypot(x - to_x, y - to_y) < 6;
     if (television || androidTv) {

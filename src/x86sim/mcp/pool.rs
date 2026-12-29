@@ -137,15 +137,10 @@ mod tests {
             release["serverInfo"]["version"] = json!(version);
             let official = Features::from_hello(&release);
             assert!(official.reviewed_stock && official.shareable(), "{version}");
-            assert!(!official.exact_tap && !official.wave2 && !official.single_status);
-            assert!(!official.light_status);
-            // The launcher patch adds one read option to the release it is built from.
-            release["capabilities"]["experimental"] = json!({"mobileRunnerLightStatus":{}});
-            let patched = Features::from_hello(&release);
-            assert!(patched.reviewed_stock && patched.light_status, "{version}");
-            assert!(!patched.exact_tap && !patched.wave2 && !patched.single_status);
-            release["capabilities"]["experimental"]["other"] = json!({});
-            assert!(!Features::from_hello(&release).shareable(), "{version}");
+            assert!(!official.exact_tap && !official.wave2 && !official.phone_status);
+            // Neither status option is assumed before the tool list shows it.
+            assert_eq!(official.quick_list(), json!({}));
+            assert!(official.one_phone("qa").is_none());
         }
         for (field, value) in [
             ("/serverInfo/name", json!("other")),
@@ -166,8 +161,9 @@ mod tests {
         assert!(!Features::from_hello(&fork).shareable());
         fork["capabilities"]["experimental"]["mobileRunnerM2"] = json!(true);
         let extended = Features::from_hello(&fork);
-        assert!(extended.shareable() && extended.single_status && extended.wave2);
-        assert!(extended.light_status && !extended.reviewed_stock);
+        assert!(extended.shareable() && extended.phone_status && extended.wave2);
+        assert!(!extended.reviewed_stock);
+        assert_eq!(extended.quick_list(), json!({"sample_cpu":false}));
     }
 
     #[test]

@@ -88,7 +88,7 @@ def serve():
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
     m2 = Path.home() / "single-phone-status"
     wave2 = (Path.home() / "wave2").is_file() or m2.exists()
-    light = (Path.home() / "light-status").exists()
+    options = Path.home() / "status-options"
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
     reverse_installs = (Path.home() / "reverse-installs").is_file()
@@ -106,8 +106,6 @@ def serve():
             if stock:
                 result["serverInfo"]["version"] = modern.read_text() if modern.exists() else "0.21.0"
                 result["capabilities"].update(prompts={}, resources={})
-                if light:
-                    result["capabilities"]["experimental"] = {"mobileRunnerLightStatus": {}}
             if exact_tap:
                 result["capabilities"]["experimental"] = {"mobileRunnerExactTap": True}
             if wave2:
@@ -125,6 +123,9 @@ def serve():
                                 {"name": "future_tool", "inputSchema": {"properties": {}}}]}
             if stock or (Path.home() / "linked-boot").exists():
                 result["tools"].append({"name": "sim_pairs", "inputSchema": {"properties": {}}})
+            if options.exists():
+                props = {"phone": {"type": "string"}, "cpu": {"type": "boolean"}}
+                result["tools"].append({"name": "phones_list", "inputSchema": {"properties": props}})
             if wave2:
                 props = {"settle": {"type": "boolean"}, "format": {"type": "string"}}
                 if resize:
@@ -190,8 +191,15 @@ def serve():
                     data = {"phones": [phone("qa", state)]}
                     if state == "starting":
                         state = "running"
+            elif name == "phones_list" and target and options.read_text():
+                assert args == {"phone": "qa", "cpu": False}
+                if options.read_text() == "wrong":
+                    data = {"phones": [phone("busy", "running")]}
+                else:
+                    text, error = "status unavailable", True
             elif name == "phones_list":
-                assert args == {} or ((wave2 or light) and args == {"sample_cpu": False})
+                quick = {"cpu": False} if options.exists() else {"sample_cpu": False} if wave2 else {}
+                assert args in ({}, quick) or (options.exists() and args == dict(quick, phone="qa"))
                 if state == "starting" and interrupted.exists():
                     active.touch()
                     return  # Drop a status reply after acknowledging sim_start.
@@ -215,6 +223,8 @@ def serve():
                     updates = status.get(device["name"])
                     if device["state"] == "running" and updates:
                         device.update(updates.pop(0))
+                if target:
+                    data["phones"] = [device for device in data["phones"] if device["name"] == target]
                 if state == "starting":
                     state = "running"
             elif name == "sim_start" and target == "busy" and (Path.home() / "busy-host").exists():
@@ -590,21 +600,37 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(inventory["firmwares"])
         self.assertFalse(any(tool in ("sim_start", "sim_stop") for _, tool, _ in self.calls()))
 
-    def test_patched_release_skips_the_cpu_sample_and_keeps_the_release_features(self):
+    def test_status_options_skip_the_cpu_sample_and_read_only_the_started_phone(self):
         (self.root / "stock-022").write_text("0.23.0")
-        (self.root / "light-status").touch()
+        (self.root / "status-options").touch()
         inventory = self.value("list_x86sim", live=True, include_firmware=True)
         self.assertTrue(inventory["supports_clone"] and inventory["supports_firmware"])
         for name in ("qa", "busy"):
             self.ok("start_ios", target=name, x86sim=name)
         calls = self.calls()
-        reads = [args for _, op, args in calls if op == "phones_list"]
-        self.assertGreater(len(reads), 3)
-        self.assertEqual(reads, [{"sample_cpu": False}] * len(reads))
+        every, one = {"cpu": False}, {"cpu": False, "phone": "qa"}
+        # Discovery, then admission and boot of "qa". "busy" already runs.
+        self.assertEqual([args for _, op, args in calls if op == "phones_list"],
+                         [every, every, one, one, every])
         # Discovery has its own connection. Both sessions share the other one.
-        self.assertEqual([op for _, op, _ in calls].count("initialize"), 2)
+        for method in ("initialize", "tools/list"):
+            self.assertEqual([op for _, op, _ in calls].count(method), 2)
         self.ok("stop", target="qa")
         self.ok("stop", target="busy")
+
+    def test_unusable_status_options_fall_back_to_the_full_list(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        for response in ("refused", "wrong"):
+            with self.subTest(response=response):
+                (self.root / "status-options").write_text(response)
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                self.ok("start_ios", x86sim="qa")
+                self.ok("stop")
+                calls = self.calls()[before:]
+                self.assertEqual([args for _, op, args in calls if op == "phones_list"],
+                                 [{"cpu": False}, {"cpu": False, "phone": "qa"}, {}, {}])
+                self.assertEqual([op for _, op, _ in calls if op.startswith("sim_")],
+                                 ["sim_start", "sim_stop"])
 
     def test_clone_stopped_simulator_checks_inventory_and_hides_paths(self):
         (self.root / "stock-021").touch()

@@ -93,9 +93,10 @@ a query. The next read opens a fresh connection. This cleanup does not close
 active device sessions or native controls.
 
 For x86Sim, the first boot check verifies the entire device list and name
-aliases. On launchers advertising `mobileRunnerM2`, subsequent checks for a
-device we started can read just that profile with `phone_status`. If this
-optional query is rejected, the session uses the full inventory again.
+aliases. Subsequent checks for a device we started can read just that
+profile, with `phones_list` where it takes `phone` and `cpu`, or with
+`phone_status` on launchers advertising `mobileRunnerM2`. If this optional
+query is rejected, the session uses the full inventory again.
 Long starts back off from a 100 ms delay between checks to one second.
 
 On this PC the experimental service substitute could stall startup or leave
@@ -981,11 +982,12 @@ python3 -I tests/benchmark_x86sim_launcher.py \
 
 #### Starting a group without the CPU sample
 
-A stock launcher measures CPU for a second in every inventory, also while
-Mobile Runner waits for a phone to boot. The
-[0.23.0 patch](setup/x86sim/README.md#optional-ios-service-routing-for-0210-022-and-0230)
-lets Mobile Runner skip that sample. On 29 December 2026 we compared the
-stock and the patched 0.23.0 launcher on a 4-core Linux host.
+A stock launcher up to 0.23.0 measures CPU for a second in every inventory,
+also while Mobile Runner waits for a phone to boot. x86Sim has since added
+two options to that call. One skips the sample and the other reads a single
+device. The [0.23.0 patch](setup/x86sim/README.md#optional-ios-service-routing-for-0210-022-and-0230)
+includes them. On 29 December 2026 we compared the stock and the patched
+0.23.0 launcher on a 4-core Linux host.
 
 **No iPhone was started.** Both launchers read eight powered-off test
 profiles. A proxy between Mobile Runner and the launcher then reported each
@@ -994,23 +996,23 @@ three phones per row, started one after the other.
 
 | Simulated boot | Host processes | Stock total | Patched total | Saved per phone | Status reads per phone | Launcher CPU per phone |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 7.9 s | about 100 | 29.64 s | 24.43 s | 1.7 s | 8 → 16 | 0.05 → 0.07 s |
-| 8.5 s | about 100 | 29.63 s | 26.97 s | 0.9 s | 8 → 18 | 0.05 → 0.07 s |
-| 9.1 s | about 100 | 33.46 s | 28.59 s | 1.6 s | 9 → 19 | 0.06 → 0.08 s |
-| 8.5 s | about 2,600 | 30.85 s | 26.66 s | 1.4 s | 8 → 17 | 0.45 → 0.50 s |
+| 7.9 s | about 100 | 29.60 s | 24.97 s | 1.5 s | 8 → 17 | 0.04 → 0.05 s |
+| 8.5 s | about 100 | 29.55 s | 26.56 s | 1.0 s | 8 → 18 | 0.04 → 0.05 s |
+| 9.1 s | about 100 | 33.46 s | 28.17 s | 1.8 s | 9 → 19 | 0.05 → 0.06 s |
+| 8.5 s | about 2,600 | 30.67 s | 26.23 s | 1.5 s | 8 → 17 | 0.41 → 0.46 s |
 
 The first three pairs ran side by side, the last pair one after the other.
-In those three pairs a start took 1.4 to 2.0 s longer than the simulated
-boot on the stock launcher and 0.2 to 0.5 s longer on the patched one. The
+In those three pairs a start took 1.3 to 2.0 s longer than the simulated
+boot on the stock launcher and 0.3 to 0.4 s longer on the patched one. The
 saving does not grow with the boot time, so it matters most for fast starts
 and long groups.
 
-Every status read walks the host's process list and asks each open phone
-whether its input answers. The stock launcher's CPU sample keeps those reads
-a second apart. With the patched one, Mobile Runner waits at least 500 ms
-between them while a phone it started boots. Intervals of 100 to 250 ms
-saved up to 0.3 s more per phone but took 36 to 43 reads. No phone was open
-during this test, so repeat it with a live group before relying on the gain.
+Every status read walks the host's process list. The CPU sample keeps those
+reads a second apart. Without it, Mobile Runner waits at least 500 ms
+between them while a phone it started boots, and reads only that phone.
+A read of every device also asks each open phone whether its input answers.
+No phone was open during this test, so repeat it with a live group before
+relying on the gain.
 
 ### Measuring translated pages across live simulators
 

@@ -40,8 +40,10 @@ impl std::error::Error for Refusal {}
 pub(super) struct Features {
     pub(super) exact_tap: bool,
     pub(super) wave2: bool,
-    single_status: bool,
-    light_status: bool,
+    /// The fork's phone_status tool.
+    phone_status: bool,
+    /// phones_list can read one phone, or skip the one-second CPU sample.
+    list_options: bool,
     reviewed_stock: bool,
 }
 
@@ -49,16 +51,12 @@ impl Features {
     fn from_hello(hello: &Value) -> Self {
         let caps = &hello["capabilities"];
         let ext = &caps["experimental"];
-        let wave2 = ext["mobileRunnerWave2"] == true;
-        // Our patch for a reviewed release adds this one read option. The
-        // rest of its MCP contract is still the release's.
-        let light = ext["mobileRunnerLightStatus"].is_object();
-        let release = ext.is_null() || (light && ext.as_object().is_some_and(|e| e.len() == 1));
         Self {
             exact_tap: ext["mobileRunnerExactTap"] == true,
-            wave2,
-            single_status: ext["mobileRunnerM2"] == true,
-            light_status: wave2 || light,
+            wave2: ext["mobileRunnerWave2"] == true,
+            phone_status: ext["mobileRunnerM2"] == true,
+            // Only the tool list shows these.
+            list_options: false,
             // Reviewed releases dispatch requests by ID in mcp_parts/mod.rs and lock
             // actions by device. Recheck that contract before adding releases.
             reviewed_stock: hello["serverInfo"]["name"] == "x86sim"
@@ -70,12 +68,34 @@ impl Features {
                 && caps["prompts"].is_object()
                 && caps["resources"].is_object()
                 && caps["tools"].is_object()
-                && release,
+                && ext.is_null(),
         }
     }
 
     fn shareable(self) -> bool {
-        self.single_status || self.reviewed_stock
+        self.phone_status || self.reviewed_stock
+    }
+
+    /// Arguments that list every phone, without the CPU sample if possible.
+    fn quick_list(self) -> Value {
+        if self.list_options {
+            json!({"cpu": false})
+        } else if self.wave2 {
+            json!({"sample_cpu": false})
+        } else {
+            json!({})
+        }
+    }
+
+    /// The call that reads just this phone, if the launcher has one.
+    fn one_phone(self, phone: &str) -> Option<(&'static str, Value)> {
+        if self.list_options {
+            Some(("phones_list", json!({"phone": phone, "cpu": false})))
+        } else if self.phone_status {
+            Some(("phone_status", json!({"phone": phone, "sample_cpu": false})))
+        } else {
+            None
+        }
     }
 }
 
@@ -123,14 +143,18 @@ impl Mcp {
             match page["nextCursor"].as_str().filter(|s| !s.is_empty()) {
                 Some(cursor) => args = json!({"cursor":cursor}),
                 None => {
-                    let properties = tools
-                        .iter()
-                        .find(|tool| tool["name"] == "screenshot")
-                        .and_then(|tool| tool.pointer("/inputSchema/properties"));
+                    let accepts = |name: &str, argument: &str| {
+                        tools.iter().any(|tool| {
+                            tool["name"] == name
+                                && tool["inputSchema"]["properties"][argument].is_object()
+                        })
+                    };
                     self.preview = Some(PreviewSupport {
-                        max_width: properties.and_then(|p| p.get("max_width")).is_some(),
-                        if_none_match: properties.and_then(|p| p.get("if_none_match")).is_some(),
+                        max_width: accepts("screenshot", "max_width"),
+                        if_none_match: accepts("screenshot", "if_none_match"),
                     });
+                    self.features.list_options =
+                        accepts("phones_list", "phone") && accepts("phones_list", "cpu");
                     return Ok(tools);
                 }
             }
@@ -179,14 +203,21 @@ impl Mcp {
             "x86Sim MCP tools unavailable"
         );
         client.request("notifications/initialized", json!({}), RPC_TIMEOUT)?;
-        Ok(Self {
+        let mut mcp = Self {
             rpc: client,
             install,
             version: hello["serverInfo"]["version"].clone(),
             features: Features::from_hello(&hello),
             inventory: None,
             preview: None,
-        })
+        };
+        // From 0.23.0 on, a launcher can come with or without the phones_list
+        // options. Ask once per process. Its other sessions copy the answer.
+        let older = matches!(mcp.version.as_str(), Some("0.21.0" | "0.22.0" | "0.22.1"));
+        if mcp.features.reviewed_stock && !older {
+            let _ = mcp.tools();
+        }
+        Ok(mcp)
     }
 
     pub(super) fn call(&mut self, name: &str, args: Value, timeout: Duration) -> Result<Value> {
@@ -276,47 +307,43 @@ impl Mcp {
         profile: Option<&str>,
         timeout: Duration,
     ) -> Result<Arc<inventory::Snapshot>> {
-        if let Some(inventory) = self.inventory.clone() {
-            return inventory.read(timeout, |left| self.phones(left, false));
-        }
-        let Some(id) = profile.filter(|id| self.features.single_status && !id.is_empty()) else {
-            return self.phones(timeout, false).map(inventory::Snapshot::new);
-        };
         let started = Instant::now();
-        match self.call(
-            "phone_status",
-            json!({"phone":phone,"sample_cpu":false}),
-            timeout,
-        ) {
-            Ok(mut result) => {
-                let data = result["structuredContent"].take();
-                if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
-                    if row["name"] == phone && row["id"] == id {
-                        return Ok(inventory::Snapshot::new(data));
+        let owned = profile.filter(|id| !id.is_empty());
+        if let Some((id, (tool, args))) = owned.zip(self.features.one_phone(phone)) {
+            match self.call(tool, args, timeout) {
+                Ok(mut result) => {
+                    let data = result["structuredContent"].take();
+                    if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
+                        if row["name"] == phone && row["id"] == id {
+                            return Ok(inventory::Snapshot::new(data));
+                        }
                     }
                 }
+                Err(error) if self.rpc.disconnected() => return Err(error),
+                Err(_) => {}
             }
-            Err(error) if self.rpc.disconnected() => return Err(error),
-            Err(_) => {}
+            self.features.phone_status = false;
+            self.features.list_options = false;
         }
-        self.features.single_status = false;
         let left = timeout.saturating_sub(started.elapsed());
         ensure!(!left.is_zero(), "x86Sim status deadline exceeded");
-        self.phones(left, false).map(inventory::Snapshot::new)
+        match self.inventory.clone() {
+            Some(inventory) => inventory.read(left, |left| self.phones(left, false)),
+            None => self.phones(left, false).map(inventory::Snapshot::new),
+        }
     }
 
-    /// Boot checks return at once, yet still cover every phone on the host.
-    pub(super) fn surveys_at_once(&self) -> bool {
-        self.features.light_status && !self.features.single_status
+    /// Boot checks return at once instead of taking a second.
+    pub(super) fn quick_checks(&self) -> bool {
+        self.features.list_options || (self.features.wave2 && !self.features.phone_status)
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {
-        // Only a launcher that announces it understands sample_cpu. Stock ones
-        // reject unknown arguments. Keep CPU sampling for Studio's stats panel.
-        let args = if self.features.light_status && !sample_cpu {
-            json!({"sample_cpu": false})
-        } else {
+        // Keep CPU sampling for Studio's stats panel.
+        let args = if sample_cpu {
             json!({})
+        } else {
+            self.features.quick_list()
         };
         let mut result = self.call("phones_list", args, timeout)?;
         let data = result["structuredContent"].take();

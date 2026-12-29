@@ -15,16 +15,16 @@ const START_TIMEOUT: Duration = Duration::from_secs(240);
 const REGISTRATION_GRACE: Duration = Duration::from_secs(10);
 // Preserve quick readiness for warm phones. Long cold starts should not
 // spend hundreds of host surveys waiting for SpringBoard.
-fn poll_delay(elapsed: Duration, instant_survey: bool) -> Duration {
+fn poll_delay(elapsed: Duration, quick_check: bool) -> Duration {
     let ms = match elapsed.as_secs() {
         0..=1 => 100,
         2..=9 => 250,
         10..=59 => 500,
         _ => 1000,
     };
-    // Every survey also asks each open phone whether its input answers. The
-    // stock launcher's CPU sample keeps them apart. Without it, wait longer.
-    Duration::from_millis(if instant_survey { ms.max(500) } else { ms })
+    // Every check walks the host's whole process list. The one-second CPU
+    // sample used to keep them apart. Without it, wait longer.
+    Duration::from_millis(if quick_check { ms.max(500) } else { ms })
 }
 
 fn boot_timeout(value: Option<&str>) -> Result<Duration> {
@@ -372,9 +372,9 @@ impl X86Sim {
             }
             // A phone that already ran or was paused can be ready at any moment.
             // One started here needs seconds.
-            let survey = self.started.is_some() && self.client.surveys_at_once();
+            let quick = self.started.is_some() && self.client.quick_checks();
             thread::sleep(
-                poll_delay(began.elapsed(), survey)
+                poll_delay(began.elapsed(), quick)
                     .min(deadline.saturating_duration_since(Instant::now())),
             );
         }

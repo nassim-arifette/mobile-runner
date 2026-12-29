@@ -19,10 +19,20 @@ hardware services guest applications see. The switch is off by default
 and only applies to iOS. The full fork, JIT, graphics helper and memory
 policies have separate release schedules.
 
-The 0.23.0 patch also adds one read option to the release's MCP server.
-`phones_list` accepts `sample_cpu: false` and then answers at once
-instead of measuring CPU for a second. Mobile Runner uses it when the
-launcher announces it, which [shortens each start](../../PERFORMANCE.md#starting-a-group-without-the-cpu-sample).
+The 0.23.0 patch also includes two fixes that x86Sim merged on
+29 December 2026, after the release:
+
+- [Two `phones_list` options](https://github.com/x86sim/x86sim/commit/8feb4faf54b71cd17ee6a2ab72499a3c31894a36).
+  `cpu: false` answers at once instead of measuring CPU for a second.
+  `phone` reads a single device. Mobile Runner uses both when the
+  launcher's tool list shows them, which [shortens each start](../../PERFORMANCE.md#starting-a-group-without-the-cpu-sample).
+- [A pause no longer counts as idle time](https://github.com/x86sim/x86sim/commit/58c14655ea0547a6aedefebfc6641ac2853a4ff2).
+  Background services survive it, also with the density preset below.
+
+x86Sim merged its own version of two other parts of this patch that day:
+[zram under the name WSL gives it](https://github.com/x86sim/x86sim/commit/8a3ecdac344e6105724e8f4f12de29dd83b396fc)
+and [one cache check for phones started together](https://github.com/x86sim/x86sim/commit/75c21a23999852cc321c9dfe8d0ff0d2889bbf3d).
+A patch for a later release can leave all four out.
 
 Use a separate test catalog without accounts or personal data. Build
 on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
@@ -89,10 +99,11 @@ models, data, host limits, admission estimates and cache maintenance
 unchanged. You can configure a shared memory limit and maintenance
 separately. See the [measured group sizes](../../PERFORMANCE.md).
 
-x86Sim counts a pause as idle time. With the preset, quiet background
-services stop right after a phone resumes from a pause of a minute or
-more. They start again on demand. Mobile Runner never pauses the phones
-of a live group by itself. For a single phone, set
+The official launchers up to 0.23.0 count a pause as idle time. With the
+preset, quiet background services stop right after a phone resumes from a
+pause of a minute or more. They start again on demand. The staged 0.23.0
+launcher has x86Sim's fix. Mobile Runner never pauses the phones of a live
+group by itself. For a single phone on an official launcher, set
 `MOBILE_IDLE_PAUSE_SECS=0` to turn its automatic pause off.
 
 ## A shared limit for a test group
@@ -399,8 +410,8 @@ A paused phone gives memory back only on Linux 6.11 or newer, and only
 while **every** active swap is zram. Check `uname -r`. WSL's own disk swap
 counts too: run `apply --zram-only` to turn it off until the next WSL start,
 or set `swap=0` as in the printed `.wslconfig`. Some WSL kernels list the
-device as `/zram0`. Official launchers take that for a disk. The staged
-launcher recognizes it when it runs through `pool.sh --scopes`.
+device as `/zram0`. Official launchers up to 0.23.0 take that for a disk.
+The staged launcher recognizes it when it runs through `pool.sh --scopes`.
 
 Several phones also need more inotify instances than Linux allows one user
 by default (128). [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)

@@ -175,16 +175,16 @@
          }
 --- a/tools/launcher/core/src/instance.rs
 +++ b/tools/launcher/core/src/instance.rs
-@@ -562,11 +562,16 @@
+@@ -562,11 +562,15 @@
  impl Phones {
      /// Every device, its CPU sampled over a second, its SpringBoard probed
      pub fn now() -> Phones {
-+        Self::over(1000)
+-        let insts = list();
++        Phones::of(list(), 1000)
 +    }
 +
-+    /// `now` with CPU sampled over `sample_ms`. With 0 it answers at once: CPU since this process's last report.
-+    pub fn over(sample_ms: u64) -> Phones {
-         let insts = list();
++    /// These devices, their CPU sampled over `sample_ms` (0: at once, the CPU since this process last asked)
++    pub fn of(insts: Vec<Instance>, sample_ms: u64) -> Phones {
          if insts.is_empty() {
              return Phones { limits: crate::limits::status_now().ok(), ..Default::default() };
          }
@@ -193,28 +193,72 @@
          // the limits' use from the same walk of /proc
          let limits = crate::limits::status_with(Some(&table.1)).ok();
          Phones { phones: summarize(&insts, st, true), limits, ..Default::default() }
+@@ -684,14 +688,16 @@
+ 
+ /// The devices' statuses, CPU sampled over `sample_ms`, and the /proc snapshot they came from
+ fn sampled(insts: &[Instance], sample_ms: u64) -> (Vec<Status>, Snapshot) {
+-    let mut table = report_snapshot();
++    let first = report_snapshot();
++    let st = with_monitor(|m| m.poll_inner(insts, Poll::Report(&first)));
++    if sample_ms == 0 {
++        return (st, first);
++    }
++    // the Monitor is not held meanwhile: calls made together each waited out the seconds of those before them
++    std::thread::sleep(std::time::Duration::from_millis(sample_ms));
++    let table = report_snapshot();
+     let st = with_monitor(|m| {
+-        let st = m.poll_inner(insts, Poll::Report(&table));
+-        if sample_ms == 0 {
+-            return st;
+-        }
+-        std::thread::sleep(std::time::Duration::from_millis(sample_ms));
+-        table = report_snapshot();
++        m.count_from(&first);
+         m.poll_inner(insts, Poll::Report(&table))
+     });
+     (st, table)
+@@ -1225,6 +1231,11 @@
+ }
+ 
+ impl Monitor {
++    /// The next poll counts CPU from `s`, whoever polled since
++    fn count_from(&mut self, s: &Snapshot) {
++        self.last.extend(s.1.iter().map(|(pid, r)| (*pid, (r.ticks, s.0, 0.0))));
++    }
++
+     /// (CPU %, PSS MB) of `pid`: CPU since the last poll that saw it, PSS cached for PSS_EVERY (here, and for every
+     /// process of this user in `shared`)
+     fn sample(&mut self, pid: u32, r: &ProcRow, now: std::time::Instant, hz: f64, bt: f64, shared: Option<&mut SharedPss>, every: f64) -> (f64, f64) {
 --- a/tools/launcher/core/src/bin/mcp_parts/mod.rs
 +++ b/tools/launcher/core/src/bin/mcp_parts/mod.rs
-@@ -114,7 +114,7 @@
+@@ -112,11 +112,13 @@
+     let phone = json!({"type": "string", "description": "the device: its name (as in the hub, e.g. \"QA\"), folder (device-a64-qa) or path. Default: the only running device, else the configured one"});
+     let priority = json!({"type": "string", "enum": x86sim_core::queue::PRIORITIES, "description": "your place among those you work with (the same X86SIM_GROUP; default: this session alone) while you wait: background (nice to have: takes free room only, nothing is stopped for it), normal (default), high. It never moves you ahead of another group"});
      let after = json!({"type": "string", "enum": ["full", "diff", "none"], "description": "what to answer with after the action settled: the whole screen (default), only what changed, or nothing"});
++    let listed = json!({"phone": {"type": "string", "description": "only this device (name, folder or path; default: every device)"},
++        "cpu": {"type": "boolean", "description": "false: answer at once instead of sampling CPU for a second (cpu_pct is then the use since the last call, 0 at the first), e.g. to poll a start"}});
      let mut t = json!([
          {"name": "phones_list", "description": "Every device, as the hub shows it: name, model, iOS version and whether it is installed, state (off / starting / running / stopping, or unresponsive: its processes run but SpringBoard has not answered for 10 s or more, restart it with sim_restart), home screen reached, memory (MB), CPU %, processes, uptime; the GPU helper's memory and the GPU it renders on (gpu_name, gpu_id; sim_gpu); responsive (SpringBoard answers; null while not known), locked (the Lock Screen is up: sim_system unlock; from the last few seconds' check) and hung (running, but SpringBoard has not answered for 10 s or more: restart the device).",
 -         "inputSchema": {"type": "object", "properties": {}}},
-+         "inputSchema": {"type": "object", "properties": {"sample_cpu": {"type": "boolean", "description": "false: answer at once, with CPU % since this server's last report (default true: CPU sampled over a second)"}}}},
++         "inputSchema": {"type": "object", "properties": listed}},
          {"name": "sim_status", "description": "Same as phones_list (kept for older clients).",
-          "inputSchema": {"type": "object", "properties": {}}},
+-         "inputSchema": {"type": "object", "properties": {}}},
++         "inputSchema": {"type": "object", "properties": listed}},
          {"name": "features_list", "description": "List a device's optional features: id, title, on/off, default, measured memory cost (MB) and whether it is paid every boot or only when used. Changes apply at the next boot.",
-@@ -549,7 +549,8 @@
+          "inputSchema": {"type": "object", "properties": {"phone": phone}}},
+         {"name": "feature_get", "description": "Whether one feature is on.",
+@@ -549,7 +551,9 @@
          return mcp_actions::batch(a, &|n, args| call(n, args).map(parts_of), &phone).map(|p| Answer::Parts(p, None));
      }
      if matches!(name, "phones_list" | "sim_status") {
 -        return Ok(Answer::Json(x86sim_core::json::value(&instance::Phones::now())?));
-+        let sample_ms = if a["sample_cpu"] == false { 0 } else { 1000 };
-+        return Ok(Answer::Json(x86sim_core::json::value(&instance::Phones::over(sample_ms))?));
++        let one = a["phone"].is_string() || a["device"].is_string();
++        let insts = if one { vec![phone()?] } else { instance::list() };
++        return Ok(Answer::Json(x86sim_core::json::value(&instance::Phones::of(insts, if a["cpu"] == false { 0 } else { 1000 }))?));
      }
      if name == "sim_devices" {
          return Ok(Answer::Json(json!({"devices": instance::list().into_iter().map(|i| json!({"name": i.name, "id": i.id, "label": format!("{} · {}", i.model, i.name), "path": i.dir, "os": i.ios, "installed": i.runtime_present, "unavailable": i.unavailable})).collect::<Vec<_>>(),
-@@ -969,9 +970,20 @@
+@@ -969,9 +973,20 @@
              };
          }
          "aot_status" => {
@@ -237,13 +281,152 @@
              let mut cfg = p.load_config();
              cfg.runtime_root = rt;
              cfg.device = Some(device.clone());
-@@ -1093,7 +1105,8 @@
-     match method {
-         "initialize" => Ok(json!({
-             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
--            "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
-+            // the one tool argument this build adds to the release: phones_list sample_cpu
-+            "capabilities": {"tools": {}, "resources": {}, "prompts": {}, "experimental": {"mobileRunnerLightStatus": {}}},
-             "serverInfo": {"name": "x86sim", "version": x86sim_core::setup::version()},
-             "instructions": INSTRUCTIONS
-         })),
+@@ -1120,8 +1135,9 @@
+     let turns: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>> = Default::default();
+     let mut tools = all_tools().clone();
+     annotate(&mut tools);
++    // (not the lists: a device's state is asked for while something else runs on it)
+     let with_phone: std::collections::HashSet<String> =
+-        tools.as_array().into_iter().flatten().filter(|t| t["inputSchema"]["properties"].get("phone").is_some()).filter_map(|t| t["name"].as_str().map(String::from)).collect();
++        tools.as_array().into_iter().flatten().filter(|t| t["inputSchema"]["properties"].get("phone").is_some() && !matches!(t["name"].as_str(), Some("phones_list" | "sim_status"))).filter_map(|t| t["name"].as_str().map(String::from)).collect();
+     let tools = Arc::new(tools);
+     let with_phone = Arc::new(with_phone);
+     let stdin = std::io::stdin();
+--- a/tools/launcher/core/src/mcpres.rs
++++ b/tools/launcher/core/src/mcpres.rs
+@@ -159,7 +159,7 @@
+         }
+         Uri::State(_) => {
+             let i = inst.as_ref().unwrap();
+-            let all: Value = serde_json::from_str(&text(&tool("phones_list", json!({}))?)).unwrap_or_default();
++            let all: Value = serde_json::from_str(&text(&tool("phones_list", json!({"phone": i.id}))?)).unwrap_or_default();
+             let device = all["phones"].as_array().into_iter().flatten().find(|p| p["id"] == i.id.as_str() || p["name"] == i.name.as_str()).cloned().unwrap_or(Value::Null);
+             let apps = match running() {
+                 Ok(()) => serde_json::from_str(&text(&tool("app_state", json!({"phone": phone}))?)).unwrap_or(Value::Null),
+--- a/tools/launcher/core/src/share/mcphttp/scope.rs
++++ b/tools/launcher/core/src/share/mcphttp/scope.rs
+@@ -85,7 +85,10 @@
+             if MANY_DEVICES.contains(&tool) {
+                 return Err(format!("{tool}: this link is for one device"));
+             }
+-            check_phone(p, args)?;
++            // (a list without a device named stays every device: the paired watch is found there)
++            if !matches!(tool, "phones_list" | "sim_status") || args.get("phone").is_some() || args.get("device").is_some() {
++                check_phone(p, args)?;
++            }
+         }
+         check_paths(tool, args)?;
+         if tool == "batch" {
+--- a/tools/launcher/core/src/services/jetsam.rs
++++ b/tools/launcher/core/src/services/jetsam.rs
+@@ -35,6 +35,9 @@
+ /// CPU s a process may use per CPU_WIN and still count as idle
+ const CPU_IDLE: f64 = 0.2;
+ const CPU_WIN: f64 = 10.0;
++/// a wait between two sweeps this much longer than POLL: this service itself stood still (a retail device's is frozen
++/// with it; the host slept)
++const STOOD: f64 = 15.0;
+ const RELAUNCH: f64 = 60.0;
+ /// a launching app has no scene yet: the scene signal counts once the process is this old
+ const SCENE_SETTLE: f64 = 20.0;
+@@ -748,7 +751,7 @@
+     let mut j = Jetsam::new(cfg, start);
+     while alive.load(std::sync::atomic::Ordering::SeqCst) {
+         j.sweep(&mut w, false, false);
+-        std::thread::sleep(Duration::from_secs_f64(POLL));
++        j.rest(|| false);
+     }
+     Ok(())
+ }
+@@ -770,6 +773,8 @@
+ pub struct Jetsam {
+     cfg: Config,
+     start: f64,
++    /// when the phone last went on after it stood still: idle and background time count from here at the earliest
++    awake: f64,
+     warned: f64,
+     front_asked: f64,
+     plists: HashMap<String, Option<plist::Dictionary>>,
+@@ -919,6 +924,27 @@
+         h[0].0 <= now - CPU_WIN + POLL && cpu - h[0].1 < CPU_IDLE
+     }
+ 
++    /// Until the next sweep: POLL s, and as long as the phone is paused. A paused phone's processes do nothing, which
++    /// is not being idle: they were killed in the freeze, or all at once at the thaw.
++    fn rest(&mut self, paused: impl Fn() -> bool) {
++        let t = now();
++        std::thread::sleep(Duration::from_secs_f64(POLL));
++        let mut stood = now() - t > POLL + STOOD;
++        while paused() {
++            stood = true;
++            std::thread::sleep(Duration::from_secs_f64(POLL));
++        }
++        if stood {
++            self.goes_on(now());
++        }
++    }
++
++    /// The phone goes on after it stood still: what it did before says nothing of now
++    fn goes_on(&mut self, now: f64) {
++        self.awake = now;
++        self.seen.values_mut().for_each(|s| s.cpu.clear());
++    }
++
+     /// CPU samples only (--status samples CPU_WIN first)
+     pub fn sample(&mut self, w: &mut dyn World) {
+         for (dpid, p) in w.procs() {
+@@ -1057,6 +1083,7 @@
+             };
+             let base = self.cfg.k(knob).max(if roomy && !st.uisvc { self.cfg.k("IDLE_HOT") } else { 0.0 });
+             let g = self.grace(&r.exe, base);
++            let since = since.max(self.awake);
+             // touched or typed while this app was in front: kept INPUT s
+             let used = inp != 0.0 && now - inp < self.cfg.k("INPUT") && st.fg_seen >= inp - 2.0 * POLL;
+             if now - since > g && !used {
+@@ -1098,7 +1125,7 @@
+             }
+         }
+         // HOT's long grace is for app opens: not at an untouched home screen
+-        let warm = now - inp.max(self.start) < self.cfg.k("IDLE_HOT");
++        let warm = now - inp.max(self.start).max(self.awake) < self.cfg.k("IDLE_HOT");
+         let host_apps = app_rows.iter().any(|&i| !has_any(&rows[i].exe, UISVC));
+         let tests_active = testing || crate::xctest::active(&self.cfg.data);
+         for r in &rows {
+@@ -1106,9 +1133,9 @@
+                 if (self.cfg.webkit_with_app && r.exe.contains("com.apple.WebKit.") && host_apps) || has_any(&r.exe, NEVER_EXT) {
+                     continue;
+                 }
+-                if let Some(sm) = r.sm.as_ref().filter(|sm| now - sm.0 > self.grace(&r.exe, self.cfg.k("EXT"))) {
++                if let Some(t) = r.sm.as_ref().map(|sm| now - sm.0.max(self.awake)).filter(|t| *t > self.grace(&r.exe, self.cfg.k("EXT"))) {
+                     if !self.debugged(r.dpid, r.start) {
+-                        killed.push((r.lpid, r.dpid, r.exe.clone(), format!("extension suspended {:.0} s", now - sm.0)));
++                        killed.push((r.lpid, r.dpid, r.exe.clone(), format!("extension suspended {t:.0} s")));
+                     }
+                 }
+                 continue;
+@@ -1128,7 +1155,7 @@
+                 continue;
+             }
+             // clean since its last dirty flip and since it was seen idle
+-            let since = jm.0.max(*st.clean.get_or_insert(now));
++            let since = jm.0.max(*st.clean.get_or_insert(now)).max(self.awake);
+             let base = match (dirty & 4 != 0, fg_app || tests_active || roomy || (self.cfg.hot.contains(name) && warm)) {
+                 (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app { self.cfg.k("IDLE_HOT") } else { 0.0 }),
+                 (false, true) => self.cfg.k("IDLE_HOT"),
+@@ -1169,6 +1196,7 @@
+         return Ok(());
+     }
+     let cfg = Config::from_env()?;
++    let state = PathBuf::from(env("X86SIM_STATE").unwrap_or_default());
+     let start = now();
+     let mut w = Live::new(cfg.clone(), start);
+     let mut j = Jetsam::new(cfg, start);
+@@ -1185,7 +1213,7 @@
+         if once {
+             return Ok(());
+         }
+-        std::thread::sleep(Duration::from_secs_f64(POLL));
++        j.rest(|| crate::pause::paused(&state));
+     }
+ }
+ 

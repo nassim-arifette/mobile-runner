@@ -199,7 +199,7 @@ function catalogRow(item, duplicate) {
   row.classList.toggle("held", held);
   row.querySelector(".dev-held").hidden = !held;
   if (held) row.title += " · You are in control. Agents are paused on this device.";
-  if (item.sleeping) row.title += " · " + sleepTip();
+  if (item.sleeping) row.title += " · " + sleepTip(item.card);
   if (item.awake) row.title += " · Kept awake";
   if (foreign)
     row.title = [item.name, foreign.target, (who || "Something") + (foreign.busy ? " is using this device" : " is starting this device")]

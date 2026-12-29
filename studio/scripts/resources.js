@@ -141,6 +141,7 @@ function paintHost() {
     if (starting.size) renderCatalog();
     syncForeignStarts();
   }
+  paintFarmIdle();
   const shown = keepAwakeShown();
   if (shown !== keepAwake.shown) paintKeepAwake();
   // F6: the Sleeping tooltips (card and sidebar row) name the idle time,
@@ -194,14 +195,24 @@ function withMemoryPreference(action, args) {
 // rows, so every tab agrees; a row without keep_awake is an older runner.
 function keepAwakeShown() {
   const idle = hostInfo.supported ? hostHeadroom(hostInfo.data)?.idlePauseSecs : null;
-  // idle_pause_secs 0: nothing auto-pauses, so there is nothing to keep awake.
+  // idle_pause_secs 0: only a live group with its own delay pauses, so without
+  // one there is nothing to keep awake.
   // missing: POST /keep-awake answered 404, so the toggle cannot work on this runner.
-  return keepAwake.supported === true && !keepAwake.missing && idle !== 0;
+  return keepAwake.supported === true && !keepAwake.missing &&
+    (idle !== 0 || [...cards.values()].some((c) => c.idlePause > 0));
 }
-function sleepTip() {
-  const idle = hostInfo.supported ? hostHeadroom(hostInfo.data)?.idlePauseSecs : null;
+function sleepTip(card) {
+  const idle = card?.idlePause || (hostInfo.supported ? hostHeadroom(hostInfo.data)?.idlePauseSecs : null);
   return "Sleeping · Studio paused it" + (idle > 0 ? " after " + idle + " s without activity" : " while it was idle") +
     " to save CPU. It wakes on your next action.";
+}
+// Say once why the devices of a live group cannot sleep, not for each of them.
+let idleRefusalShown = false;
+function showIdleRefusal(sessions) {
+  const refused = sessions.find((s) => typeof s.idle_pause_error === "string");
+  if (refused && !idleRefusalShown)
+    notify("Idle devices stay awake. " + scrubSecrets(refused.idle_pause_error), true);
+  idleRefusalShown = !!refused;
 }
 // Kept-awake targets from a sessions reply. seq: keepAwake.seq when that
 // read started; a toggle since then wins over it. Returns true on a change.
@@ -221,7 +232,7 @@ function applyKeepAwake(sessions, seq) {
   }
   // Once: idle_pause_secs says whether anything auto-pauses at all.
   if (first && hostInfo.supported === null) readHost();
-  if (changed) paintKeepAwake();
+  if (changed || keepAwakeShown() !== keepAwake.shown) paintKeepAwake();
   return changed;
 }
 function paintKeepAwake() {

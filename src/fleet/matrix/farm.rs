@@ -21,7 +21,11 @@ use density::Density;
 use device::{Device, Prepared};
 use lease::Lease;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +60,15 @@ pub(super) struct Farm {
     /// start with just those recipes. No retry is performed automatically.
     #[serde(default)]
     pub(super) keep_running: bool,
+    /// For keep_running only. Pause a device after this many seconds without a
+    /// call, also while the rest of the group starts. Its next call resumes it.
+    /// Apps do not run or receive anything while paused. Omit or use 0 to keep
+    /// the group awake.
+    #[schemars(range(min = 0, max = 86400))]
+    idle_pause_secs: Option<u32>,
 }
+
+const MAX_IDLE_PAUSE_SECS: u32 = 24 * 60 * 60;
 
 impl Farm {
     pub(super) fn run(&self, run: MatrixExecution<'_>) -> Result<Reply> {
@@ -88,6 +100,18 @@ impl Farm {
                 "pressure_wait_ms requires keep_running and must be 0..60000",
             ));
         }
+        if self
+            .idle_pause_secs
+            .is_some_and(|secs| !self.keep_running || secs > MAX_IDLE_PAUSE_SECS)
+        {
+            return Err(tool_error::invalid(
+                "idle_pause_secs requires keep_running and must be 0..86400",
+            ));
+        }
+        let idle_pause = self
+            .idle_pause_secs
+            .filter(|&secs| secs > 0)
+            .map(|secs| Duration::from_secs(secs.into()));
         let jobs = device::prepare(&self.devices, &run)
             .map_err(|e| tool_error::invalid(format!("{e:#}")))?;
         let names = &run.matrix.targets;
@@ -111,6 +135,9 @@ impl Farm {
         });
         if self.keep_running {
             summary["pressure_wait_ms"] = json!(pressure_wait);
+        }
+        if let Some(delay) = idle_pause {
+            summary["idle_pause_secs"] = json!(delay.as_secs());
         }
         if shared_budget.is_some() {
             summary["budget_shared_ram"] = json!(true);
@@ -166,6 +193,7 @@ impl Farm {
                         device,
                         position: i + 1,
                         keep_running: self.keep_running,
+                        idle_pause,
                         density,
                         tracker,
                     };
@@ -187,7 +215,7 @@ impl Farm {
         if self.keep_running {
             for (name, row) in names.iter().zip(&rows) {
                 if row["ok"] == true {
-                    lease.publish(name);
+                    lease.publish(name, idle_pause.is_none());
                 }
             }
             let (holds, waited, load) = admission.pressure();
@@ -235,6 +263,7 @@ struct Job<'a> {
     name: &'a str,
     position: usize,
     keep_running: bool,
+    idle_pause: Option<Duration>,
     density: Option<Density>,
     device: &'a Prepared<'a>,
     tracker: &'a Tracker<'a>,
@@ -299,10 +328,17 @@ impl Job<'_> {
                     .device
                     .retained_mib(permit.startup_mib(), trim_policy.filter(|_| trimmed));
                 permit.keep(retained, self.device.low_ram_profile());
+                if let Some(delay) = self.idle_pause {
+                    // The idle window starts now, not when the group did.
+                    runner.touch();
+                    if let Some(session) = self.run.fleet.watch().sessions.get_mut(self.name) {
+                        session.idle_pause = Some(delay);
+                    }
+                }
                 let mut row = json!({
                     "target": self.name, "ok": true,
                     "session": self.run.fleet.session_id(self.name), "boot_ms": boot_ms,
-                    "kept_awake": true, "retained_mib": retained
+                    "kept_awake": self.idle_pause.is_none(), "retained_mib": retained
                 });
                 if trim_policy.is_some() {
                     row["trimmed_after_boot"] = json!(trimmed);

@@ -54,6 +54,9 @@ impl Runner {
         max_width: Option<u32>,
         previous: Option<&str>,
     ) -> Result<crate::capture::Frame> {
+        if let Some(still) = self.still.as_ref().filter(|_| self.is_paused()) {
+            return Ok(still.clone());
+        }
         let frame = match self.current()? {
             Device::Android(d) => d.preview_capture(max_width, previous)?,
             Device::Vphone(d) => {

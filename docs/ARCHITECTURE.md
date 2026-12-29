@@ -84,8 +84,9 @@ sends a command. Changing a display label must never change input rules.
   against its intended engine before the first boot. The plan reads local
   metadata and host counters. The launcher checks actual availability.
 - [The lease](../src/fleet/matrix/farm/lease.rs) reserves new names in one
-  operation. Regular calls, keep-awake edits, previews and the idle monitor
-  skip reserved workers. The [admission gate](../src/fleet/matrix/farm/admission.rs)
+  operation. Regular calls, keep-awake edits and previews skip reserved
+  workers. So does the idle monitor, except for ready members of a live group
+  that has its own idle delay. The [admission gate](../src/fleet/matrix/farm/admission.rs)
   rechecks physical RAM and Windows commit before each boot. A worker
   retains its reservation through shutdown. Tests may overlap. Boots never
   overlap within a group. An unconfirmed shutdown blocks further admissions.

@@ -55,7 +55,8 @@ pub fn run_native(args: impl Iterator<Item = String>) -> Result<()> {
     )
 }
 
-const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+// The unit tests wait for a launcher that never answers.
+const RPC_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
 
 pub struct X86Sim {
     pub phone: String,

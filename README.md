@@ -166,7 +166,7 @@ Choose **Device groups** next to **New device** on the start screen. If a device
 Start with two devices. Pick an Android template and a copy count, or use **List devices** to select powered-off x86Sim profiles. You can mix Android and Apple devices in one group.
 
 1. **Check capacity** estimates how many devices fit while leaving RAM free for the host.
-2. **Start live group** boots one device at a time and keeps the screens open. Retry failed starts while the others keep running.
+2. **Start live group** boots one device at a time and keeps the screens open. Retry failed starts while the others keep running. Idle devices pause to save CPU and wake on their next action. Choose **When idle → Stay awake** if their apps must keep working in the background.
 3. Under **Run test → Live sessions**, select the group and click **Measure selected devices** before and after launching your app. Select a device and press <kbd>P</kbd> to inspect its CPU and memory use.
 
 For unattended tests, [queue up to 64 jobs](docs/GUIDE.md#start-a-device-group) and set **Parallel tests** to run up to eight at once. Each worker stops when its test finishes.

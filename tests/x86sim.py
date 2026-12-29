@@ -4,6 +4,7 @@
 python3 tests/x86sim.py PATH_TO_BINARY
 Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0, v0.22.0, v0.22.1 and v0.23.0, docs/JSON.md and mcp_parts/mod.rs.
 """
+import base64
 import contextlib
 import hashlib
 import json
@@ -260,6 +261,9 @@ def serve():
                 data = dict(phone=target, stopped=True)
             elif target != "busy" and not (target == "qa" and state == "running"):
                 text, error = "No such running phone", True
+            elif name == "sim_pause" and (Path.home() / "no-scope").exists():
+                text, error = (f"{target} runs without its own systemd scope (no systemd user manager, "
+                               "or X86SIM_IO_MAX=0): it cannot be paused"), True
             elif name in ("sim_pause", "sim_resume"):
                 data = dict(phone=target, paused=name == "sim_pause")
             elif name == "sim_crown":
@@ -1514,6 +1518,87 @@ class X86SimTest(unittest.TestCase):
         self.assertEqual(self.value("sessions"), [])
         self.assertTrue(self.farm(devices, [], plan_only=True)["ok"])
 
+    def session_until(self, client, **wanted):
+        deadline = time.monotonic() + 10
+        while True:
+            row = json.loads(client.tool("sessions")["content"][0]["text"])[0]
+            if all(row.get(key) == value for key, value in wanted.items()):
+                return row
+            self.assertLess(time.monotonic(), deadline, f"expected {wanted}, last {row}")
+            time.sleep(0.05)
+
+    def studio_post(self, url, path, data):
+        base, token = url.split("/#")
+        request = urllib.request.Request(base + path, json.dumps(data).encode(), headers={
+            "X-Mobile-Token": token, "Content-Type": "application/json", "Origin": base})
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            return reply.status, reply.read()
+
+    def test_live_group_pauses_idle_phones_and_the_next_call_resumes_them(self):
+        # The group's own delay works although setUp turns the default one off.
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        report = self.farm(devices, [], keep_running=True, idle_pause_secs=1)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["farm"]["idle_pause_secs"], 1)
+        self.assertIs(report["results"][0]["kept_awake"], False)
+        row = self.session_until(self.client, sleeping=True)
+        self.assertEqual((row["paused"], row["keep_awake"], row["idle_pause_secs"]), (True, False, 1))
+        self.assertNotIn("idle_pause_error", row)
+        # A page that opens now gets the last screen without waking the phone.
+        url = self.client.studio_url()
+        before = len(self.calls())
+        self.assertEqual(self.studio_post(url, "/preview", {"target": "phone"}), (200, base64.b64decode(PNG)))
+        self.assertEqual(len(self.calls()), before)
+        self.assertTrue(self.value("sessions")[0]["sleeping"])
+        self.ok("tap", target="phone", x=20, y=30)
+        self.assertEqual([name for _, name, _ in self.calls()[before:]], ["sim_resume", "tap"])
+        self.assertFalse(self.value("sessions")[0]["paused"])
+        # Another idle window pauses it again, unless a person keeps it awake.
+        self.session_until(self.client, sleeping=True)
+        self.studio_post(url, "/keep-awake", {"target": "phone", "on": True})
+        self.ok("resume_device", target="phone")
+        before = len(self.calls())
+        time.sleep(2.5)
+        self.assertEqual(len(self.calls()), before)
+        self.assertFalse(self.value("sessions")[0]["paused"])
+        self.studio_post(url, "/keep-awake", {"target": "phone", "on": False})
+        self.session_until(self.client, sleeping=True)
+        self.ok("stop", target="phone")
+        self.assertEqual([name for _, name, _ in self.calls()].count("sim_pause"), 3)
+
+    def test_ready_group_members_sleep_while_the_others_still_start(self):
+        (self.root / "stock-021").touch()
+        (self.root / "busy-host").touch()
+        devices = {k: {"x86sim": k} for k in ("qa", "busy")}
+        env = dict(HOME=str(self.root), MOBILE_X86SIM_SHARED_MCP="1", MOBILE_IDLE_PAUSE_SECS="0",
+                   MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"),
+                   MOBILE_X86SIM_LOW_RAM="1", MOBILE_X86SIM_FARM_ESTIMATE_MIB="1024",
+                   MOBILE_X86SIM_FARM_ADDITIONAL_MIB="512")
+        with contextlib.closing(Agent("--studio", env)) as agent:
+            agent.studio_url()
+
+            def group(plan):
+                response = agent.tool("run_matrix", targets=list(devices), steps=[], parallelism=1,
+                                      farm=dict(devices=devices, keep_running=True, reserve_mib=0, idle_pause_secs=1,
+                                                pressure_wait_ms=3000, plan_only=plan))
+                self.assertNotIn("isError", response, response)
+                return json.loads(response["content"][0]["text"])
+
+            if not all(row["fits_live_group"] for row in group(True)["results"]):
+                self.skipTest("Insufficient headroom for two test devices")
+            report = group(False)
+            self.assertEqual([r["ok"] for r in report["results"]], [True, False], report)
+            self.assertEqual(report["farm"]["retry_targets"], ["busy"])
+            power = [(name, args["phone"]) for _, name, args in self.calls() if name.startswith("sim_") and "phone" in args]
+            self.assertEqual(power, [("sim_start", "qa"), ("sim_pause", "qa"), ("sim_start", "busy")])
+            row = self.session_until(agent, target="qa", sleeping=True)
+            self.assertNotIn("farm_reserved", row)
+            self.assertNotIn("isError", agent.tool("snapshot", target="qa"))
+            self.assertFalse(json.loads(agent.tool("sessions")["content"][0]["text"])[0]["paused"])
+            self.assertNotIn("isError", agent.tool("stop", target="qa"))
+
     def test_ctrl_c_in_a_terminal_stops_the_phones(self):
         # A terminal signals the whole group, so a launcher in it would die first.
         env = dict(HOME=str(self.root), MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
@@ -1522,6 +1607,27 @@ class X86SimTest(unittest.TestCase):
             os.killpg(agent.proc.pid, signal.SIGINT)
             self.assertEqual(agent.proc.wait(timeout=10), 130)
         self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_st")], ["sim_start", "sim_stop"])
+
+    def test_a_group_that_cannot_pause_says_why_and_stays_usable(self):
+        (self.root / "no-scope").touch()
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        self.assertTrue(self.farm(devices, [], keep_running=True, idle_pause_secs=1)["ok"])
+        deadline = time.monotonic() + 10
+        while "idle_pause_error" not in (row := self.value("sessions")[0]):
+            self.assertLess(time.monotonic(), deadline, row)
+            time.sleep(0.05)
+        self.assertIn("runs without its own systemd scope", row["idle_pause_error"])
+        self.assertEqual((row["paused"], row["sleeping"]), (False, False))
+        self.ok("tap", target="phone", x=20, y=30)
+        # It is asked again after another idle window, not on every pass.
+        time.sleep(1.5)
+        self.assertLessEqual([name for _, name, _ in self.calls()].count("sim_pause"), 4)
+        # The reason goes away once the phone can be paused.
+        (self.root / "no-scope").unlink()
+        self.assertNotIn("idle_pause_error", self.session_until(self.client, sleeping=True))
+        self.ok("stop", target="phone")
 
     def test_pair_and_matrix(self):
         pair = self.value("start_pair", avd="Template", ios={"x86sim": "qa"})

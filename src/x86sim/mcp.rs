@@ -209,6 +209,11 @@ impl Mcp {
         Ok(mcp)
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn test(cmd: std::process::Command) -> Result<Self> {
+        Self::initialize(Installation::default(), cmd)
+    }
+
     fn initialize(install: Installation, cmd: std::process::Command) -> Result<Self> {
         let mut client =
             Rpc::spawn(cmd).context("starting x86sim mcp (check MOBILE_X86SIM_BIN)")?;

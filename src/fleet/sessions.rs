@@ -113,13 +113,16 @@ impl SessionView {
                 Capabilities::new(self.engine, self.serial.as_deref(), watch.has_guest(name))
                     .describe();
         }
-        watch.annotate(&mut row, name, self.paused);
+        // A busy device cannot tell. Its idle mark goes as soon as a call
+        // starts to wake it.
+        watch.annotate(&mut row, name, self.paused || self.engine == "Busy");
         row
     }
 }
 
 /// Seconds without a call before the idle monitor pauses a device, from
-/// `MOBILE_IDLE_PAUSE_SECS`. Defaults to 20. 0 turns the monitor off.
+/// `MOBILE_IDLE_PAUSE_SECS`. Defaults to 20. With 0 only live groups that
+/// choose their own delay are paused.
 pub fn idle_pause_secs() -> u64 {
     std::env::var("MOBILE_IDLE_PAUSE_SECS")
         .ok()
@@ -127,39 +130,57 @@ pub fn idle_pause_secs() -> u64 {
         .unwrap_or(20)
 }
 
+/// Longest refusal kept for a `sessions` row.
+const REFUSAL_CHARS: usize = 300;
+
 /// One pass of the idle monitor. Skips targets kept awake and busy runners,
-/// and marks each target that `pause` put to sleep. Keep awake turned on
-/// while `pause` ran wins: `wake` resumes that device, which gets no mark.
+/// and marks each target that `pause` put to sleep within its idle limit.
+/// Keep awake turned on while `pause` ran wins: `wake` resumes that device,
+/// which gets no mark.
 pub(super) fn sweep(
     slots: &Slots,
     watch: &Mutex<Watch>,
-    mut pause: impl FnMut(&str, &mut Runner) -> bool,
+    default: Option<Duration>,
+    mut pause: impl FnMut(&str, &mut Runner, Duration) -> Result<bool>,
     mut wake: impl FnMut(&mut Runner),
 ) {
-    // Never hold the fleet lock over ADB or QMP I/O.
+    // Never hold the fleet lock over ADB or QMP I/O. Nor a slot before its
+    // turn: the name of a device stopped meanwhile must be free at once.
     let slots: Vec<_> = slots
         .lock()
         .unwrap()
         .iter()
-        .map(|(name, slot)| (name.clone(), slot.clone()))
+        .map(|(name, slot)| (name.clone(), Arc::downgrade(slot)))
         .collect();
     for (name, slot) in slots {
+        let Some(slot) = slot.upgrade() else {
+            continue;
+        };
         let Ok(mut runner) = slot.try_lock() else {
             continue;
         };
         // Checked once the runner is held, so a flag set before this point
         // always prevents the pause.
-        let reserved = {
-            let w = lock_watch(watch);
-            w.awake.contains(&name) || w.farm.contains(&name)
-        };
-        if reserved || !pause(&name, &mut runner) {
+        let Some(limit) = lock_watch(watch).idle_limit(&name, default) else {
             continue;
-        }
+        };
+        let refusal = match pause(&name, &mut runner, limit) {
+            Ok(false) => continue,
+            Ok(true) => None,
+            Err(error) => Some(format!("{error:#}").chars().take(REFUSAL_CHARS).collect()),
+        };
+        let refused = refusal.is_some();
         // Marked under the runner lock, so a call that resumes the device
         // next always clears it afterwards. `keep_awake` sets its flag under
         // the watch lock, so it either sees this mark or is seen here.
         let mut w = lock_watch(watch);
+        // A group asked for its delay, so its caller can see why nothing sleeps.
+        if let Some(session) = w.sessions.get_mut(&name) {
+            session.idle_refusal = refusal.filter(|_| session.idle_pause.is_some());
+        }
+        if refused {
+            continue;
+        }
         if w.awake.contains(&name) {
             drop(w);
             wake(&mut runner);
@@ -170,12 +191,11 @@ pub(super) fn sweep(
 }
 
 impl Fleet {
-    pub fn monitor_idle(&self) {
-        let idle_secs = idle_pause_secs();
-        if idle_secs == 0 {
-            return;
-        }
-        let max_idle = Duration::from_secs(idle_secs);
+    /// Pauses idle devices in the background. A live group can choose a delay
+    /// of its own, also with `MOBILE_IDLE_PAUSE_SECS=0`. `keep_stills` keeps
+    /// the last screen of each sleeping device for Studio.
+    pub fn monitor_idle(&self, keep_stills: bool) {
+        let default = Some(Duration::from_secs(idle_pause_secs())).filter(|d| !d.is_zero());
         let (sessions, watch) = (Arc::downgrade(&self.slots), Arc::downgrade(&self.watch));
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -185,7 +205,8 @@ impl Fleet {
             sweep(
                 &sessions,
                 &watch,
-                |_, runner| runner.pause_if_idle(max_idle),
+                default,
+                |_, runner, limit| runner.pause_if_idle(limit, keep_stills),
                 |runner| {
                     let _ = runner.resume_if_paused();
                 },
@@ -258,7 +279,7 @@ impl Fleet {
             let Some(session) = watch.sessions.get_mut(target) else {
                 return Ok(None);
             };
-            if runner.is_paused() || runner.engine().is_none() {
+            if runner.engine().is_none() || runner.is_paused() && !runner.has_still() {
                 return Ok(None);
             }
             session.preview_engine = runner.engine();

@@ -1,6 +1,6 @@
 //! Device admission, startup and ownership of the running phone.
 use super::{catalog::valid_name, mcp::Mcp, X86Sim, RPC_TIMEOUT};
-use crate::proc;
+use crate::{capture::Frame, local_rpc::Unanswered, proc};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -423,6 +423,34 @@ impl X86Sim {
         self.paused = paused;
         Ok(())
     }
+
+    /// Pauses a phone that nobody uses. With `keep_still` it returns the last
+    /// screen. A launcher that refuses that read can still pause.
+    pub fn sleep(&mut self, keep_still: bool) -> Result<Option<Frame>> {
+        let still = match keep_still.then(|| self.preview_capture(None, None)) {
+            Some(Err(error)) if error.is::<Unanswered>() => return Err(error),
+            still => still.and_then(Result::ok),
+        };
+        match self.unattended(|phone| phone.pause(true)) {
+            // The launcher may still finish this pause. Let the next call
+            // resume the phone first. A phone that runs ignores that.
+            Err(error) if error.is::<Unanswered>() => self.paused = true,
+            result => result?,
+        }
+        Ok(still)
+    }
+
+    /// Runs work that nobody asked for. If the host is too busy to answer in
+    /// time, only this attempt is lost. The session keeps its own handle.
+    pub(super) fn unattended<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let Some(second) = self.client.rpc.second_handle() else {
+            return work(self);
+        };
+        let session = std::mem::replace(&mut self.client.rpc, second);
+        let result = work(self);
+        self.client.rpc = session;
+        result
+    }
 }
 
 impl Drop for X86Sim {
@@ -456,6 +484,64 @@ mod tests {
         let _other = lock_phone(temp.path(), "Test")?;
         drop(first);
         lock_phone(temp.path(), "busy")?;
+        Ok(())
+    }
+
+    /// Answers like the 0.23.0 launcher, except the first screenshot and the
+    /// first pause, as if the host was too busy for them.
+    #[cfg(unix)]
+    const BUSY_LAUNCHER: &str = r#"
+        reply() { echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}"; }
+        while read -r line; do
+            id=${line#*\"id\":}; id=${id%%,*}
+            case $line in
+            *'"method":"initialize"'*) reply '{"protocolVersion":"2025-06-18",
+                "serverInfo":{"name":"x86sim","version":"0.23.0"},
+                "capabilities":{"tools":{},"prompts":{},"resources":{}}}' | tr -d '\n'; echo ;;
+            *'"method":"notifications/'*) ;;
+            *'"name":"screenshot"'*)
+                [ -z "$shot" ] || reply '{"content":[{"type":"image","mimeType":"image/png","data":"PNG"}]}'
+                shot=1 ;;
+            *'"name":"sim_pause"'*)
+                [ -z "$pause" ] || reply '{"structuredContent":{"paused":true}}'
+                pause=1 ;;
+            *'"name":"sim_resume"'*) reply '{"structuredContent":{"paused":false}}' ;;
+            *) reply '{"content":[]}' ;;
+            esac
+        done"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_too_busy_for_an_idle_pause_costs_no_session() -> Result<()> {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c").arg(BUSY_LAUNCHER.replace("PNG", PNG));
+        let mut phone = X86Sim {
+            phone: "qa".into(),
+            model: "iPhone 16".into(),
+            os: "27.2".into(),
+            paused: false,
+            client: Mcp::test(command)?,
+            started: None,
+            restore_paused: None,
+            apps: Default::default(),
+            tap_release: None,
+            _lock: tempfile::tempfile()?,
+        };
+        // Without the last screen in time there is no pause either.
+        let error = phone.sleep(true).err().unwrap();
+        assert!(error.is::<Unanswered>(), "{error:#}");
+        assert!(error.to_string().contains("screenshot") && !phone.paused);
+        phone.tap(1, 2)?;
+        // A pause without an answer can still happen, so the next call resumes.
+        assert!(phone.sleep(true)?.is_some() && phone.paused);
+        phone.pause(false)?;
+        phone.tap(1, 2)?;
+        assert!(phone.sleep(false)?.is_none() && phone.paused);
+        phone.pause(false)?;
+        // A launcher that is gone is no busy host.
+        phone.client.rpc = crate::local_rpc::Rpc::spawn(std::process::Command::new("true"))?;
+        assert!(phone.sleep(true).is_err() && !phone.paused);
         Ok(())
     }
 

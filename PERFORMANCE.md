@@ -2443,7 +2443,7 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 | `MOBILE_ANDROID_LCD_SCALE` | unset | Try `0.75` or `0.5` on SDKs supporting experimental `-lcd-scaling-factor`. Changes the guest screen, density and screenshot coordinates. Check the returned screen size before replaying pixel-based tests. |
 | `MOBILE_ANDROID_QUICKBOOT` | 0 | Set 1 to let a writable template save a Quick Boot snapshot on clean stop. Then start read-only workers with the same settings. The SDK decides whether an existing snapshot is compatible. |
 | `MOBILE_ANDROID_CONSOLE` | enabled | Set 0 to use shell input and captures. Owned local emulators can reuse one authenticated console connection. A lost acknowledgement never triggers a replay of a gesture. |
-| `MOBILE_IDLE_PAUSE_SECS` | 20 | Set 0 for background tests that must keep running. Pausing saves CPU but retains guest memory. |
+| `MOBILE_IDLE_PAUSE_SECS` | 20 | Set 0 for background tests that must keep running. Pausing saves CPU but retains guest memory. A live group follows its own `farm.idle_pause_secs`. |
 
 The stock Android UI reader uses one ADB shell command per dump. The optional [instrumentation reader](docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators) reuses a connection. With the default polling schedule, `wait_for` uses intervals of 100, 200, 400, then 500 ms. For short-lived labels, specify `poll_ms` (50–5000). A running UI dump may outlast the wait deadline. Prefer a screenshot for a quick visual check on slow guests.
 

@@ -496,12 +496,10 @@ impl MatrixExecution<'_> {
         // Progress lives outside the runner, so `sessions`
         // and `matrix_status` see it while this lock is held.
         let tracker = self.tracker(name);
-        let row = self.steps(position, name, &mut runner, &tracker);
+        let row = self.fleet.waking(name, &mut runner, |runner| {
+            self.steps(position, name, runner, &tracker)
+        });
         tracker.finish(row["ok"] == true);
-        // The steps resumed a device the idle monitor paused.
-        if !runner.is_paused() {
-            self.fleet.watch().asleep.remove(name);
-        }
         row
     }
 }

@@ -23,6 +23,12 @@ async function refresh(frames) {
         if (s.progress) noteProgress(s.target, s.progress);
         // A run_matrix (ours or an agent's) or another long call holds it.
         if (c) c.runnerBusy = true;
+        // That call woke it. An agent can call without a gap in between.
+        if (c?.sleeping && s.sleeping === false) {
+          c.setPaused(false);
+          c.requestPreview();
+          stateChanged = true;
+        }
         continue;
       }
       if (
@@ -67,6 +73,7 @@ async function refresh(frames) {
     applySessionHolds(sessions, seq);
     // Keep awake as the runner sees it (keep_awake), every poll.
     applyKeepAwake(sessions, awakeSeq);
+    showIdleRefusal(sessions);
     for (const c of cards.values()) c.syncOthers?.();
     if (renaming?.target && !cards.has(renaming.target)) renaming.finish(false);
     if (selectedTarget && !cards.has(selectedTarget)) selectedTarget = null;

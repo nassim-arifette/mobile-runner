@@ -189,6 +189,7 @@ fn session() -> Result<Fleet> {
 fn serve_mcp(mode: McpMode) -> Result<()> {
     let fleet = session()?;
     let _link = studio::LinkGuard;
+    let with_studio = matches!(mode, McpMode::WithStudio);
     match mode {
         McpMode::Join => {
             let client = studio::Client::from_env()?;
@@ -202,7 +203,7 @@ fn serve_mcp(mode: McpMode) -> Result<()> {
         }
         McpMode::Local => {}
     }
-    fleet.monitor_idle();
+    fleet.monitor_idle(with_studio);
     let result = mcp::serve(&|name, args| fleet.call(name, args));
     studio::forget_link();
     fleet.close_all();
@@ -211,7 +212,7 @@ fn serve_mcp(mode: McpMode) -> Result<()> {
 
 fn run_studio(open_browser: bool) -> Result<()> {
     let fleet = session()?;
-    fleet.monitor_idle();
+    fleet.monitor_idle(true);
     let _link = studio::LinkGuard;
     let server = studio::Studio::new()?;
     server.announce("Open Mobile Runner Studio");

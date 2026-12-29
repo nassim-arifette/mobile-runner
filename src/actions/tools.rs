@@ -193,7 +193,8 @@ impl ToolKind {
         matches!(self, Self::HostRead | Self::HostWrite)
     }
 
-    fn is_interactive(self, name: &str, args: &Value) -> bool {
+    /// Whether a call resumes a paused device before it does anything there.
+    pub(crate) fn resumes(self, name: &str, args: &Value) -> bool {
         matches!(self, Self::Start | Self::Action | Self::CheckedAction)
             && !(name == "android_action"
                 && matches!(args["action"].as_str(), Some("list" | "trim_memory")))
@@ -209,7 +210,7 @@ impl Runner {
         kind: ToolKind,
         handler: fn(&mut Self, T) -> Result<Reply>,
     ) -> Result<Reply> {
-        let interactive = kind.is_interactive(name, &args);
+        let interactive = kind.resumes(name, &args);
         let parsed = decode(args)?;
         if interactive && kind != ToolKind::CheckedAction {
             self.resume_if_paused()?;

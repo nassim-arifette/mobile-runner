@@ -157,6 +157,21 @@ fn farm_slots_are_exclusive_and_never_steal_an_existing_target() -> Result<()> {
 }
 
 #[test]
+fn a_group_with_an_idle_delay_is_handed_over_without_keep_awake() -> Result<()> {
+    let fleet = Fleet::default();
+    let names = ["awake".to_owned(), "failed".to_owned(), "idle".to_owned()];
+    let mut lease = Lease::acquire(&fleet, &names, false)?.unwrap();
+    lease.publish("awake", true);
+    lease.publish("idle", false);
+    drop(lease);
+    let watch = fleet.watch();
+    assert!(watch.awake.iter().eq(["awake"]));
+    assert!(watch.farm.is_empty());
+    assert!(fleet.slots.lock().unwrap().keys().eq(["awake", "idle"]));
+    Ok(())
+}
+
+#[test]
 fn live_group_starts_accept_only_an_explicit_boot_only_request() -> Result<()> {
     let fleet = Fleet::default();
     let mut input = args(2);
@@ -177,6 +192,21 @@ fn live_group_starts_accept_only_an_explicit_boot_only_request() -> Result<()> {
     let mut invalid = input.clone();
     invalid["farm"]["pressure_wait_ms"] = json!(60_001);
     assert!(matrix(&fleet, invalid).is_err());
+    // Without a delay, or with 0, the group stays awake.
+    assert_eq!(plan["farm"].get("idle_pause_secs"), None);
+    for secs in [0, 1, 86_400] {
+        let mut configured = input.clone();
+        configured["farm"]["idle_pause_secs"] = json!(secs);
+        let shown = matrix(&fleet, configured.clone())?["farm"]["idle_pause_secs"].clone();
+        assert_eq!(shown, if secs == 0 { Value::Null } else { json!(secs) });
+        configured["farm"]["keep_running"] = json!(false);
+        assert!(matrix(&fleet, configured).is_err());
+    }
+    for secs in [json!(86_401), json!(-1), json!("20")] {
+        let mut invalid = input.clone();
+        invalid["farm"]["idle_pause_secs"] = secs;
+        assert!(matrix(&fleet, invalid).is_err());
+    }
     for (field, value) in [
         ("snapshot", json!({})),
         ("evidence", json!({"when":"always"})),

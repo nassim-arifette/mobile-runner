@@ -32,6 +32,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
     },
+    time::Duration,
 };
 
 type Slot = Arc<Mutex<Runner>>;
@@ -44,6 +45,11 @@ struct Session {
     preview_engine: Option<&'static str>,
     /// Captured once at start so profiling never waits on the device.
     profile: Arc<crate::profile::Source>,
+    /// Chosen by the live group that started this device. Takes the place of
+    /// `MOBILE_IDLE_PAUSE_SECS`.
+    idle_pause: Option<Duration>,
+    /// Why the last idle pause of a device with its own delay did not happen.
+    idle_refusal: Option<String>,
 }
 
 /// Also bounds per-target progress, keep-awake flags and the ended-session feed.
@@ -119,6 +125,8 @@ impl Watch {
                 id: self.next_session,
                 preview_engine: None,
                 profile: Arc::new(crate::profile::Source::Pending),
+                idle_pause: None,
+                idle_refusal: None,
             },
         );
     }
@@ -128,11 +136,33 @@ impl Watch {
         self.sessions.retain(|target, _| slots.contains_key(target));
     }
 
-    /// Adds `keep_awake`, `sleeping` and, while a matrix runs on the target,
-    /// `progress` to a `sessions` row.
+    /// How long `target` may stay idle before the monitor pauses it, or `None`
+    /// to leave it running. A live group can choose its own delay. It also
+    /// covers members that are ready while the rest of the group starts, since
+    /// no call can reach them yet. Other reserved devices are never paused.
+    fn idle_limit(&self, target: &str, default: Option<Duration>) -> Option<Duration> {
+        if self.awake.contains(target) {
+            return None;
+        }
+        self.sessions
+            .get(target)
+            .and_then(|session| session.idle_pause)
+            .or(default.filter(|_| !self.farm.contains(target)))
+    }
+
+    /// Adds `keep_awake`, `sleeping`, the delay of a live group and, while a
+    /// matrix runs on the target, `progress` to a `sessions` row.
     fn annotate(&self, row: &mut Value, target: &str, paused: bool) {
         row["keep_awake"] = json!(self.awake.contains(target));
         row["sleeping"] = json!(paused && self.asleep.contains(target));
+        if let Some(session) = self.sessions.get(target) {
+            if let Some(delay) = session.idle_pause {
+                row["idle_pause_secs"] = json!(delay.as_secs());
+            }
+            if let Some(why) = &session.idle_refusal {
+                row["idle_pause_error"] = json!(why);
+            }
+        }
         if let Some(progress) = self.progress.get(target).filter(|p| p.running()) {
             row["progress"] = json!(progress);
         }
@@ -230,7 +260,8 @@ pub fn catalog() -> Value {
             "read-only Android copies or powered-off x86Sim profiles. Use farm.plan_only to ",
             "check estimated memory before booting. To keep several guests live, use ",
             "farm.keep_running=true with steps=[] and parallelism=1. Successful boots ",
-            "stay awake until stopped or released from keep-awake. x86Sim data persists. ",
+            "stay awake until stopped or released from keep-awake. To save CPU, set ",
+            "farm.idle_pause_secs to pause each idle device until its next call. x86Sim data persists. ",
             "Supported steps are {}. ",
             "For an Android install step, set skip_matching_apk to the package name to ",
             "skip an identical single APK by SHA-256. Check unchanged_apk_steps for its one-based index. ",
@@ -487,8 +518,28 @@ impl Fleet {
             Access::Act if tool_kind(name) == ToolKind::Start => {
                 context::reserving(self, target, || runner.call(name, args))
             }
+            Access::Act if tool_kind(name).resumes(name, &args) => {
+                self.waking(target, runner, |runner| runner.call(name, args))
+            }
             Access::Act => runner.call(name, args),
             Access::Watch => runner.observe(name, args),
         }
+    }
+
+    /// Runs work that resumes `target`. Its idle mark goes first, so `sessions`
+    /// does not call the device asleep for as long as this work holds it.
+    fn waking<T>(
+        &self,
+        target: &str,
+        runner: &mut Runner,
+        work: impl FnOnce(&mut Runner) -> T,
+    ) -> T {
+        let asleep = self.watch().asleep.remove(target);
+        let result = work(runner);
+        // It can fail before it resumes the device.
+        if asleep && runner.is_paused() {
+            self.watch().asleep.insert(target.to_owned());
+        }
+        result
     }
 }

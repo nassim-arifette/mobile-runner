@@ -2,6 +2,7 @@
 use super::{X86Sim, RPC_TIMEOUT};
 use crate::{
     capture::Frame,
+    local_rpc::Unanswered,
     poll::PollInterval,
     snapshot::{self, Snapshot},
 };
@@ -154,11 +155,17 @@ impl X86Sim {
         }
     }
 
+    /// Studio reads these on its own, so a host too busy to answer in time
+    /// costs one picture and not the session.
     pub fn preview_capture(
         &mut self,
         max_width: Option<u32>,
         previous: Option<&str>,
     ) -> Result<Frame> {
+        self.unattended(|phone| phone.preview(max_width, previous))
+    }
+
+    fn preview(&mut self, max_width: Option<u32>, previous: Option<&str>) -> Result<Frame> {
         if let Some(support) = self.client.preview_support() {
             let mut args = json!({"format":"png","settle":false});
             if let Some(width) = max_width.filter(|_| support.max_width) {
@@ -172,11 +179,12 @@ impl X86Sim {
             }
             // A plain screenshot also works with launchers missing the preview
             // extension. Only a read may fall back to a second request.
-            if let Ok(frame) = self
+            match self
                 .call("screenshot", args, RPC_TIMEOUT)
                 .and_then(|reply| preview_frame(reply, max_width, seq))
             {
-                return Ok(frame);
+                Err(error) if !error.is::<Unanswered>() => {}
+                result => return result,
             }
         }
         Ok(Frame::Png(self.screenshot()?))

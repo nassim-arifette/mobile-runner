@@ -55,7 +55,9 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
     previews.delete(capture);
     if (view.disposed || capturing || hasCommands() || !c.screenReady || linkExpired) return;
     const ms = Number($("fps").value);
-    if (!manual && (!visible || document.hidden || c.paused || (!ms && !initial))) return;
+    // The runner keeps the last screen of a sleeping device. Ask for it once.
+    const kept = c.sleeping && initial && !c.url;
+    if (!manual && (!visible || document.hidden || (c.paused && !kept) || (!ms && !initial))) return;
     const priority = manual || feedback;
     const adaptive = !priority && ms < 0;
     let interval = adaptive ? delay : ms;

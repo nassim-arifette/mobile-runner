@@ -105,9 +105,9 @@ separately. See the [measured group sizes](../../PERFORMANCE.md).
 The official launchers up to 0.23.0 count a pause as idle time. With the
 preset, quiet background services stop right after a phone resumes from a
 pause of a minute or more. They start again on demand. The staged 0.23.0
-launcher has x86Sim's fix. Mobile Runner never pauses the phones of a live
-group by itself. For a single phone on an official launcher, set
-`MOBILE_IDLE_PAUSE_SECS=0` to turn its automatic pause off.
+launcher has x86Sim's fix. On an official launcher, choose **Stay awake**
+for a live group in Studio, or omit `farm.idle_pause_secs`, if this matters
+for your test. For single phones, set `MOBILE_IDLE_PAUSE_SECS=0`.
 
 ## A shared limit for a test group
 
@@ -281,6 +281,41 @@ Use `pause_device` and `resume_device` on a pinned session. Verify an
 action after resuming. Paused devices do not count as active capacity.
 To keep pages in place, set `X86SIM_PAUSED_SWAP=off` for that launcher.
 Memory pressure can still cause normal kernel paging.
+
+## Pause the idle phones of a group
+
+In Studio, a live group pauses each phone after 20 seconds without an
+action. **When idle** in the group settings changes the delay or keeps the
+group awake. Agents set `farm.idle_pause_secs` in `run_matrix`. The next
+action on a phone resumes it.
+
+A paused phone uses no CPU. [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)
+about 0.11 core for an idle one. Its apps, timers, chats and notifications
+stand still. When it resumes, its clock jumps forward and timers that came
+due fire at once. Check **Keep awake** on the card of any phone that must
+stay reachable.
+
+Three conditions apply.
+
+- x86Sim can only pause a phone that has its own systemd scope. This needs
+  a working user systemd manager and a nonzero `X86SIM_IO_MAX`. Phones that
+  share the single scope of `pool.sh` cannot pause, so add `--scopes`. When
+  x86Sim refuses, the phones stay awake, Studio says why, and `sessions`
+  returns the reason in `idle_pause_error`.
+- To get memory back as well, meet the conditions under
+  [Linux / WSL2 host memory tuning](#linux--wsl2-host-memory-tuning-zram--ksm--wslconfig).
+  x86Sim then compresses the pages of a phone that has been paused for a
+  minute. Upstream got about 1.2 GB back per phone. The first screen after
+  a resume then took 0.25 to 0.4 seconds instead of 0.12 on a quiet laptop,
+  0.4 to 1 second on a busy host, and once 5.9 seconds.
+- The runner still counts the full estimate of every paused phone before it
+  starts another one, because all of them can wake at once.
+
+A paused phone gets no calls, so x86Sim regards it as unused after 30
+minutes. When the host is full, the x86Sim hub or another client can then
+stop it to make room. A start from Mobile Runner never does. To exempt a
+phone, run `mobile-runner x86sim limits keep ID` after each start, with the
+`id` that `mobile-runner list-x86sim` shows.
 
 ## Legacy launcher patch
 

@@ -40,8 +40,10 @@ preference.
   scanning and system Python 3 available, a low-memory session also asks
   the kernel to merge identical anonymous pages in that process and its
   descendants. The request is best effort. Set `X86SIM_KSM=0` before
-  starting Mobile Runner to skip this request. The runner never enables
-  the host scanner. Avoid sharing across untrusted workloads. See
+  starting Mobile Runner to skip this request. From 0.22.0, x86Sim itself
+  opts every new phone in while the host scanner runs. Leave the scanner
+  off to keep their pages apart. The runner never enables it. Avoid
+  sharing across untrusted workloads. See
   [the launcher tests](#sharing-the-official-0210-launcher) below.
 - **The optimized x86Sim fork** also requests a 3 GiB soft memory threshold
   for the phone's Linux cgroup and includes early prefetch in the same scope.

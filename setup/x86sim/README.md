@@ -89,6 +89,12 @@ models, data, host limits, admission estimates and cache maintenance
 unchanged. You can configure a shared memory limit and maintenance
 separately. See the [measured group sizes](../../PERFORMANCE.md).
 
+x86Sim counts a pause as idle time. With the preset, quiet background
+services stop right after a phone resumes from a pause of a minute or
+more. They start again on demand. Mobile Runner never pauses the phones
+of a live group by itself. For a single phone, set
+`MOBILE_IDLE_PAUSE_SECS=0` to turn its automatic pause off.
+
 ## A shared limit for a test group
 
 On a Linux host or WSL 2 distribution with a working user systemd
@@ -383,6 +389,24 @@ sudo bash setup/x86sim/memory-tune.sh apply
 sudo bash setup/x86sim/memory-tune.sh ksm-idle
 # Print a recommended Windows %USERPROFILE%\.wslconfig (autoMemoryReclaim=gradual):
 bash setup/x86sim/memory-tune.sh wslconfig
+```
+
+x86Sim lets phones swap only while **every** active swap is zram. With the
+WSL disk swap still on, a paused phone gives no memory back. Run `apply
+--zram-only` to turn disk swap off until the next WSL start, or set
+`swap=0` as in the printed `.wslconfig`. Some WSL kernels list the device as
+`/zram0`. Official launchers take that for a disk. The staged launcher
+recognizes it when it runs through `pool.sh --scopes`.
+
+Several phones also need more inotify instances than Linux allows one user
+by default (128). [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)
+70 per phone during a boot and about 40 afterwards. Past the limit, apps and
+services stop noticing file changes. 1,024 instances cover about 25 running
+phones. For a larger group, choose a higher value:
+
+```bash
+echo fs.inotify.max_user_instances=4096 | sudo tee /etc/sysctl.d/60-x86sim.conf
+sudo sysctl --system
 ```
 
 Initialize the template once, check home and input readiness, and stop

@@ -114,6 +114,11 @@ function agentTooltip() {
 // call runs). The runner lists agents for 10 minutes; after a minute of
 // silence the footer says how long ago it was active instead.
 const AGENT_RECENT_MS = 60000;
+// The runner lists the agent seen last first.
+function agentRecent() {
+  return activity.agents.length > 0 &&
+    (activity.running.some((r) => isAgent(r.actor)) || serverNow() - activity.agents[0].seen < AGENT_RECENT_MS);
+}
 let agentsSaid = 0;
 function renderAgentStatus() {
   const label = $("mcpLabel");
@@ -132,7 +137,7 @@ function renderAgentStatus() {
     return;
   }
   const first = agents[0];
-  const recent = busy || serverNow() - first.seen < AGENT_RECENT_MS;
+  const recent = agentRecent();
   const more = agents.length > 1 ? " +" + (agents.length - 1) : "";
   $("mcpRowLabel").textContent = "AI agent";
   label.textContent = recent
@@ -149,9 +154,12 @@ function ghostPoint(x, y, width, height) {
   const pct = (v, size) => Math.min(100, Math.max(0, ((v + 0.5) / size) * 100));
   return [pct(x, width), pct(y, height)];
 }
+// Calls that change what the session list says about a device.
+const STATE_TOOLS = new Set(["stop", "pause_device", "resume_device", "pause_vphone", "resume_vphone"]);
 function onFreshEvents(fresh, first) {
   if (first) return;
   const now = activity.nowMs;
+  let recheck = false;
   for (const e of fresh) {
     if (activity.hover || activity.focus) if (matchesFilter(e)) activity.unseen++;
     if (e.tool === "control" && e.actor === "studio" && /automatically/.test(e.summary)) notify(e.summary + ".");
@@ -159,8 +167,15 @@ function onFreshEvents(fresh, first) {
     // tab's) makes that device's inspector snapshot stale. C30: a failed
     // call counts too (a test can tap, then fail a later step); a refused
     // (blocked) call never ran.
-    if (!e.readOnly && !e.blocked && e.tool !== "control")
-      for (const t of eventTargets(e)) cards.get(t)?.onInteract?.();
+    const acted = !e.readOnly && !e.blocked && e.tool !== "control";
+    for (const c of eventTargets(e).map((t) => cards.get(t)).filter(Boolean)) {
+      if (acted) c.onInteract?.();
+      if (e.blocked || !isAgent(e.actor)) continue;
+      // Any call wakes a sleeping device, also one that only reads.
+      if (c.paused || STATE_TOOLS.has(e.tool)) recheck = true;
+      // The end of a wait is news too: what it waited for is on the screen.
+      else if (acted || e.tool === "wait_for") c.screenChanged?.();
+    }
     // SEC-A11Y-03: each refused agent call is said once.
     if (e.blocked && isAgent(e.actor)) {
       const where = eventTargets(e).map(targetLabel).join(", ");
@@ -169,12 +184,14 @@ function onFreshEvents(fresh, first) {
     if (!isAgent(e.actor) || !e.ok || e.x === null || e.y === null || now - e.ts > GHOST_MAX_AGE_MS) continue;
     cards.get(e.target)?.ghost(e);
   }
+  if (recheck) refresh(false);
 }
 
 // ---- polling
 function activityDelay() {
   const watching = $("mcpDialog").open && activity.tab === "activity";
-  const base = watching || activity.agents.length || activity.running.length || holds.size ? ACTIVITY_FAST : ACTIVITY_SLOW;
+  const base = agentRecent() && !activity.failures ? ACTIVITY_LIVE
+    : watching || activity.agents.length || activity.running.length || holds.size ? ACTIVITY_FAST : ACTIVITY_SLOW;
   return Math.min(ACTIVITY_MAX_DELAY, base * 2 ** Math.min(activity.failures, 5));
 }
 function scheduleActivity(ms) {
@@ -213,6 +230,13 @@ async function pollActivity() {
     activity.failures = 0;
     if (!wasSupported) syncAgentPanel();
     onFreshEvents(fresh, first);
+    // Most of the quick reads bring no news. Then the page and the holds are
+    // brought up to date as often as without them.
+    const running = activity.running.map((r) => [r.actor, r.tool, r.since, ...eventTargets(r)].join(" ")).join("\n");
+    const news = fresh.length || running !== activity.shownRunning || !agentRecent();
+    if (!news && performance.now() - activity.shownAt < ACTIVITY_FAST) return;
+    activity.shownRunning = running;
+    activity.shownAt = performance.now();
     if (activity.control !== false && (holds.size || fresh.some((e) => e.tool === "control"))) await readControl();
     renderPresence();
     renderActivity();

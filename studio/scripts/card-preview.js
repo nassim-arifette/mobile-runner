@@ -1,5 +1,6 @@
 // The tab scheduler in previews.js budgets concurrent requests. Each card
 // owns its frame tag, adaptive delay and at most one displayed object URL.
+const FRESH_MS = 1500;
 function farmThumbnail(target) {
   return Number($("fps").value) === SELECTED_FIRST_REFRESH && cards.size > 1 && target !== currentTarget();
 }
@@ -44,6 +45,7 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
   let manual = false;
   let feedback = false;
   let delay = 0;
+  let freshUntil = 0;
   let lastRequest = 0;
   let shotFails = 0;
   const observer = new IntersectionObserver((entries) => {
@@ -60,18 +62,28 @@ function attachCardPreview(c, { view, setNote, updateHeading, hasCommands }) {
     if (!manual && (!visible || document.hidden || (c.paused && !kept) || (!ms && !initial))) return;
     const priority = manual || feedback;
     const adaptive = !priority && ms < 0;
+    const fresh = adaptive && performance.now() < freshUntil;
     let interval = adaptive ? delay : ms;
-    if (adaptive && farmThumbnail(target)) interval = Math.max(2000, interval);
-    if (adaptive && layout === "spotlight" && heroTarget !== target)
-      interval = Math.max(1000, interval);
+    if (adaptive && !fresh) {
+      if (farmThumbnail(target)) interval = Math.max(2000, interval);
+      if (layout === "spotlight" && heroTarget !== target) interval = Math.max(1000, interval);
+    }
     if (note.dataset.failedShot) interval = Math.max(interval, 3000);
     const due = manual || initial ? 0 : lastRequest + interval;
-    previews.set(capture, { due, adaptive, priority });
+    previews.set(capture, { due, adaptive, priority, fresh });
     wakePreviews(due);
   };
   observer.observe(viewport);
   c.requestPreview = () => {
     initial = true;
+    c.schedule();
+  };
+  // An agent's call on this device just ended. In the adaptive modes a card
+  // that had slowed down looks at once, then again soon: an app can draw a
+  // little after the call.
+  c.screenChanged = () => {
+    freshUntil = performance.now() + FRESH_MS;
+    delay = 0;
     c.schedule();
   };
   c.shot = () => {

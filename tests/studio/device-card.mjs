@@ -142,6 +142,161 @@ test("The press that gives a card the focus is read where the screen was, not wh
   card.dispose();
 });
 
+// A runner whose agent works on some devices: `add` records the end of one of its calls.
+function workingAgent(seen = 0) {
+  const events = [];
+  return {
+    add(target, more = {}) {
+      events.push({ id: events.length + 1, ts_ms: 90_000, actor: "mcp:Agent λ", target, tool: "tap",
+        summary: "Tap", ok: true, duration_ms: 40, ...more });
+    },
+    activity(url) {
+      const since = Number(/since=(\d+)/.exec(url)[1]);
+      return { events: events.filter((e) => e.id > since), next: events.length, truncated: false, running: [],
+        agents: [{ actor: "mcp:Agent λ", last_seen_ms: 90_000 - seen, calls: 1 }], now_ms: 90_000 };
+    },
+  };
+}
+const previewsOf = (ui, target, from = 0) =>
+  ui.requests.filter((r) => r.url === "/preview" && r.target === target && r.now >= from).map((r) => r.now - from);
+
+// Moves to the moment right after a card was read, when its next turn is
+// furthest away. Without automatic reads this only lets the time pass.
+async function justRead(ui, target) {
+  await ui.tick(20_000);
+  const before = previewsOf(ui, target).length;
+  let time = 0;
+  while (previewsOf(ui, target).length === before && time < 8000) {
+    await ui.tick(20);
+    time += 20;
+  }
+}
+
+test("A card shows what an agent's call did right after it, ahead of the cards that wait their turn", async () => {
+  for (const rate of [-1, -2]) {
+    const agent = workingAgent();
+    const ui = await studio(rate, (req) => req.previous ? unchanged() : thumbnail(), {}, [], {}, { activity: agent.activity });
+    const [used, ...others] = ["used", ...Array.from({ length: 30 }, (_, i) => "other-" + i)].map(ui.add);
+    for (const card of [used, ...others]) card.el[".viewport"].show(true);
+    // Thirty still cards keep the eight background reads a second busy.
+    await justRead(ui, "used");
+    const waits = previewsOf(ui, "used").slice(-2);
+    assert.ok(waits[1] - waits[0] >= 3000, "a still card is read every few seconds");
+    const from = ui.requests.at(-1).now + 1;
+    agent.add("used");
+    await ui.tick(1500);
+    const [first, second] = previewsOf(ui, "used", from);
+    assert.ok(first <= 300 + 125 + 1, `rate ${rate}: read ${first} ms after the call`);
+    // The app can draw after the call: it is read again soon.
+    assert.ok(second - first <= 320 + 125 + 1, `rate ${rate}: read again ${second - first} ms later`);
+    // The limit for all cards together stays.
+    assert.ok(ui.requests.filter((r) => r.now >= from && r.now < from + 1000).length <= 9);
+    await ui.tick(10_000);
+    const late = previewsOf(ui, "used").slice(-2);
+    assert.ok(late[1] - late[0] >= 3000, "the card slows down again");
+  }
+});
+
+test("Agents at work on many devices leave half of the reads to the other cards", async () => {
+  const agent = workingAgent();
+  const ui = await studio(-1, (req) => req.previous ? unchanged() : thumbnail(), {}, [], {}, { activity: agent.activity });
+  const targets = Array.from({ length: 24 }, (_, i) => "phone-" + i);
+  for (const target of targets) ui.add(target).el[".viewport"].show(true);
+  await ui.tick(20_000);
+  const from = ui.requests.at(-1).now + 1;
+  // A call ends on eight of the devices every second.
+  for (let second = 0; second < 10; second++) {
+    for (const target of targets.slice(0, 8)) agent.add(target);
+    await ui.tick(1000);
+  }
+  const reads = targets.map((target) => previewsOf(ui, target, from).length);
+  const total = (list) => list.reduce((sum, n) => sum + n, 0);
+  assert.ok(total(reads) <= 81, `${total(reads)} reads`);
+  assert.ok(reads.slice(0, 8).every((n) => n >= 4), `used: ${reads.slice(0, 8)}`);
+  assert.ok(reads.slice(8).every((n) => n >= 2), `others: ${reads.slice(8)}`);
+});
+
+test("Only a call that can show something new hurries a card, and only in the adaptive modes", async () => {
+  const quick = async (rate, more, seen) => {
+    const agent = workingAgent(seen);
+    const ui = await studio(rate, (req) => req.previous ? unchanged() : thumbnail(), {}, [], {}, { activity: agent.activity });
+    ui.add("phone").el[".viewport"].show(true);
+    await justRead(ui, "phone");
+    const reads = ui.requests.length;
+    const polls = ui.feedRequests.length;
+    agent.add("phone", more);
+    await ui.tick(1000);
+    return { reads: ui.requests.length - reads, polls: ui.feedRequests.length - polls };
+  };
+  assert.ok((await quick(-1, { tool: "tap" })).reads >= 2);
+  assert.ok((await quick(-1, { tool: "wait_for", read_only: true })).reads >= 2, "what a wait looked for is on the screen");
+  assert.equal((await quick(-1, { tool: "snapshot", read_only: true })).reads, 0);
+  assert.equal((await quick(-1, { tool: "tap", blocked: true, ok: false })).reads, 0);
+  assert.equal((await quick(3000, { tool: "tap" })).reads, 0, "a rate the person chose stays");
+  assert.equal((await quick(0, { tool: "tap" })).reads, 0, "Manual stays manual");
+  // The feed is read more often only while the agent works.
+  assert.ok((await quick(-1, {})).polls >= 3);
+  assert.ok((await quick(-1, {}, 61_000)).polls <= 1);
+});
+
+test("A device that an agent wakes, pauses or stops shows it without waiting for the next session read", async () => {
+  const agent = workingAgent();
+  const sessions = [{ target: "phone λ", session: 7, engine: "x86Sim", profile: "phone λ", screen_ready: true,
+    paused: true, sleeping: true, idle_pause_secs: 20 }];
+  let frame = 0;
+  const ui = await studio(-1, () => new Response("png", { headers: { "X-Mobile-Frame": "f" + ++frame } }),
+    {}, sessions, {}, { activity: agent.activity });
+  const card = ui.cards.get("phone λ");
+  card.el[".viewport"].show(true);
+  await ui.tick(5000);
+  assert.equal(card.paused, true);
+  const kept = ui.requests.length;
+  const reads = () => ui.fetches.filter((f) => f.name === "sessions").length;
+  const before = reads();
+  sessions[0] = { ...sessions[0], paused: false, sleeping: false };
+  // A read wakes it as well.
+  agent.add("phone λ", { tool: "snapshot", read_only: true });
+  await ui.tick(500);
+  assert.equal(reads(), before + 1);
+  assert.equal(card.paused, false);
+  assert.ok(ui.requests.length > kept, "the awake screen is read at once");
+  assert.equal(ui.requests.at(-1).url, "/preview");
+  // The agent pauses it, then stops it.
+  sessions[0] = { ...sessions[0], paused: true };
+  agent.add("phone λ", { tool: "pause_device" });
+  await ui.tick(500);
+  assert.equal(card.paused, true);
+  sessions.length = 0;
+  agent.add("phone λ", { tool: "stop" });
+  await ui.tick(500);
+  assert.equal(ui.cards.size, 0);
+});
+
+test("A sleeping device that an agent uses without a gap between its calls shows as awake", async () => {
+  const agent = workingAgent();
+  const sessions = [{ target: "phone λ", session: 7, engine: "x86Sim", profile: "phone λ", screen_ready: true,
+    paused: true, sleeping: true, idle_pause_secs: 20 }];
+  const ui = await studio(-1, () => new Response(null, { status: 204 }), {}, sessions, {}, { activity: agent.activity });
+  const card = ui.cards.get("phone λ");
+  card.el[".viewport"].show(true);
+  await ui.tick(3000);
+  // A call that leaves it asleep, such as reading its status, holds it.
+  sessions[0] = { target: "phone λ", session: 7, engine: "Busy", paused: false, sleeping: true };
+  await ui.refresh(false);
+  assert.deepEqual([card.paused, card.sleeping, card.runnerBusy], [true, true, true]);
+  // One that wakes it holds it at every read of the sessions.
+  sessions[0] = { ...sessions[0], sleeping: false };
+  const before = ui.requests.length;
+  agent.add("phone λ", { tool: "tap" });
+  await ui.tick(500);
+  assert.deepEqual([card.paused, card.sleeping, card.runnerBusy], [false, false, true]);
+  assert.ok(ui.requests.length > before, "its screen is read again");
+  // A device paused by hand is not asleep. Only its own row says it runs.
+  card.setPaused(true);
+  await ui.refresh(false);
+  assert.equal(card.paused, true);
+});
+
 test("A late preview from a scrolled card is also released after capture", async () => {
   let release;
   const ui = await studio(250, () => new Promise((resolve) => { release = resolve; }));

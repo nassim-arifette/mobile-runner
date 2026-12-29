@@ -210,12 +210,18 @@ impl Runner {
         if self.is_paused() || self.last_active.elapsed() < max_idle {
             return false;
         }
-        match self.device.as_mut() {
-            Some(Device::Android(a)) => a.pause().is_ok(),
-            Some(Device::Vphone(v)) if !v.booting() => v.pause().is_ok(),
-            Some(Device::X86Sim(d)) => d.pause(true).is_ok(),
-            _ => false,
+        let result = match self.device.as_mut() {
+            Some(Device::Android(a)) => a.pause(),
+            Some(Device::Vphone(v)) if !v.booting() => v.pause(),
+            Some(Device::X86Sim(d)) => d.pause(true),
+            _ => return false,
+        };
+        // The monitor runs every second and x86Sim reads the host's process
+        // list for each attempt. Wait for another idle window after a refusal.
+        if result.is_err() {
+            self.last_active = Instant::now();
         }
+        result.is_ok()
     }
 
     fn pause_device(&mut self, _: Empty) -> Result<Reply> {
@@ -307,6 +313,22 @@ mod tests {
         assert_eq!(runner.last_active, idle);
         assert!(runner.call("screenshot", json!({})).is_err());
         assert!(runner.last_active > idle);
+    }
+
+    #[test]
+    fn refused_idle_pause_waits_for_another_idle_window() {
+        // Physical phones refuse a pause before any ADB call.
+        let mut runner = Runner::test_android(Android::test("fixture", false, None));
+        let idle = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        runner.last_active = idle;
+        assert!(!runner.pause_if_idle(Duration::from_secs(20)));
+        let refused = runner.last_active;
+        assert!(refused > idle);
+        // The next pass of the monitor does not try again.
+        assert!(!runner.pause_if_idle(Duration::from_secs(20)));
+        assert_eq!(runner.last_active, refused);
     }
 
     #[test]

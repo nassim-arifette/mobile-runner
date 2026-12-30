@@ -12,7 +12,7 @@ mod sessions;
 #[cfg(test)]
 mod tests;
 
-pub use context::{gated, reserve, Access, Gate};
+pub use context::{check_start, gated, reserve, Access, Gate};
 pub use devices::requested_devices;
 pub(crate) use devices::udid_key;
 pub use sessions::idle_pause_secs;
@@ -30,7 +30,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     time::Duration,
 };
@@ -62,6 +62,10 @@ pub(crate) const MAX_PARALLEL: usize = 8;
 pub struct Fleet {
     slots: Arc<Slots>,
     shutting_down: Arc<AtomicBool>,
+    /// Held while the sessions close, see `close`.
+    closing: Arc<Mutex<()>>,
+    /// How to end the process after that, once a signal came.
+    exit_code: Arc<OnceLock<i32>>,
     watch: Arc<Mutex<Watch>>,
     pub(crate) profiler: Arc<crate::profile::Profiler>,
 }
@@ -307,8 +311,27 @@ impl Fleet {
         lock_watch(&self.watch)
     }
 
+    /// Closes every session. Does not return once `close_and_exit` has begun.
     pub fn close_all(&self) {
+        let _closing = self.close();
+        if let Some(code) = self.exit_code.get() {
+            std::process::exit(*code);
+        }
+    }
+
+    /// Closes every session and ends the process with `code`.
+    pub fn close_and_exit(&self, code: i32) -> ! {
+        let _ = self.exit_code.set(code);
+        let _closing = self.close();
+        std::process::exit(code)
+    }
+
+    /// Each caller ends the process next. So a second one must wait for the
+    /// first, which can still have most devices ahead of it. After Ctrl-C both
+    /// come: the signal handler, and the scenario whose step it interrupted.
+    fn close(&self) -> MutexGuard<'_, ()> {
         self.shutting_down.store(true, Ordering::Release);
+        let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut watch = self.watch();
             watch.awake.clear();
@@ -328,6 +351,7 @@ impl Fleet {
                 }
             });
         }
+        closing
     }
 
     fn check_running(&self) -> Result<()> {

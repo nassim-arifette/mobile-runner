@@ -290,7 +290,7 @@ class Group:
         before = memory()["MemAvailable"]
         farm = dict(devices=devices, keep_running=True, reserve_mib=args.reserve_mib, idle_pause_secs=self.delay)
         reply, ms = self.runner.tool("run_matrix", dict(targets=list(names), steps=[], parallelism=1, farm=farm),
-                                     600 * len(names))
+                                     1000 * len(names))
         rows = reply["results"]
         self.targets = {row["target"]: names[row["target"]] for row in rows if row["ok"]}
         self.report["start"] = dict(

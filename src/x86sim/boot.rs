@@ -11,8 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const START_TIMEOUT: Duration = Duration::from_secs(240);
+// A first boot that the CPU draws takes about five minutes, or longer on a
+// small computer. x86Sim reports a boot without progress, which ends the wait
+// early. So allow the others as much time as x86Sim gives its own phones.
+const START_TIMEOUT: Duration = Duration::from_secs(900);
 const REGISTRATION_GRACE: Duration = Duration::from_secs(10);
+// From the second minute of a boot, x86Sim calls a phone unresponsive when it
+// shows its home screen before it takes touches, as a slow computer can do.
+// x86Sim allows that for a minute and then restarts the phone, once.
+const UNRESPONSIVE_GRACE: Duration = Duration::from_secs(90);
 // Preserve quick readiness for warm phones. Long cold starts should not
 // spend hundreds of host surveys waiting for SpringBoard.
 fn poll_delay(elapsed: Duration, quick_check: bool) -> Duration {
@@ -57,7 +64,7 @@ pub(super) fn exact_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> 
     Ok(phone)
 }
 
-pub(super) fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
+fn installed_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
     let phone = exact_phone(list, name)?;
     ensure!(
         phone["installed"] == true,
@@ -66,6 +73,11 @@ pub(super) fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value>
     if let Some(reason) = phone["unavailable"].as_str().filter(|s| !s.is_empty()) {
         bail!("x86Sim {name:?} unavailable: {reason}");
     }
+    Ok(phone)
+}
+
+pub(super) fn select_phone<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
+    let phone = installed_phone(list, name)?;
     ensure!(phone["hung"] != true, "x86Sim {name:?} is unresponsive");
     Ok(phone)
 }
@@ -135,6 +147,8 @@ enum BootPhase {
     Registering(Instant),
     Resuming,
     Active,
+    /// Since when x86Sim gets no answer from the phone.
+    Unresponsive(Instant),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -147,13 +161,30 @@ enum Next {
 
 impl BootPhase {
     fn allow_native_restart(&mut self, now: Instant, started: &mut Started) {
-        if matches!(self, Self::Active) && !started.restarted {
+        if matches!(self, Self::Active | Self::Unresponsive(_)) && !started.restarted {
             *self = Self::Registering(now + REGISTRATION_GRACE);
             started.restarted = true;
         }
     }
 
     fn observe(&mut self, device: &Value, phone: &str, now: Instant) -> Result<Next> {
+        if device["hung"] == true {
+            let since = match *self {
+                Self::Unresponsive(since) => since,
+                _ => now,
+            };
+            let booting = !matches!(self, Self::Initial);
+            ensure!(
+                booting && now < since + UNRESPONSIVE_GRACE,
+                "x86Sim {phone:?} is unresponsive: {}",
+                device["hung_reason"]
+                    .as_str()
+                    .filter(|why| !why.is_empty())
+                    .unwrap_or("no reason given")
+            );
+            *self = Self::Unresponsive(since);
+            return Ok(Next::Wait);
+        }
         match device["state"].as_str() {
             Some("off") => match *self {
                 Self::Initial => Ok(Next::Start),
@@ -175,6 +206,15 @@ impl BootPhase {
                 Ok(Next::Ready)
             }
             Some("starting" | "running") => {
+                // x86Sim restarts a boot without progress once. Then it leaves
+                // the phone as it is, and waiting longer does not help. Until
+                // the guest runs, the reason can be from the boot before.
+                if let Some(why) = device["stalled"].as_str() {
+                    ensure!(
+                        device["uptime_ms"].is_null(),
+                        "x86Sim {phone:?} makes no progress in its boot: {why}"
+                    );
+                }
                 *self = Self::Active;
                 Ok(Next::Wait)
             }
@@ -203,7 +243,7 @@ impl Started {
         // A missing, ambiguous or replaced profile cannot authorize
         // shutdown by name. Require a fresh identity check on failure.
         self.verify_stop = true;
-        let device = select_phone(list, phone)?;
+        let device = installed_phone(list, phone)?;
         ensure!(
             self.id.as_deref().is_none_or(|id| device["id"] == id),
             "x86Sim profile changed during startup"
@@ -288,10 +328,11 @@ impl X86Sim {
         let began = Instant::now();
         let deadline = began + timeout;
         loop {
+            crate::fleet::check_start()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(
                 !remaining.is_zero(),
-                "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in {}s",
+                "x86Sim {phone:?} did not reach an interactive home screen (SpringBoard and input) in {}s. A first boot can take longer on a slow computer. To allow up to 1800 seconds, set MOBILE_X86SIM_BOOT_TIMEOUT_SECS",
                 timeout.as_secs()
             );
             // A failed shared inventory may leave our individual transport
@@ -305,7 +346,7 @@ impl X86Sim {
                 .boot_phones(phone, id, remaining.min(RPC_TIMEOUT))?;
             let device = match &mut self.started {
                 Some(owned) => owned.observe(&sample.list, phone, &mut phase)?,
-                None => select_phone(&sample.list, phone)?,
+                None => installed_phone(&sample.list, phone)?,
             };
             // Check the state under the phone lock. Group jobs must never
             // attach, resume or install an app into someone else's session.
@@ -627,8 +668,59 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_that_x86sim_gave_up_on_ends_the_wait() -> Result<()> {
+        let mut phase = BootPhase::Initial;
+        let now = Instant::now();
+        let mut device = json!({"state":"starting", "home":false, "stalled":"no frame λ"});
+        // The reason of the boot before goes once x86Sim starts the guest.
+        assert_eq!(phase.observe(&device, "Test", now)?, Next::Wait);
+        device["uptime_ms"] = json!(190_000);
+        let error = phase.observe(&device, "Test", now).unwrap_err();
+        assert!(error.to_string().ends_with("in its boot: no frame λ"));
+        device.as_object_mut().unwrap().remove("stalled");
+        assert_eq!(phase.observe(&device, "Test", now)?, Next::Wait);
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_boot_may_show_its_home_screen_before_it_takes_touches() -> Result<()> {
+        let began = Instant::now();
+        let hung = json!({"state":"unresponsive", "home":true, "hung":true,
+            "hung_reason":"input λ", "input":"down: λ"});
+        let ready = json!({"state":"running", "home":true, "hung":false, "input":"ready"});
+        // A phone that was already in this state when the start came fails it.
+        let mut phase = BootPhase::Initial;
+        let error = phase.observe(&hung, "QA", began).unwrap_err();
+        assert!(error.to_string().ends_with("unresponsive: input λ"));
+        phase = BootPhase::Active;
+        let last = began + UNRESPONSIVE_GRACE - Duration::from_secs(1);
+        for now in [began, last] {
+            assert_eq!(phase.observe(&hung, "QA", now)?, Next::Wait);
+        }
+        assert!(phase
+            .observe(&hung, "QA", began + UNRESPONSIVE_GRACE)
+            .is_err());
+        assert_eq!(phase.observe(&ready, "QA", last)?, Next::Ready);
+        // x86Sim restarts such a phone once. Its next boot has the time again.
+        let mut started = Started::default();
+        phase.allow_native_restart(last, &mut started);
+        for state in ["off", "starting"] {
+            assert_eq!(
+                phase.observe(&json!({"state":state}), "QA", last)?,
+                Next::Wait
+            );
+        }
+        assert_eq!(
+            phase.observe(&hung, "QA", began + UNRESPONSIVE_GRACE)?,
+            Next::Wait
+        );
+        assert!(started.restarted);
+        Ok(())
+    }
+
+    #[test]
     fn configurable_boot_budget_has_bounds() -> Result<()> {
-        assert_eq!(boot_timeout(None)?, Duration::from_secs(240));
+        assert_eq!(boot_timeout(None)?, START_TIMEOUT);
         assert_eq!(boot_timeout(Some("1"))?, Duration::from_secs(1));
         assert_eq!(boot_timeout(Some("1800"))?, Duration::from_secs(1800));
         for value in ["", "0", "1801", "two"] {

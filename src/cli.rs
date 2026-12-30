@@ -180,8 +180,7 @@ fn session() -> Result<Fleet> {
     let sessions = fleet.clone();
     ctrlc::set_handler(move || {
         studio::forget_link();
-        sessions.close_all();
-        std::process::exit(130);
+        sessions.close_and_exit(130)
     })?;
     Ok(fleet)
 }

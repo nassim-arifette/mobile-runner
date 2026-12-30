@@ -1063,6 +1063,30 @@ fn keep_awake_during_an_idle_pause_wins() {
 }
 
 #[test]
+fn a_second_shutdown_waits_for_the_first() {
+    let fleet = Fleet::default();
+    let slot = fleet.test_runner("a", android("emulator-5554", false, false));
+    let closed = std::sync::atomic::AtomicUsize::new(0);
+    let close = || {
+        fleet.close_all();
+        closed.fetch_add(1, Ordering::SeqCst);
+    };
+    // The first one has to wait for the device of this session.
+    let busy = slot.lock().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(close);
+        while !fleet.slots.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        scope.spawn(close);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(closed.load(Ordering::SeqCst), 0);
+        drop(busy);
+    });
+    assert_eq!(closed.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn a_group_delay_replaces_the_default_and_covers_members_that_wait_for_the_rest() {
     let fleet = Fleet::default();
     let own = Duration::from_secs(5);

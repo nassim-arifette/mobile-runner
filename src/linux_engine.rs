@@ -80,11 +80,15 @@ impl Installation {
             }
         }
         vars.extend(gpu.iter().map(|(key, value)| (*key, value.as_str())));
-        // Honor an explicit opt-out even when the launcher is inside WSL.
+        // Honor explicit choices even when the launcher is inside WSL.
         #[cfg(windows)]
         if session == Some(true) && env::var("X86SIM_KSM").as_deref() == Ok("0") {
             vars.push(("X86SIM_KSM", "0"));
         }
+        #[cfg(windows)]
+        let rate = env::var("SIMFB_HZ").ok();
+        #[cfg(windows)]
+        vars.extend(rate.as_deref().map(|rate| ("SIMFB_HZ", rate)));
         self.command_with_env(&vars, session == Some(true))
     }
 

@@ -131,7 +131,19 @@
  pub mod proc;
  
  use crate::exit::fail;
-@@ -636,6 +637,23 @@
+@@ -347,6 +348,11 @@
+         if g.dozen() && !self.is_set("SIMFB_MAX_INFLIGHT") {
+             self.set("SIMFB_MAX_INFLIGHT", "2");
+         }
++        // A phone drawn on the CPU spends the cores its apps run on. Half the
++        // images cost half of that and still move smoothly.
++        if g.kind == "cpu" && self.var("X86SIM_MOBILE_RUNNER") == "1" && !self.is_set("SIMFB_HZ") {
++            self.set("SIMFB_HZ", "30");
++        }
+     }
+ 
+     fn pairs(&self) -> Vec<(String, String)> {
+@@ -636,6 +642,23 @@
      keep: bool,
  }
  
@@ -155,7 +167,7 @@
  impl Boot {
      fn metal(&self) -> bool {
          !matches!(self.cfg.var("X86SIM_METAL").as_str(), "" | "0")
-@@ -763,7 +781,16 @@
+@@ -763,7 +786,16 @@
                  watches.push(std::thread::spawn(move || mtlvk::watch(&bin, Path::new(sock.strip_suffix(".sock").unwrap_or(&sock)), &p, &env, &log)));
              }
          }
@@ -173,6 +185,29 @@
          if prefetch {
              watches.push(self.prefetch_record(&st, &dev, &jc));
          }
+@@ -1648,6 +1680,22 @@
+         assert_eq!(after(Some("3"), g("NVIDIA", "NVIDIA GeForce RTX 5090")), ("3".to_string(), None));
+     }
+ 
++    /// Only Mobile Runner's profile lowers the rate, only on the CPU, and a value the user set stays
++    #[test]
++    fn gpu_defaults_cpu_rate() {
++        let after = |kind: &str, vars: &[(&str, &str)]| {
++            let mut c = Cfg { all: HashMap::new(), env: BTreeMap::new() };
++            c.all.extend(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
++            c.gpu_defaults(&crate::gpu::HelperGpu { kind: kind.into(), ..Default::default() });
++            c.env.get("SIMFB_HZ").cloned()
++        };
++        let runner = ("X86SIM_MOBILE_RUNNER", "1");
++        assert_eq!(after("cpu", &[runner]), Some("30".into()));
++        assert_eq!(after("cpu", &[]), None);
++        assert_eq!(after("cpu", &[runner, ("SIMFB_HZ", "24")]), None);
++        assert_eq!(after("integrated", &[runner]), None);
++    }
++
+     #[test]
+     fn stop_selects_only_services_of_this_state_directory() {
+         let dir = std::env::temp_dir().join(format!("x86sim-services-{}", std::process::id()));
 --- a/tools/launcher/core/src/instance.rs
 +++ b/tools/launcher/core/src/instance.rs
 @@ -562,11 +562,15 @@

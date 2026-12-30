@@ -52,7 +52,7 @@ async function xSettings(parent, device, features) {
     note.className = "x86-copy x86-error";
     note.textContent = error.message;
   }
-  function bind(input, tool, args, restore, saved) {
+  function bind(input, tool, args, restore, saved, effect = "The change takes effect at the next boot.") {
     input.onchange = async () => {
       input.disabled = true;
       try {
@@ -60,9 +60,9 @@ async function xSettings(parent, device, features) {
         await request(tool,args());
         saved?.();
         note.className = "x86-copy";
-        note.textContent = "Saved. The change takes effect at the next boot.";
+        note.textContent = "Saved. " + effect;
       } catch (e) {
-        restore();
+        await restore();
         failure(e);
       } finally { input.disabled = false; }
     };
@@ -93,6 +93,22 @@ async function xSettings(parent, device, features) {
       bind(gpu,"sim_gpu",() => ({gpu:gpu.value}),() => { gpu.value = previous; },() => { previous = gpu.value; });
       note.textContent = info.renders_on ? "Rendering on " + info.renders_on : "The GPU setting applies at the next boot.";
       container.append(xField("Renderer",gpu));
+      if (!info.gpus?.some((g) => g.usable && g.type !== "cpu"))
+        container.append(xNode("p","x86Sim finds no GPU it can use, so the CPU draws, which is slower. To set up this computer’s GPU, including one built into the processor, run mobile-runner setup x86sim --gpu in a terminal.","x86-copy"));
+      // x86Sim never changes the size of a device from experimental firmware.
+      if (["iPhone","iPad"].includes(xFamily(device.model)) && !device.model.endsWith("(retail)") &&
+          x86.tools.some((t) => t.name === "sim_fidelity")) {
+        const read = async () => (await request("sim_fidelity")).fidelity?.startsWith("fast") ? "fast" : "high";
+        const detail = xNode("select");
+        xOptions(detail,[["high","Full"],["fast","Reduced, draws faster"]],await read());
+        let kept = detail.value;
+        // x86Sim saves the choice before it tells a running device. Show what
+        // it saved, also when the device does not answer.
+        bind(detail,"sim_fidelity",() => ({preset:detail.value}),
+          async () => { detail.value = kept = await read().catch(() => kept); },() => { kept = detail.value; },
+          "A running device changes its effects now. A 3x iPhone changes its size at the next boot.");
+        container.append(xField("Detail",detail,"Reduced draws a 3x iPhone at 2x with fewer transparency and motion effects."));
+      }
     }
   } catch (e) { failure(e); }
 }
@@ -227,7 +243,7 @@ async function xLive(box, device, epoch) {
     const spec = x86.inventory?.specs?.[device.model];
     const summary = [
       d.paused ? "Paused" : d.state,
-      spec && spec.width + " × " + spec.height + " px",
+      spec && "Model screen " + spec.width + " × " + spec.height + " px",
       d.processes != null && d.processes + " processes",
       d.gpu_buffers && "Buffers " + d.gpu_buffers,
     ];

@@ -1,6 +1,9 @@
 //! Bound the diagnostics returned to callers and keep discovery inexpensive.
 use super::{mcp, RPC_TIMEOUT};
-use crate::local_rpc::diagnostic;
+use crate::{
+    linux_engine::{in_wsl, Engine as LinuxEngine},
+    local_rpc::diagnostic,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -8,9 +11,11 @@ use std::time::Duration;
 // Explicit check only. Starting WSL and probing Vulkan on each Studio refresh
 // would be expensive. A missing runtime is a useful report, not an RPC error.
 pub fn check_host() -> Result<Value> {
+    let install = LinuxEngine::X86Sim.resolve()?;
     mcp::query(|client| {
         let response = client.call("host_check", json!({"aot":false}), RPC_TIMEOUT)?;
-        let data = &response["structuredContent"];
+        let mut data = response["structuredContent"].clone();
+        explain_gpu(&mut data, install.gpu_advice(), in_wsl());
         // host_check omits input and display health. The read-only summary skips
         // probes on frozen devices. Keep the host report if this optional RPC fails.
         let live = if data["phones"].as_array().is_some_and(|p| !p.is_empty()) {
@@ -18,8 +23,24 @@ pub fn check_host() -> Result<Value> {
         } else {
             None
         };
-        host_report(data, live.as_ref())
+        host_report(&data, live.as_ref())
     })
+}
+
+// x86Sim only says that phones draw on the CPU. Add how to change that. In
+// WSL 2, leave out its row about native Linux drivers. They cannot work there,
+// and the row still warns once the phones draw on the GPU.
+fn explain_gpu(data: &mut Value, advice: &str, wsl: bool) {
+    let Some(checks) = data.get_mut("checks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    checks.retain(|check| !wsl || check["name"] != "Graphics (Vulkan)");
+    for check in checks {
+        if check["name"] == "GPU for phones" && check["level"] != "ok" {
+            let fix = check["fix"].as_str().unwrap_or_default();
+            check["fix"] = json!(format!("{fix} {advice}").trim_start());
+        }
+    }
 }
 
 fn host_report(data: &Value, live: Option<&Value>) -> Result<Value> {
@@ -231,6 +252,40 @@ mod tests {
         assert_eq!(report["checks"][0]["detail"], "λ".repeat(1024));
         data["ready"] = json!("true");
         assert!(host_report(&data, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_phone_drawn_on_the_cpu_comes_with_the_next_step() -> Result<()> {
+        let on_cpu = json!({"schema":1,"ready":true,"phones":[],"checks":[
+            {"name":"Graphics (Vulkan)","level":"warn","detail":"no GPU device node",
+                "fix":"Install your GPU's Vulkan driver."},
+            {"name":"GPU for phones","level":"warn","detail":"CPU (VROOOM)",
+                "fix":"No usable GPU: phones draw on the CPU (vrooom), slower."},
+            {"name":"Memory","level":"warn","detail":"6.8 GB","fix":"Close apps."}]});
+        let mut data = on_cpu.clone();
+        explain_gpu(&mut data, "Run the GPU setup.", false);
+        assert_eq!(data["checks"][0], on_cpu["checks"][0]);
+        assert_eq!(
+            data["checks"][1]["fix"],
+            "No usable GPU: phones draw on the CPU (vrooom), slower. Run the GPU setup."
+        );
+        assert_eq!(data["checks"][2], on_cpu["checks"][2]);
+        // WSL 2 has no native Linux driver, also when the phones draw on the GPU.
+        let mut data = on_cpu;
+        data["checks"][1]["level"] = json!("ok");
+        data["checks"][1]["fix"] = json!("");
+        explain_gpu(&mut data, "Run the GPU setup.", true);
+        assert_eq!(
+            host_report(&data, None)?["diagnosis"]["warnings"],
+            json!(["Memory"])
+        );
+        assert_eq!(data["checks"][0]["fix"], "");
+        // A malformed answer stays an error of the report.
+        for mut data in [json!(null), json!([]), json!({"checks":7})] {
+            explain_gpu(&mut data, "Run the GPU setup.", true);
+            assert!(host_report(&data, None).is_err());
+        }
         Ok(())
     }
 

@@ -151,7 +151,7 @@ def serve():
             elif name == "host_check":
                 assert args == {"aot": False}
                 data = dict(ready=False, phones=[], text="duplicate report", checks=[
-                    dict(name="GPU for phones", level="warn", detail="CPU (lavapipe)"),
+                    dict(name="GPU for phones", level="warn", detail="CPU (VROOOM)"),
                     dict(name="Runtimes", level="fail", detail="none installed",
                          fix="See x86sim runtime list")],
                     limits=dict(can_boot=True, reasons=[], held=[{"pid": 42}]))
@@ -456,7 +456,8 @@ class X86SimTest(unittest.TestCase):
         report = self.value("check_x86sim")
         self.assertIs(report["ready"], False)
         self.assertEqual(report["schema"], 1)
-        self.assertEqual(report["checks"][0]["detail"], "CPU (lavapipe)")
+        self.assertEqual(report["checks"][0]["detail"], "CPU (VROOOM)")
+        self.assertIn("mobile-runner setup x86sim --gpu", report["checks"][0]["fix"])
         self.assertEqual(report["checks"][1]["fix"], "See x86sim runtime list")
         self.assertEqual(report["diagnosis"]["phase"], "missing_runtime")
         self.assertEqual(report["diagnosis"]["warnings"], ["GPU for phones"])

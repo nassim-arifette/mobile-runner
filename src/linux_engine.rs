@@ -4,6 +4,9 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{env, fs, path::Path, process::Command, time::Duration};
 
+mod gpu;
+pub(crate) use gpu::in_wsl;
+
 #[derive(Clone, Copy)]
 pub enum Engine {
     Isim,
@@ -16,6 +19,8 @@ pub struct Installation {
     pub distro: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     optimized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu: Option<gpu::GpuDriver>,
 }
 
 fn launcher_switch(name: &str) -> Result<Option<bool>> {
@@ -46,6 +51,7 @@ impl Installation {
 
     fn x86sim_profile(&self, session: Option<bool>) -> Result<Command> {
         let profile = launcher_switch("X86SIM_MOBILE_RUNNER")?.or(self.optimized);
+        let gpu = self.gpu_vars();
         let mut vars = Vec::new();
         if let Some(enabled) = profile {
             vars.push(("X86SIM_MOBILE_RUNNER", if enabled { "1" } else { "0" }));
@@ -73,11 +79,16 @@ impl Installation {
                 }
             }
         }
-        // Honor an explicit opt-out even when the launcher is inside WSL.
+        vars.extend(gpu.iter().map(|(key, value)| (*key, value.as_str())));
+        // Honor explicit choices even when the launcher is inside WSL.
         #[cfg(windows)]
         if session == Some(true) && env::var("X86SIM_KSM").as_deref() == Ok("0") {
             vars.push(("X86SIM_KSM", "0"));
         }
+        #[cfg(windows)]
+        let rate = env::var("SIMFB_HZ").ok();
+        #[cfg(windows)]
+        vars.extend(rate.as_deref().map(|rate| ("SIMFB_HZ", rate)));
         self.command_with_env(&vars, session == Some(true))
     }
 
@@ -129,11 +140,23 @@ impl Engine {
         proc::home().join(format!("{}.json", self.name()))
     }
 
-    fn installation(self) -> Installation {
-        let mut saved: Installation = fs::read(self.settings())
+    fn saved(self) -> Installation {
+        fs::read(self.settings())
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    fn save(self, install: &Installation) -> Result<()> {
+        fs::create_dir_all(proc::home())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(proc::home())?;
+        serde_json::to_writer(&mut tmp, install)?;
+        tmp.persist(self.settings())?;
+        Ok(())
+    }
+
+    fn installation(self) -> Installation {
+        let mut saved = self.saved();
         if let Ok(distro) = env::var(self.variable("DISTRO")) {
             if saved.distro.as_ref() != Some(&distro) {
                 saved.optimized = None;
@@ -185,6 +208,13 @@ impl Engine {
             cfg!(any(windows, target_os = "linux")),
             "{name} requires Linux or WSL2"
         );
+        if let (Self::X86Sim, [flag]) = (self, args) {
+            match flag.as_str() {
+                "--gpu" => return self.enable_gpu(),
+                "--no-gpu" => return self.disable_gpu(),
+                _ => {}
+            }
+        }
         let optimized = matches!(self, Self::X86Sim)
             && matches!(args, [flag, _, profile] if flag == "--use" && profile == "--optimized");
         let args = if optimized { &args[..2] } else { args };
@@ -196,7 +226,13 @@ impl Engine {
                 ensure!(path.is_file(), "expected a local {name} release archive");
                 (Some(path), None)
             }
-            _ => anyhow::bail!("use setup {name} [ARCHIVE | --use /path/to/{name}]"),
+            _ => anyhow::bail!(
+                "use setup {name} [ARCHIVE | --use /path/to/{name}{}]",
+                match self {
+                    Self::Isim => "",
+                    Self::X86Sim => " | --gpu | --no-gpu",
+                }
+            ),
         };
         #[cfg(windows)]
         let distro = {
@@ -223,43 +259,21 @@ impl Engine {
             let script = match self {
                 Self::Isim => include_str!("../setup/isim.sh"),
                 Self::X86Sim => include_str!("../setup/x86sim.sh"),
-            }
-            .replace("\r\n", "\n");
-            let mut cmd = command(distro.as_deref(), "env")?;
-            cmd.args([
-                &format!("{}=1", self.variable("PRINT_PATH")),
-                "bash",
-                "-c",
-                &script,
-                "mobile-runner",
-            ]);
-            if let Some(path) = archive {
-                cmd.arg(local_rpc::app_path(path, distro.as_deref())?);
-            }
-            let result = cmd
-                .stderr(std::process::Stdio::inherit())
-                .output()
-                .with_context(|| format!("running {name} setup"))?;
-            ensure!(
-                result.status.success(),
-                "{name} setup exited with {}",
-                result.status
-            );
-            let path = String::from_utf8(result.stdout)?
-                .trim_end_matches(['\r', '\n'])
-                .to_owned();
+            };
+            let archive = archive
+                .map(|path| local_rpc::app_path(path, distro.as_deref()))
+                .transpose()?;
+            let path = self.run_script(distro.as_deref(), script, archive.as_deref())?;
             ensure!(valid_bin(&path), "unexpected {name} install path");
             path
         };
-        fs::create_dir_all(proc::home())?;
         let install = Installation {
             bin,
             distro,
             optimized: optimized.then_some(true),
+            gpu: self.saved().gpu,
         };
-        let mut tmp = tempfile::NamedTempFile::new_in(proc::home())?;
-        serde_json::to_writer(&mut tmp, &install)?;
-        tmp.persist(self.settings())?;
+        self.save(&install)?;
         if optimized {
             println!("Enabled the x86Sim fork's Mobile Runner profile. Reconfigure without --optimized to disable it.");
         }
@@ -267,7 +281,36 @@ impl Engine {
             "Configured {name} at {}. Restart Studio to use it.",
             install.bin
         );
+        if matches!(self, Self::X86Sim) && in_wsl() && install.gpu_driver().is_none() {
+            println!("{}", install.gpu_advice());
+        }
         Ok(())
+    }
+
+    /// Runs a setup script inside Linux and returns the path it prints. Its
+    /// messages go to the terminal.
+    fn run_script(self, distro: Option<&str>, script: &str, file: Option<&str>) -> Result<String> {
+        let name = self.name();
+        let mut cmd = command(distro, "env")?;
+        cmd.args([
+            &format!("{}=1", self.variable("PRINT_PATH")),
+            "bash",
+            "-c",
+            &script.replace("\r\n", "\n"),
+            "mobile-runner",
+        ])
+        .args(file);
+        let result = cmd
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .with_context(|| format!("running {name} setup"))?;
+        ensure!(
+            result.status.success(),
+            "{name} setup exited with {}",
+            result.status
+        );
+        let path = String::from_utf8(result.stdout)?;
+        Ok(path.trim_end_matches(['\r', '\n']).to_owned())
     }
 }
 
@@ -299,6 +342,7 @@ mod tests {
             bin: "/home/mobile/My Launcher".into(),
             distro: Some("MobileRunner".into()),
             optimized: Some(true),
+            ..Default::default()
         };
         let low = install.x86sim_session_command(true)?;
         let regular = install.x86sim_command()?;

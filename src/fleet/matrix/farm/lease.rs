@@ -49,8 +49,8 @@ impl<'a> Lease<'a> {
 
     /// Transfer only fully booted guests. The final drop opens all successful
     /// targets to normal calls at once, after all failed jobs have shut down.
-    pub(super) fn publish(&mut self, name: &str) {
-        if self.slots.remove(name).is_some() {
+    pub(super) fn publish(&mut self, name: &str, keep_awake: bool) {
+        if self.slots.remove(name).is_some() && keep_awake {
             self.fleet.watch().awake.insert(name.to_owned());
         }
     }

@@ -40,7 +40,10 @@ impl std::error::Error for Refusal {}
 pub(super) struct Features {
     pub(super) exact_tap: bool,
     pub(super) wave2: bool,
-    single_status: bool,
+    /// The fork's phone_status tool.
+    phone_status: bool,
+    /// phones_list can read one phone, or skip the one-second CPU sample.
+    list_options: bool,
     reviewed_stock: bool,
 }
 
@@ -51,13 +54,15 @@ impl Features {
         Self {
             exact_tap: ext["mobileRunnerExactTap"] == true,
             wave2: ext["mobileRunnerWave2"] == true,
-            single_status: ext["mobileRunnerM2"] == true,
+            phone_status: ext["mobileRunnerM2"] == true,
+            // Only the tool list shows these.
+            list_options: false,
             // Reviewed releases dispatch requests by ID in mcp_parts/mod.rs and lock
             // actions by device. Recheck that contract before adding releases.
             reviewed_stock: hello["serverInfo"]["name"] == "x86sim"
                 && matches!(
                     hello["serverInfo"]["version"].as_str(),
-                    Some("0.21.0" | "0.22.0" | "0.22.1")
+                    Some("0.21.0" | "0.22.0" | "0.22.1" | "0.23.0")
                 )
                 && hello["protocolVersion"] == "2025-06-18"
                 && caps["prompts"].is_object()
@@ -68,8 +73,36 @@ impl Features {
     }
 
     fn shareable(self) -> bool {
-        self.single_status || self.reviewed_stock
+        self.phone_status || self.reviewed_stock
     }
+
+    /// Arguments that list every phone, without the CPU sample if possible.
+    fn quick_list(self) -> Value {
+        if self.list_options {
+            json!({"cpu": false})
+        } else if self.wave2 {
+            json!({"sample_cpu": false})
+        } else {
+            json!({})
+        }
+    }
+
+    /// The call that reads just this phone, if the launcher has one.
+    fn one_phone(self, phone: &str) -> Option<(&'static str, Value)> {
+        if self.list_options {
+            Some(("phones_list", json!({"phone": phone, "cpu": false})))
+        } else if self.phone_status {
+            Some(("phone_status", json!({"phone": phone, "sample_cpu": false})))
+        } else {
+            None
+        }
+    }
+}
+
+/// Source builds report versions such as "0.23.0-53-g39bb5474 (checkout)".
+fn from_0_23(version: &str) -> bool {
+    let mut parts = version.split('.').map_while(|n| n.parse::<u32>().ok());
+    parts.next().zip(parts.next()) >= Some((0, 23))
 }
 
 pub(super) struct Mcp {
@@ -116,14 +149,18 @@ impl Mcp {
             match page["nextCursor"].as_str().filter(|s| !s.is_empty()) {
                 Some(cursor) => args = json!({"cursor":cursor}),
                 None => {
-                    let properties = tools
-                        .iter()
-                        .find(|tool| tool["name"] == "screenshot")
-                        .and_then(|tool| tool.pointer("/inputSchema/properties"));
+                    let accepts = |name: &str, argument: &str| {
+                        tools.iter().any(|tool| {
+                            tool["name"] == name
+                                && tool["inputSchema"]["properties"][argument].is_object()
+                        })
+                    };
                     self.preview = Some(PreviewSupport {
-                        max_width: properties.and_then(|p| p.get("max_width")).is_some(),
-                        if_none_match: properties.and_then(|p| p.get("if_none_match")).is_some(),
+                        max_width: accepts("screenshot", "max_width"),
+                        if_none_match: accepts("screenshot", "if_none_match"),
                     });
+                    self.features.list_options =
+                        accepts("phones_list", "phone") && accepts("phones_list", "cpu");
                     return Ok(tools);
                 }
             }
@@ -140,8 +177,11 @@ impl Mcp {
     }
 
     pub(super) fn cleanup_connection(&self) -> Result<Self> {
-        // Never follow a launcher registration change on a cleanup path.
-        Self::connect(self.install.clone(), None)
+        // Never follow a launcher registration change on a cleanup path. Ask
+        // only for the handshake, so nothing else can prevent the stop.
+        let mut cmd = self.install.x86sim_command()?;
+        cmd.arg("mcp");
+        Self::initialize(self.install.clone(), cmd)
     }
 
     fn connect(install: Installation, low_ram: Option<bool>) -> Result<Self> {
@@ -152,8 +192,26 @@ impl Mcp {
         cmd.arg("mcp");
         match low_ram {
             Some(low) => pool::session(install, cmd, low),
-            None => Self::initialize(install, cmd),
+            None => Self::negotiate(install, cmd),
         }
+    }
+
+    /// Connect and learn which phones_list options this launcher has. Its
+    /// other sessions copy the answer.
+    fn negotiate(install: Installation, cmd: std::process::Command) -> Result<Self> {
+        let mut mcp = Self::initialize(install, cmd)?;
+        // Only the tool list tells, and only from 0.23.0 on: x86Sim added the
+        // options after that release, and our patch adds them to it.
+        if mcp.version.as_str().is_some_and(from_0_23) {
+            // A failed request closes the connection. Report it here.
+            mcp.tools().context("x86Sim tools/list")?;
+        }
+        Ok(mcp)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn test(cmd: std::process::Command) -> Result<Self> {
+        Self::initialize(Installation::default(), cmd)
     }
 
     fn initialize(install: Installation, cmd: std::process::Command) -> Result<Self> {
@@ -249,7 +307,7 @@ impl Mcp {
     pub(super) fn firmware_launcher(&self) -> Result<std::process::Command> {
         ensure!(
             self.supports_firmware(),
-            "select the official x86Sim 0.21.0, 0.22.0 or 0.22.1 launcher for experimental firmware"
+            "select the official x86Sim 0.21.0, 0.22.0, 0.22.1 or 0.23.0 launcher for experimental firmware"
         );
         // Use the installation that produced this client's inventory even
         // if a different launcher is registered while the panel is open.
@@ -269,44 +327,56 @@ impl Mcp {
         profile: Option<&str>,
         timeout: Duration,
     ) -> Result<Arc<inventory::Snapshot>> {
-        if let Some(inventory) = self.inventory.clone() {
-            return inventory.read(timeout, |left| self.phones(left, false));
-        }
-        let Some(id) = profile.filter(|id| self.features.single_status && !id.is_empty()) else {
-            return self.phones(timeout, false).map(inventory::Snapshot::new);
-        };
         let started = Instant::now();
-        match self.call(
-            "phone_status",
-            json!({"phone":phone,"sample_cpu":false}),
-            timeout,
-        ) {
-            Ok(mut result) => {
-                let data = result["structuredContent"].take();
-                if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
-                    if row["name"] == phone && row["id"] == id {
-                        return Ok(inventory::Snapshot::new(data));
+        let owned = profile.filter(|id| !id.is_empty());
+        if let Some((id, (tool, args))) = owned.zip(self.features.one_phone(phone)) {
+            match self.call(tool, args, timeout) {
+                Ok(mut result) => {
+                    let data = result["structuredContent"].take();
+                    if let Some([row]) = data["phones"].as_array().map(Vec::as_slice) {
+                        if row["name"] == phone && row["id"] == id {
+                            return Ok(inventory::Snapshot::new(data));
+                        }
                     }
                 }
+                Err(error) if self.rpc.disconnected() => return Err(error),
+                Err(_) => {}
             }
-            Err(error) if self.rpc.disconnected() => return Err(error),
-            Err(_) => {}
+            self.features.phone_status = false;
+            self.features.list_options = false;
         }
-        self.features.single_status = false;
         let left = timeout.saturating_sub(started.elapsed());
         ensure!(!left.is_zero(), "x86Sim status deadline exceeded");
-        self.phones(left, false).map(inventory::Snapshot::new)
+        match self.inventory.clone() {
+            Some(inventory) => inventory.read(left, |left| self.phones(left, false)),
+            None => self.phones(left, false).map(inventory::Snapshot::new),
+        }
+    }
+
+    /// Boot checks return at once instead of taking a second.
+    pub(super) fn quick_checks(&self) -> bool {
+        self.features.list_options || (self.features.wave2 && !self.features.phone_status)
     }
 
     pub(super) fn phones(&mut self, timeout: Duration, sample_cpu: bool) -> Result<Value> {
-        // Only the extended launcher understands sample_cpu. Stock launchers
-        // reject unknown arguments. Keep CPU sampling for Studio's stats panel.
-        let args = if self.features.wave2 && !sample_cpu {
-            json!({"sample_cpu": false})
-        } else {
+        // Keep CPU sampling for Studio's stats panel.
+        let args = if sample_cpu {
             json!({})
+        } else {
+            self.features.quick_list()
         };
-        let mut result = self.call("phones_list", args, timeout)?;
+        let started = Instant::now();
+        let mut result = match self.call("phones_list", args.clone(), timeout) {
+            // Launchers with the list options can refuse one list to report
+            // that a phone this process started was stopped or taken over
+            // from outside. A list changes nothing, so ask again.
+            Err(error) if error.is::<Refusal>() => self.call(
+                "phones_list",
+                args,
+                timeout.saturating_sub(started.elapsed()),
+            )?,
+            result => result?,
+        };
         let data = result["structuredContent"].take();
         ensure!(
             data["phones"].is_array(),

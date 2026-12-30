@@ -55,6 +55,8 @@ const activity = {
   running: [],
   nowMs: 0, // the runner's clock (now_ms) at nowAt (performance.now)
   nowAt: 0,
+  shownAt: -Infinity, // when the page last showed the feed, and its running calls
+  shownRunning: "",
   loaded: false,
   timer: null,
   inflight: false,

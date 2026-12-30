@@ -2,7 +2,7 @@
 
 Use the [mobile-runner branch](https://github.com/nassim-arifette/x86sim/tree/mobile-runner) for the launcher, `libarm64jit` and `mtlvk` changes. The fork follows upstream on its own `main` branch. See the [integration guide](../../docs/GUIDE.md#use-the-optimized-x86sim-fork) to register an existing build on Linux or WSL2. The CLI negotiates the available operations with each launcher.
 
-## Optional iOS service routing for 0.21.0, 0.22.0 and 0.22.1
+## Optional iOS service routing for 0.21.0, 0.22 and 0.23.0
 
 Keep the standard launcher for comparison. On some WSL 2 hosts the iOS
 simulator can hang while looking up an IOKit service. A phone may reach
@@ -11,13 +11,36 @@ its home screen while an app launched from it remains blank. The
 describe one confirmed case. A blank screen alone does not establish
 the cause.
 
-The 0.21.0 and 0.22.0 patches carry over the
+The 0.21.0, 0.22.0 and 0.23.0 patches carry over the
 [fork's iOS service routing](https://github.com/nassim-arifette/x86sim/commit/523c4171ea3b6d4892b991fe499774701d59134f).
 It sets `IOS_SIMULATOR_IOKITSIMD=1` in the boot environment before
 x86Sim derives the launchd and app environments. This changes which
 hardware services guest applications see. The switch is off by default
 and only applies to iOS. The full fork, JIT, graphics helper and memory
 policies have separate release schedules.
+
+The 0.23.0 patch also includes two fixes that x86Sim merged on
+29 December 2026, after the release:
+
+- [Two `phones_list` options](https://github.com/x86sim/x86sim/commit/8feb4faf54b71cd17ee6a2ab72499a3c31894a36).
+  `cpu: false` answers at once instead of measuring CPU for a second.
+  `phone` reads a single device. Mobile Runner uses both when the
+  launcher's tool list shows them, which [shortens each start](../../PERFORMANCE.md#starting-a-group-without-the-cpu-sample).
+  With x86Sim's own version, a list of every device can fail once after
+  another program stopped or took over one of them. This patch avoids that,
+  and Mobile Runner repeats such a list on other launchers.
+- [A pause no longer counts as idle time](https://github.com/x86sim/x86sim/commit/58c14655ea0547a6aedefebfc6641ac2853a4ff2).
+  Background services survive it, also with the density preset below.
+
+x86Sim merged its own version of two other parts of this patch that day:
+[zram under the name WSL gives it](https://github.com/x86sim/x86sim/commit/8a3ecdac344e6105724e8f4f12de29dd83b396fc)
+and [one cache check for phones started together](https://github.com/x86sim/x86sim/commit/75c21a23999852cc321c9dfe8d0ff0d2889bbf3d).
+A patch for a later release can leave all four out.
+
+With `X86SIM_MOBILE_RUNNER=1`, the 0.23.0 patch also carries over the
+fork's 30 Hz limit for a phone that the CPU draws. The usual limit is
+60 Hz. An explicit `SIMFB_HZ` and the 24 Hz of the density preset win.
+A phone drawn on a GPU keeps its rate.
 
 Use a separate test catalog without accounts or personal data. Build
 on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
@@ -29,16 +52,16 @@ new executable. The launcher checks those paths before it offers
 firmware. A release without the helpers keeps its original restrictions.
 Run `firmware list --json` on both launchers to compare the offered IDs
 without downloading anything. The following example assumes you have
-installed 0.22.1 with Mobile Runner. The reviewed 0.22.0 and 0.22.1
-sources use the same patch. Their source digests and translation caches
-are different.
+installed 0.23.0 with Mobile Runner. The reviewed 0.22.0 and 0.22.1
+sources share one patch and 0.23.0 has its own. Each release has a
+different source digest and translation cache.
 
 ```bash
-ref=595a04912eb2f597894311f16fd383c72190b84a
+ref=6f5f799262bb87d4187921adf78808625ace73f8
 work=$(mktemp -d "$HOME/x86sim-test.XXXXXX")
 curl -fL "https://codeload.github.com/x86sim/x86sim/tar.gz/$ref" -o "$work/source.tgz"
 bash setup/x86sim/build.sh "$work/source.tgz" \
-  "$HOME/.local/lib/x86sim/0.22.1" "$work/build"
+  "$HOME/.local/lib/x86sim/0.23.0" "$work/build"
 export MOBILE_X86SIM_BIN="$work/build/launcher/x86sim"
 export X86SIM_DATA="$work/data" X86SIM_CACHE="$work/cache"
 export X86SIM_MOBILE_RUNNER=1
@@ -51,12 +74,31 @@ and pass that wrapper's absolute Linux path as `MOBILE_X86SIM_BIN`.
 Set `X86SIM_MOBILE_RUNNER=1` in the process that starts Mobile Runner.
 To compare with standard routing, stop the test phone, use
 `X86SIM_MOBILE_RUNNER=0` and start it again. Changing this variable
-does not change a running guest.
+does not change a running guest. If the CPU draws, set the same
+`SIMFB_HZ` for both runs. Otherwise the first one also draws fewer images.
+
+## The GPU driver for WSL 2
+
+`mobile-runner setup x86sim --gpu` runs [gpu.sh](gpu.sh). See
+[what it does](../../docs/GUIDE.md#draw-on-the-gpu). To use the driver
+with a launcher that you start yourself, run the script inside Linux and
+paste the `export` line that it prints. To build without a network, add a
+folder with `mesa.tar.gz`, `directx-headers.tar.gz` and `meson.tar.gz`.
+
+```bash
+bash setup/x86sim/gpu.sh "$MOBILE_X86SIM_BIN"
+```
+
+The script pins all three archives by SHA-256. x86Sim keeps the driver on
+the `x86sim` branch of [its Mesa repository](https://github.com/x86sim/mesa)
+and does not ship it yet. After an x86Sim update, run
+`mobile-runner x86sim gpu floor`. It lists what the pinned driver lacks for
+the new release, if anything.
 
 ## A density preset for small foreground apps
 
-For a dedicated simulator group using 0.22.0 or 0.22.1, start a new Mobile Runner
-process with the following options. Start with one phone and an empty
+For a dedicated simulator group using 0.22.0, 0.22.1 or 0.23.0, start a new
+Mobile Runner process with the following options. Start with one phone and an empty
 test account. The same variables can be set on the Windows process
 that starts Studio. The runner passes the preset into WSL.
 
@@ -83,6 +125,13 @@ to go back to the normal low-memory settings. The preset leaves device
 models, data, host limits, admission estimates and cache maintenance
 unchanged. You can configure a shared memory limit and maintenance
 separately. See the [measured group sizes](../../PERFORMANCE.md).
+
+The official launchers up to 0.23.0 count a pause as idle time. With the
+preset, quiet background services stop right after a phone resumes from a
+pause of a minute or more. They start again on demand. The staged 0.23.0
+launcher has x86Sim's fix. On an official launcher, choose **Stay awake**
+for a live group in Studio, or omit `farm.idle_pause_secs`, if this matters
+for your test. For single phones, set `MOBILE_IDLE_PAUSE_SECS=0`.
 
 ## A shared limit for a test group
 
@@ -118,8 +167,8 @@ after installing the apps. Avoid accounts and sensitive data in templates.
 
 ## Run cache maintenance between groups
 
-The staged 0.22.0 and 0.22.1 launchers have a separate option for a
-prepared group.
+The staged 0.22.0, 0.22.1 and 0.23.0 launchers have a separate option
+for a prepared group.
 First check the shared system image with `xsim aot --device mr-template
 status --json` using your template name and the same cache as the group.
 Keep automatic upkeep for new runtimes or while collecting training data.
@@ -143,12 +192,7 @@ rewrite cache files.
 This avoids repeated scans of one cache by idle phones. It also skips
 the worker's resident-program inventory, cleanup and status check.
 A partial training set can still be usable. Run a full status check for
-coverage and stale chunks after a runtime or launcher change. For example,
-[the 0.22.1 translator change](https://github.com/x86sim/x86sim/pull/1010)
-uses code generation version `0x5e` and needs a fresh image. Keep the
-0.22.0 image with its own translator. Budget time and memory for a
-new set of translations on the first 0.22.1 boot. The two versions can
-use the same installed runtime with separate test data and caches.
+coverage and stale chunks after a runtime or launcher change.
 
 To resume normal housekeeping on the next boot, unset
 `X86SIM_MOBILE_RUNNER_DEFER_UPKEEP`. To run maintenance manually, stop all
@@ -156,11 +200,44 @@ test devices sharing that cache, then run `xsim aot --device mr-template
 maintain` and check status again. A maintenance pass can change the
 image, so keep it outside timed comparisons.
 
+### Rebuild the image after an engine upgrade
+
+A translator only uses an image of its own code generation version.
+Release 0.22.1 uses [`0x5e`](https://github.com/x86sim/x86sim/pull/1010)
+and 0.23.0 [uses `0x60`](https://github.com/x86sim/x86sim/blob/v0.23.0/linux/arm64jit/jitcache.cpp#L163).
+Without a matching image, programs translate system code live or load
+their own private cache, so no phone shares it with another. In [one trial](../../PERFORMANCE.md#two-interactive-iphones-with-and-without-a-trained-system-image)
+that doubled both the start time and the memory of two phones.
+
+With `X86SIM_AOT_AUTOUPDATE=0` **no boot rebuilds the image**. After an
+upgrade, stop the group and rebuild it once.
+
+```bash
+mobile-runner x86sim aot --device mr-template update --json
+mobile-runner x86sim aot --device mr-template status --json
+```
+
+With `--device`, both commands use the default cache of that runtime and
+ignore `X86SIM_A64_JITCACHE_DIR`. If the group has its own cache, name its
+directory in both commands with `--jc`, for example `mobile-runner x86sim
+aot --jc "$jc" --device mr-template update --json`.
+
+Use `--workers 1` with `update` on a small host. Start the group once the
+status reports both `image_present` and `image_current`. If you leave
+automatic updates on, a phone that stays idle rebuilds the image in the
+background, 90 seconds after its start at the earliest. A program looks
+for the image only when it starts, so restart the phones that were open
+before the image was ready.
+
+An update removes the images of other releases, except one a running
+phone still needs. To keep two releases ready, give each its own cache.
+Both can use the same installed runtime.
+
 ### Checking a custom translation cache
 
 The regular device catalog needs no translation scan. Request one
-explicitly with `list_x86sim.cache_for` or the CLI. The staged 0.22.0
-and 0.22.1 launchers resolve the cache for each selected profile
+explicitly with `list_x86sim.cache_for` or the CLI. The staged 0.22.0,
+0.22.1 and 0.23.0 launchers resolve the cache for each selected profile
 using its boot configuration. This matters when a dedicated launcher
 sets `X86SIM_A64_JITCACHE_DIR` in the file selected by `X86SIM_CONFIG`.
 An override supplied only in the calling terminal can be dropped
@@ -188,15 +265,16 @@ available memory and the group's `memory.events` counters. A successful
 Safari allocation with no sign of pressure can indicate a
 [known guest limit issue](https://github.com/x86sim/x86sim/issues/1012).
 [Version 0.22.1](https://github.com/x86sim/x86sim/releases/tag/v0.22.1)
-includes the [guest limit fix](https://github.com/x86sim/x86sim/pull/1017).
-Recheck the page with this release before using that error to size a device group.
+and later include the [guest limit fix](https://github.com/x86sim/x86sim/pull/1017).
+Recheck the page with one of these releases before using that error to size a device group.
 
 ## Keep one phone pausable within a shared budget
 
-The optional 0.22.0 and 0.22.1 builds can place the MCP worker, helper and individual
-device scopes under the same user slice, `mobilerunner022.slice`. A pause
-then freezes one phone at a time. This mode requires user systemd, cgroup
-v2, the memory and swap controllers, and a staged **0.22.0** or **0.22.1** launcher.
+The optional 0.22.0, 0.22.1 and 0.23.0 builds can place the MCP worker,
+helper and individual device scopes under the same user slice,
+`mobilerunner022.slice`. A pause then freezes one phone at a time. This
+mode requires user systemd, cgroup v2, the memory and swap controllers,
+and a staged **0.22.0**, **0.22.1** or **0.23.0** launcher.
 Keep `pool.sh` and `slice.sh` together. In a separate Linux wrapper,
 configure the isolated catalog, then run the following command.
 
@@ -213,7 +291,7 @@ its limits. Omit `MOBILE_X86SIM_POOL_CORES` for no CPU quota. Keep
 `X86SIM_IO_MAX` nonzero so x86Sim creates the device scopes. A per-device
 limit can only reduce the memory available to that device.
 
-On [x86Sim 0.22.0](https://github.com/x86sim/x86sim/releases/tag/v0.22.0) and 0.22.1,
+From [x86Sim 0.22.0](https://github.com/x86sim/x86sim/releases/tag/v0.22.0),
 a phone that remains paused for a minute can move inactive pages to
 compressed RAM. This requires zram-only swap, a kernel supporting
 `memory.reclaim` with a swappiness argument, swap permission on the phone
@@ -227,6 +305,41 @@ Use `pause_device` and `resume_device` on a pinned session. Verify an
 action after resuming. Paused devices do not count as active capacity.
 To keep pages in place, set `X86SIM_PAUSED_SWAP=off` for that launcher.
 Memory pressure can still cause normal kernel paging.
+
+## Pause the idle phones of a group
+
+In Studio, a live group pauses each phone after 20 seconds without an
+action. **When idle** in the group settings changes the delay or keeps the
+group awake. Agents set `farm.idle_pause_secs` in `run_matrix`. The next
+action on a phone resumes it.
+
+A paused phone uses no CPU. [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)
+about 0.11 core for an idle one. Its apps, timers, chats and notifications
+stand still. When it resumes, its clock jumps forward and timers that came
+due fire at once. Check **Keep awake** on the card of any phone that must
+stay reachable.
+
+Three conditions apply.
+
+- x86Sim can only pause a phone that has its own systemd scope. This needs
+  a working user systemd manager and a nonzero `X86SIM_IO_MAX`. Phones that
+  share the single scope of `pool.sh` cannot pause, so add `--scopes`. When
+  x86Sim refuses, the phones stay awake, Studio says why, and `sessions`
+  returns the reason in `idle_pause_error`.
+- To get memory back as well, meet the conditions under
+  [Linux / WSL2 host memory tuning](#linux--wsl2-host-memory-tuning-zram--ksm--wslconfig).
+  x86Sim then compresses the pages of a phone that has been paused for a
+  minute. Upstream got about 1.2 GB back per phone. The first screen after
+  a resume then took 0.25 to 0.4 seconds instead of 0.12 on a quiet laptop,
+  0.4 to 1 second on a busy host, and once 5.9 seconds.
+- The runner still counts the full estimate of every paused phone before it
+  starts another one, because all of them can wake at once.
+
+A paused phone gets no calls, so x86Sim regards it as unused after 30
+minutes. When the host is full, the x86Sim hub or another client can then
+stop it to make room. A start from Mobile Runner never does. To exempt a
+phone, run `mobile-runner x86sim limits keep ID` after each start, with the
+`id` that `mobile-runner list-x86sim` shows.
 
 ## Legacy launcher patch
 
@@ -297,9 +410,12 @@ xsim aot --device mr-template update --workers 1 --json
 xsim aot --device mr-template status --json
 ```
 
+This template and its copies draw on the CPU. If x86Sim can use a GPU,
+including one built into the processor, set it to `auto` instead of `cpu`.
+
 The following settings describe the **full mobile-runner fork**. The
-separate 0.21.0 and 0.22.0 launcher patches above apply only the changes
-listed in their sections. On the full fork, `X86SIM_MOBILE_RUNNER=1`
+separate 0.21.0, 0.22.0 and 0.23.0 launcher patches above apply only the
+changes listed in their sections. On the full fork, `X86SIM_MOBILE_RUNNER=1`
 selects these defaults for constrained hosts. You can override them in
 the environment while keeping the shared AOT image.
 
@@ -354,6 +470,33 @@ sudo bash setup/x86sim/memory-tune.sh apply
 sudo bash setup/x86sim/memory-tune.sh ksm-idle
 # Print a recommended Windows %USERPROFILE%\.wslconfig (autoMemoryReclaim=gradual):
 bash setup/x86sim/memory-tune.sh wslconfig
+```
+
+A paused phone gives memory back only on Linux 6.11 or newer, and only
+while **every** active swap is zram. Check `uname -r`. WSL's own disk swap
+counts too: run `apply --zram-only` to turn it off until the next WSL start,
+or set `swap=0` as in the printed `.wslconfig`. Do this before you start the
+phones, since x86Sim decides at each start whether that phone may swap. It
+also keeps half of the swap free, so size zram for the whole group.
+`ZRAM_PERCENT` sets its share of RAM, 75 by default, when the script creates
+the device.
+
+Some WSL kernels list the device as `/zram0`. Official launchers up to
+0.23.0 take that for a disk. The staged launcher recognizes it when it runs
+through `pool.sh --scopes`.
+
+`apply` also starts the KSM scanner. To keep the pages of different phones
+apart, run `echo 0 | sudo tee /sys/kernel/mm/ksm/run` before you start them.
+
+Several phones also need more inotify instances than Linux allows one user
+by default (128). [Upstream measured](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)
+70 per phone during a boot and about 40 afterwards. Past the limit, apps and
+services stop noticing file changes. 1,024 instances cover about 25 running
+phones. For a larger group, choose a higher value:
+
+```bash
+echo fs.inotify.max_user_instances=4096 | sudo tee /etc/sysctl.d/60-x86sim.conf
+sudo sysctl --system
 ```
 
 Initialize the template once, check home and input readiness, and stop
@@ -429,6 +572,35 @@ For an independent 15-second scrolling test, remove the second phone,
 `--demo-ipa artifacts/SauceLabs-Demo-App.ipa`. The benchmark terminates
 the counter app before loading the catalog. Running the larger app on
 the pair at the counter's resource limits has caused a guest OOM kill.
+
+### Measure a live group awake, asleep and when it wakes
+
+Name powered-off test profiles on the Linux or WSL host that runs x86Sim:
+
+```bash
+python3 -B tests/benchmark_x86sim_group.py target/release/mobile-runner \
+  mr-1 mr-2 mr-3 mr-4 --ipa artifacts/counter.ipa --out artifacts/group.json
+```
+
+The script starts the profiles as one live group and installs the counter.
+It samples the group at rest, waits for the automatic pause and samples it
+again, right away and after x86Sim had time to compress the memory. Then it
+times the first verified tap on each phone and the next one. At the end it
+stops the phones, also after Ctrl-C. It changes no setting of the host and
+uses the x86Sim launcher that Mobile Runner uses.
+
+The table splits the CPU time between the phones, the GPU helper they
+share, the x86Sim launcher and Mobile Runner. Everything else on the host
+counts as other, also phones that were already open. The JSON report adds
+the memory of each part, the time of each boot, swap, KSM and kernel
+details. It leaves out the names of the profiles and your folders. After
+the starts, the default delays take about seven minutes for four phones
+and up to a quarter of an hour for forty. Add `--perf 20` to also record
+where the awake group spends its CPU time, if the host lets your user run
+`perf`. Without `--ipa` the script times element lists instead of taps.
+
+If x86Sim refuses the pause, the report gives the reason and ends after
+the awake sample.
 
 ## Plan before boot
 
@@ -538,7 +710,7 @@ export MOBILE_ANDROID_CORES=2 MOBILE_ANDROID_RAM_MB=2048
 export MOBILE_ANDROID_GPU=host MOBILE_ANDROID_VULKAN=0
 export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_QUICKBOOT=0
 export MOBILE_ANDROID_BOOT_TIMEOUT_SECS=240 MOBILE_ANDROID_ADB_TIMEOUT_SECS=30
-export MOBILE_X86SIM_BOOT_TIMEOUT_SECS=900 A64_BOOTWATCH=0 X86SIM_JETSAM=0
+export A64_BOOTWATCH=0 X86SIM_JETSAM=0
 python3 -B tests/benchmark_mixed.py target/release/mobile-runner MobileRunner mr-t4 \
   artifacts/counter.apk artifacts/counter.ipa --linux-ios-first --linux-ram-mib 4096 8192 \
   --reserve-mib 2048 --rounds 20 >mixed-linux.jsonl
@@ -550,8 +722,9 @@ The runner checks each against the lower of host available memory and
 visible cgroup headroom, keeping the reserve separate. The sampler
 records memory, swap and host CPU usage during the full run and the
 timed comparison. It does not impose a memory limit or shut down a
-running device. The extended iOS boot deadline accommodates first-time
-setup. The default is 240 seconds and the supported range is 1–1,800.
+running device. The iOS boot deadline of 900 seconds accommodates
+first-time setup. Set `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` to change it,
+from 1 to 1,800.
 
 The example disables the launcher's automatic boot retry and keeps idle
 iOS services resident on a high-memory host. Omit `X86SIM_JETSAM=0` on

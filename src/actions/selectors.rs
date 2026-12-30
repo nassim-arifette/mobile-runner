@@ -297,7 +297,10 @@ fn poll(
     }
     page.probe = expect.cloned().map(Probe::Expect);
     let deadline = Instant::now() + Duration::from_millis(timeout.into());
-    let mut interval = PollInterval::new(poll_ms);
+    let mut interval = match expect {
+        Some(_) => PollInterval::new(poll_ms),
+        None => PollInterval::relaxed(poll_ms),
+    };
     loop {
         let mut result = runner.inspect(&page)?;
         let changed = baseline.as_deref() != result["tag"].as_str();

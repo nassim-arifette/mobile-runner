@@ -1,7 +1,10 @@
 //! Device identity and exclusive ownership across target names.
 
 use super::{remove_unused, Fleet, Watch, MAX_TARGETS};
-use crate::actions::{Reply, Runner};
+use crate::{
+    actions::{Reply, Runner},
+    profile::Source,
+};
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::net::SocketAddr;
@@ -49,6 +52,11 @@ pub(crate) fn udid_key(udid: &str) -> String {
     format!("udid:{}", udid.trim().to_ascii_lowercase())
 }
 
+/// x86Sim ignores case in the names of its devices.
+pub(crate) fn phone_key(name: &str) -> String {
+    format!("x86sim:{}", name.trim().to_ascii_lowercase())
+}
+
 /// A vphoned control endpoint as the client resolves it, so `5001` and
 /// `tcp:127.0.0.1:5001` on Windows, or `5` and `vsock:5` on Linux without a
 /// hybrid socket, name the same guest. A spec the client cannot parse is
@@ -62,11 +70,14 @@ pub(super) fn vphoned_key(control: &str) -> String {
 }
 
 /// The devices that a successful start or attach left on `runner`: its adb
-/// serial, the devices the call asked for, or the QMP endpoint and guest
-/// channel, or the udid, in its reply.
+/// serial or x86Sim device, the devices the call asked for, or the QMP
+/// endpoint and guest channel, or the udid, in its reply.
 pub(super) fn started_devices(runner: &Runner, wanted: &[String], reply: &Reply) -> Vec<String> {
     if let Some(serial) = runner.serial() {
         return vec![format!("adb:{serial}")];
+    }
+    if let Source::Phone { name, .. } = runner.profile_source() {
+        return vec![phone_key(&name)];
     }
     if !wanted.is_empty() {
         return wanted.to_vec();

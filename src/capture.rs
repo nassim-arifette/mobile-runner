@@ -5,6 +5,7 @@ use crate::proc::LIMIT;
 use anyhow::{ensure, Context, Result};
 use std::{fs::File, io::Read, path::Path};
 
+#[derive(Clone)]
 pub enum Frame {
     Png(Vec<u8>),
     Ppm(Vec<u8>),

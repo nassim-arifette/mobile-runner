@@ -24,9 +24,9 @@ if [[ ! $glibc =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] ||
     fail 'requires glibc 2.39+ (for example Debian 13+ or Ubuntu 24.04+)'
 fi
 
-version=0.22.1
+version=0.23.0
 url="https://github.com/x86sim/x86sim/releases/download/v$version/x86sim-$version-x86_64.AppImage"
-digest=6e6eb92a85d4b0f0df638af11d499088ea8101f70bdb8681701efa59c372f85a
+digest=dc730a082366cd5635f790762488affe5aab504658378d34ac37ac74b9528466
 base="$HOME/.local/lib/x86sim"
 target="$base/$version"
 
@@ -48,7 +48,7 @@ check_release() {
         find . -printf '%y %p %l\0' | sort -z &&
         find . -type f -print0 | sort -z | xargs -0 sha256sum --
     } | sha256sum)
-    [[ ${sum%% *} == e452cfd887731ce602295b9fa90651a6a8e9afc2e39069b32bc4ecc65d143a69 ]] ||
+    [[ ${sum%% *} == d83e48cbb239a31ff03c716406e797f6b64742f4ba428ff05a896b07c3a54dbe ]] ||
         fail "different release at $dir, refusing to replace it"
     deps=$(ldd "$cli" 2>&1) || fail "cannot inspect launcher libraries: $deps"
     [[ $deps != *'not found'* ]] || fail "install the missing Linux libraries and retry: $deps"

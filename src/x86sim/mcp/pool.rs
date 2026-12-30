@@ -86,7 +86,7 @@ pub(in crate::x86sim) fn low_ram_session() -> Option<Mcp> {
 
 pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Result<Mcp> {
     if !sharing_enabled()? {
-        return Mcp::initialize(install, cmd);
+        return Mcp::negotiate(install, cmd);
     }
 
     let launch = Launch::new(&cmd, low_ram);
@@ -95,7 +95,7 @@ pub(super) fn session(install: Installation, cmd: Command, low_ram: bool) -> Res
         return Ok(client);
     }
     // Never hold the pool lock during startup, shutdown or any RPC.
-    let mut fresh = Mcp::initialize(install, cmd)?;
+    let mut fresh = Mcp::negotiate(install, cmd)?;
     if !fresh.features.shareable() {
         return Ok(fresh);
     }
@@ -132,18 +132,22 @@ mod tests {
             "protocolVersion":"2025-06-18",
             "capabilities":{"tools":{}, "prompts":{}, "resources":{}},
         });
-        for version in ["0.21.0", "0.22.0", "0.22.1"] {
+        for version in ["0.21.0", "0.22.0", "0.22.1", "0.23.0"] {
             let mut release = hello.clone();
             release["serverInfo"]["version"] = json!(version);
             let official = Features::from_hello(&release);
             assert!(official.reviewed_stock && official.shareable(), "{version}");
-            assert!(!official.exact_tap && !official.wave2 && !official.single_status);
+            assert!(!official.exact_tap && !official.wave2 && !official.phone_status);
+            // Neither status option is assumed before the tool list shows it.
+            assert_eq!(official.quick_list(), json!({}));
+            assert!(official.one_phone("qa").is_none());
         }
         for (field, value) in [
             ("/serverInfo/name", json!("other")),
             ("/serverInfo/version", json!("0.21.1")),
             ("/serverInfo/version", json!("0.22.2")),
-            ("/serverInfo/version", json!("0.22.1-rc.1")),
+            ("/serverInfo/version", json!("0.23.0-pre1")),
+            ("/serverInfo/version", json!("0.23.1")),
             ("/serverInfo/version", json!("0.18.0")),
             ("/protocolVersion", Value::Null),
             ("/capabilities/resources", Value::Null),
@@ -157,8 +161,9 @@ mod tests {
         assert!(!Features::from_hello(&fork).shareable());
         fork["capabilities"]["experimental"]["mobileRunnerM2"] = json!(true);
         let extended = Features::from_hello(&fork);
-        assert!(extended.shareable() && extended.single_status && extended.wave2);
+        assert!(extended.shareable() && extended.phone_status && extended.wave2);
         assert!(!extended.reviewed_stock);
+        assert_eq!(extended.quick_list(), json!({"sample_cpu":false}));
     }
 
     #[test]

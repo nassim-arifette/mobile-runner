@@ -154,6 +154,8 @@ mobile-runner studio
 
 Read the memory and graphics checks before downloading a runtime. On Windows, check the RAM available inside WSL 2. A profile can appear in the catalog even if WSL has too little RAM to boot it.
 
+You don’t need a dedicated graphics card. On Windows, phones draw on the CPU until you run `mobile-runner setup x86sim --gpu` once. After that they can use the GPU built into your processor, if it supports Direct3D 12 Shader Model 6.6. [Set up the GPU](docs/GUIDE.md#draw-on-the-gpu)
+
 1. Open **Apple simulators → Devices**. Choose an iPhone, iPad, Apple Watch, Apple TV or Apple Vision Pro.
 2. Under **Get runtimes**, download a compatible OS. Allow extra disk space for extraction. Choose **Back to devices**, name the profile and click **Create device**.
 3. Under **Saved devices**, choose **Start in Studio**. For a new pair, use **New device → Android + iPhone → Apple simulator · x86Sim**.
@@ -167,7 +169,7 @@ Choose **Device groups** next to **New device** on the start screen. If a device
 Start with two devices. Pick an Android template and a copy count, or use **List devices** to select powered-off x86Sim profiles. You can mix Android and Apple devices in one group.
 
 1. **Check capacity** estimates how many devices fit while leaving RAM free for the host.
-2. **Start live group** boots one device at a time and keeps the screens open. Retry failed starts while the others keep running.
+2. **Start live group** boots one device at a time and keeps the screens open. Retry failed starts while the others keep running. Idle devices pause to save CPU and wake on their next action. Choose **When idle → Stay awake** if their apps must keep working in the background.
 3. Under **Run test → Live sessions**, select the group and click **Measure selected devices** before and after launching your app. Select a device and press <kbd>P</kbd> to inspect its CPU and memory use.
 
 For unattended tests, [queue up to 64 jobs](docs/GUIDE.md#start-a-device-group) and set **Parallel tests** to run up to eight at once. Each worker stops when its test finishes.

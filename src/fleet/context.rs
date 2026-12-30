@@ -53,6 +53,15 @@ pub fn reserve(device: &str) -> Result<()> {
     }
 }
 
+/// Fails once the runner shuts down. A start that can wait for minutes asks
+/// between two looks at its device, so that Ctrl-C does not wait as long.
+pub fn check_start() -> Result<()> {
+    RESERVE.with(|r| match &*r.borrow() {
+        Some((fleet, _)) => fleet.check_running(),
+        None => Ok(()),
+    })
+}
+
 /// Runs `f` with `reserve` claiming devices for `target` of `fleet`.
 pub(super) fn reserving<R>(fleet: &Fleet, target: &str, f: impl FnOnce() -> R) -> R {
     let context = Some((fleet.clone(), target.to_owned()));
@@ -96,5 +105,15 @@ mod tests {
             assert!(Arc::ptr_eq(&outer, &current_gate().unwrap()));
         });
         assert!(current_gate().is_none());
+    }
+
+    #[test]
+    fn a_start_learns_that_the_runner_shuts_down() {
+        let fleet = Fleet::default();
+        let ask = || reserving(&fleet, "phone λ", check_start);
+        assert!(ask().is_ok());
+        fleet.close_all();
+        assert!(ask().is_err());
+        assert!(check_start().is_ok(), "outside a start");
     }
 }

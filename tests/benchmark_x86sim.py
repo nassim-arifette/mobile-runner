@@ -201,7 +201,7 @@ def cli(*args):
 
 def ios_call_timeout():
     """Include the configured boot budget and the time needed to release the guest."""
-    seconds = int(os.getenv("MOBILE_X86SIM_BOOT_TIMEOUT_SECS", "240"))
+    seconds = int(os.getenv("MOBILE_X86SIM_BOOT_TIMEOUT_SECS", "900"))
     if not 1 <= seconds <= 1800:
         raise ValueError("MOBILE_X86SIM_BOOT_TIMEOUT_SECS must be between 1 and 1800")
     return max(360, seconds + 90)

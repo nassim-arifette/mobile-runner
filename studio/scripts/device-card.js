@@ -1,5 +1,6 @@
 let cardSeq = 0;
-function createCard({ target, engine, detail, serial, profile, paused, screen_ready, disposable, attached, can_trim_memory, session }) {
+function createCard({ target, engine, detail, serial, profile, paused, screen_ready, disposable, attached, can_trim_memory,
+  session, idle_pause_secs }) {
   const el = document.createElement("article");
   el.className = "card";
   el.tabIndex = 0;
@@ -82,6 +83,8 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     disposable: engine === "vphone" && disposable === true,
     screenReady: !isIsim || !!screen_ready,
     paused: !!paused,
+    // The delay its live group chose, in seconds. Other devices follow the runner.
+    idlePause: Number.isInteger(idle_pause_secs) ? idle_pause_secs : 0,
     serial: serial || null,
     // C06: the runner says the session attached this Android device.
     attached: isAndroid && attached === true,
@@ -395,7 +398,7 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
       pauseBtn.setAttribute("aria-label", pauseBtn.title);
       pauseBtn.innerHTML = c.paused ? ICONS.play : ICONS.pause;
       pauseBtn.classList.toggle("on", c.paused);
-      screenWrap.title = sleeping ? sleepTip() : "";
+      screenWrap.title = sleeping ? sleepTip(c) : "";
     };
     c.setPaused = (value) => {
       c.paused = value;
@@ -408,6 +411,8 @@ function createCard({ target, engine, detail, serial, profile, paused, screen_re
     c.setSleep = (value) => {
       c.sleeping = !!value && c.paused;
       paintPause();
+      // A device can sleep before this page has shown it once.
+      c.schedule();
     };
     // F6: paintHost repaints the tooltip once GET /host gives the idle time.
     c.paintPause = paintPause;

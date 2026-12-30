@@ -193,7 +193,8 @@ impl ToolKind {
         matches!(self, Self::HostRead | Self::HostWrite)
     }
 
-    fn is_interactive(self, name: &str, args: &Value) -> bool {
+    /// Whether a call resumes a paused device before it does anything there.
+    pub(crate) fn resumes(self, name: &str, args: &Value) -> bool {
         matches!(self, Self::Start | Self::Action | Self::CheckedAction)
             && !(name == "android_action"
                 && matches!(args["action"].as_str(), Some("list" | "trim_memory")))
@@ -209,7 +210,7 @@ impl Runner {
         kind: ToolKind,
         handler: fn(&mut Self, T) -> Result<Reply>,
     ) -> Result<Reply> {
-        let interactive = kind.is_interactive(name, &args);
+        let interactive = kind.resumes(name, &args);
         let parsed = decode(args)?;
         if interactive && kind != ToolKind::CheckedAction {
             self.resume_if_paused()?;
@@ -285,7 +286,7 @@ macro_rules! catalog {
 
 catalog! {
     devices(Empty, HostRead) => "Discover Android serials, installed Android AVDs, local vphone VMs, and configured iOS backends.",
-    list_x86sim(X86List, HostRead) => "List x86Sim models, model specs, installed runtimes and existing devices (phones) on Linux or WSL2. Set live for power state and device kind when available. Set include_firmware for offered experimental firmwares on x86Sim 0.21.0, 0.22.0 or 0.22.1. Pass cache_for with exact profile names to compare prepared code images in code_groups. Does not build code or boot a device.",
+    list_x86sim(X86List, HostRead) => "List x86Sim models, model specs, installed runtimes and existing devices (phones) on Linux or WSL2. Set live for power state and device kind when available. Set include_firmware for offered experimental firmwares on x86Sim 0.21.0, 0.22.0, 0.22.1 or 0.23.0. Pass cache_for with exact profile names to compare prepared code images in code_groups. Does not build code or boot a device.",
     clone_x86sim(CloneX86Sim, HostWrite) => "Copy one powered-off independent x86Sim test profile, including all apps and private data. Use an account-free template. Supply its exact source name from list_x86sim(live=true) and a unique new name. No boot, no ongoing synchronization. Check the catalog before retrying.",
     create_x86sim(NewX86Sim, HostWrite) => "Create a named x86Sim device. Choose a simulator model with an optional installed runtime, or supply an installed experimental firmware ID and its matching model from list_x86sim.firmwares. No download or boot. Use start_ios with x86sim set to the name.",
     x86sim_action(X86Action, Action) => "Control an attached x86Sim target. Use tool=list to see supported session tools and their input schemas. Pass a tool name and its arguments without phone. For all native tools including host operations, use mobile-runner x86sim mcp.",
@@ -331,6 +332,6 @@ catalog! {
     device_logs(DeviceLogs, Action) => "Read the latest device or application logs for this session. Defaults to 80 lines, capped at 1000 and 64 KiB. Android logcat and Appium syslog can include other apps. Appium may consume buffered entries. vphone requires process and samples for two seconds.",
     tap_element(Element, CheckedAction, matrix(validate)) => "Tap by legacy exact label or by selector matching snapshot fields. Selector taps require coordinates and exactly one enabled match by default. Use occurrence (zero-based) or strict=false to select among duplicates. On vphone use label.",
     tap_and_observe(TapAndObserve, CheckedAction, matrix(validate)) => "Tap once by label, selector or x,y. With selector and a pinned session, if_tag requires the same fresh snapshot page and a match on that page. Without expect, wait for the page to change. With expect, wait for visible, absent, enabled or disabled with a snapshot filter, even outside the returned page. Returns tapped, changed, snapshot and, with expect, matched and observation. Never replay a tap after an observation_error. Default timeout_ms 3000, max 15000.",
-    wait_for(Wait, CheckedAction, matrix(validate)) => "Wait for an exact label or use expect with one of visible, absent, enabled or disabled and a snapshot filter. Default timeout 10s. Poll at 100–500 ms or fixed poll_ms (50–5000). Android label waits also support stable_ms, actionable and focused. vphoned label waits use guest polling and a maximum 60s timeout.",
+    wait_for(Wait, CheckedAction, matrix(validate)) => "Wait for an exact label or use expect with one of visible, absent, enabled or disabled and a snapshot filter. Default timeout 10s. Poll at 40–500 ms or fixed poll_ms (50–5000). Android label waits also support stable_ms, actionable and focused. vphoned label waits use guest polling and a maximum 60s timeout.",
     stop(Empty, Passive) => "Close a session. Shut down disposable vphones and discard their changes. Attached devices and persistent vphones stay running. Shut down Android and x86Sim devices started by this session."
 }

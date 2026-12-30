@@ -476,7 +476,7 @@
                     <p class="t-hint" id="groupAppResults" role="status"></p>
                   </details>
                   <div id="farmControls" hidden>
-                    <p class="t-hint">Start a group to keep devices awake in Studio, or run a test to stop each worker as it finishes.</p>
+                    <p class="t-hint">Start a group to keep devices open in Studio, or run a test to stop each worker as it finishes.</p>
                     <label class="field">Android template<select id="farmAvd"></select></label>
                     <div class="farm-row" id="farmAndroid">
                       <label class="field">Copies<input id="farmCopies" type="number" min="1" max="64" step="1" value="2" /></label>
@@ -534,6 +534,7 @@
                     <label class="field">Parallel tests<select id="matrixParallelism"></select></label>
                     <label class="field" id="farmReserveField" hidden>RAM to keep free<select id="farmReserve"></select></label>
                     <label class="field" id="farmWaitField" hidden>Wait between starts<select id="farmWait" aria-describedby="farmWaitNote"></select></label>
+                    <label class="field" id="farmIdleField" hidden>When idle<select id="farmIdle" aria-describedby="farmIdleNote"></select></label>
                   </div>
                   <div id="farmEstimate" hidden>
                     <div class="farm-actions">
@@ -541,6 +542,7 @@
                       <button type="button" class="btn sm primary" id="farmStart">Start live group</button>
                     </div>
                     <p class="t-hint" id="farmWaitNote">Live groups start one device at a time. The group shares one wait limit for free RAM and x86Sim CPU load. Stop devices from their cards.</p>
+                    <p class="t-hint" id="farmIdleNote">In a live group, a paused device uses no CPU and wakes on its next action. Its apps do not run or receive anything until then.</p>
                     <p class="t-hint" id="farmSummary" role="status" aria-live="polite"></p>
                   </div>
                 </section>

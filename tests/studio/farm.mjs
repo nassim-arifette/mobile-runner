@@ -1,7 +1,7 @@
 // Device group flows share the real Studio page and its JSON transport.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { studio, submit, settle, deepText } from "./harness.mjs";
+import { studio, submit, settle, deepText, thumbnail, unchanged, action } from "./harness.mjs";
 
 const devices = {
   host: { os: "windows" },
@@ -271,6 +271,144 @@ test("Only a live group can change the total time spent waiting for RAM", async 
     await $("farmStart").onclick();
     assert.equal(ui.requests[1].arguments.farm.pressure_wait_ms, undefined);
   }
+});
+
+test("A live group pauses idle devices after a delay that follows the runner or the saved choice", async () => {
+  const started = ({ arguments: args }) => Response.json({
+    ok: true, farm: { started: args.targets.length, keep_running: true },
+    results: args.targets.map((target, i) =>
+      ({ target, ok: true, session: i + 1, kept_awake: !args.farm.idle_pause_secs })),
+  });
+  const host = (idle_pause_secs) => ({ host: () => ({ os: "linux", idle_pause_secs }) });
+  for (const [extra, stored, delays, chosen] of [
+    [{}, undefined, ["0", "20", "60", "300"], "20"],
+    [host(45), undefined, ["0", "20", "45", "60", "300"], "45"],
+    // The runner's own switch also keeps groups awake, until the user asks for a delay.
+    [host(0), undefined, ["0", "20", "60", "300"], "0"],
+    [host(0), { groupIdle: 60 }, ["0", "20", "60", "300"], "60"],
+    [host(20), { groupIdle: 0 }, ["0", "20", "60", "300"], "0"],
+    [host(20), { groupIdle: -5 }, ["0", "20", "60", "300"], "20"],
+    // A runner that practically never pauses. A group accepts a day at most.
+    [host(999999), {}, ["0", "20", "60", "300", "86400"], "86400"],
+  ]) {
+    const ui = await studio(0, started, devices, [], { stored }, extra);
+    const $ = ui.document.getElementById;
+    $("emptyFarm").onclick();
+    await settle(ui);
+    assert.equal($("farmIdleField").hidden, false);
+    assert.deepEqual([...$("farmIdle").children].map((o) => o.value), delays);
+    assert.equal($("farmIdle").value, chosen);
+    await $("farmStart").onclick();
+    assert.equal(ui.requests[0].arguments.farm.idle_pause_secs, Number(chosen) || undefined);
+    const message = $("toast").textContent;
+    assert.match(message, chosen === "0" ? /^2 of 2 started and kept awake\./
+      : /^2 of 2 started\. Idle devices pause after (45 s|20 s|1 min|24 h) and wake on their next action\./);
+  }
+});
+
+test("Changing the idle delay is remembered, and only live groups send it", async () => {
+  const prefs = { stored: {}, patch: true };
+  const ui = await studio(0, ({ arguments: args }) => Response.json({
+    ok: false, farm: { started: 1, keep_running: true, retry_targets: args.targets.slice(1) },
+    results: args.targets.map((target, i) => !i
+      ? { target, ok: true, session: 3, kept_awake: false }
+      : { target, ok: false, completed: 0, phase: "admission", code: "FARM_LOW_MEMORY", error: "Memory is low" }),
+  }), devices, [], prefs, { host: () => ({ os: "linux", idle_pause_secs: 20 }) });
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  await settle(ui);
+  $("farmIdle").value = "300";
+  $("farmIdle").onchange();
+  await ui.tick(2000);
+  assert.deepEqual(ui.prefsPatches.at(-1).body, { groupIdle: 300 });
+  $("matrixAndroidId").value = "com.test.android";
+  await $("copyScenario").onclick();
+  assert.equal(JSON.parse(ui.clipboard.text)[0].arguments.farm.idle_pause_secs, undefined);
+  await $("farmStart").onclick();
+  assert.match($("farmSummary").textContent, /^1 of 2 started\. Idle devices pause after 5 min/);
+  // A retry joins the same group, so it sleeps after the same delay.
+  await $("farmStart").onclick();
+  assert.deepEqual(ui.requests.map((r) => [r.arguments.targets.length, r.arguments.farm.idle_pause_secs]),
+    [[2, 300], [1, 300]]);
+  $("matrixLive").onclick();
+  assert.equal($("farmIdleField").hidden, true);
+});
+
+test("A phone that fell asleep before its first preview shows the screen the runner kept", async () => {
+  const phone = { target: "group-ios-1", engine: "x86Sim", profile: "Test phone λ", session: 4,
+    paused: true, sleeping: true, keep_awake: false, idle_pause_secs: 60 };
+  for (const kept of [true, false]) {
+    const sessions = [{ ...phone }];
+    const ui = await studio(-1, () => kept ? thumbnail() : unchanged(), devices, sessions, {},
+      { host: () => ({ os: "linux", idle_pause_secs: 0 }), keepAwake: () => ({ ok: true }) });
+    const c = ui.cards.get(phone.target);
+    const previews = () => ui.requests.filter((r) => r.url === "/preview").length;
+    c.el[".viewport"].show(true);
+    await ui.tick(20000);
+    // One read, whether or not there is a screen to show. The phone stays asleep.
+    assert.equal(previews(), 1);
+    assert.equal(!!c.url, kept);
+    assert.deepEqual([c.paused, c.sleeping], [true, true]);
+    assert.ok(ui.requests.every((r) => r.url === "/preview"));
+    // The card names its group's delay, and Keep awake applies although the runner's default is off.
+    assert.match(c.el[".screen-wrap"].title, /paused it after 60 s without activity/);
+    assert.equal(action(c, "Keep awake").hidden, false);
+    Object.assign(sessions[0], { paused: false, sleeping: false });
+    await ui.refresh(false);
+    await ui.tick(1000);
+    const awake = previews();
+    assert.ok(awake > 1);
+    Object.assign(sessions[0], { paused: true, sleeping: kept });
+    await ui.refresh(false);
+    await ui.tick(20000);
+    // Asleep again with a frame on screen, or paused on purpose: nothing to ask.
+    assert.equal(previews(), awake);
+  }
+});
+
+test("A ready member that falls asleep during the start still counts as ready", async () => {
+  let answer;
+  const sessions = [];
+  const ui = await studio(0, () => new Promise((resolve) => { answer = resolve; }), devices, sessions);
+  const $ = ui.document.getElementById;
+  $("emptyFarm").onclick();
+  $("farmCopies").value = "3";
+  $("farmCopies").oninput();
+  const pending = $("farmStart").onclick();
+  await settle(ui);
+  assert.equal($("farmSummary").textContent,
+    "Starting 3 devices in order. Each pauses after 20 s without activity.");
+  const member = (i, more) => ({ target: "group-android-" + i, engine: "Android", session: i,
+    farm_reserved: true, idle_pause_secs: 20, ...more });
+  const boot = member(2, { engine: "Busy", progress: { state: "running", phase: "boot" } });
+  for (const ready of [{}, { engine: "Busy" }, { paused: true, sleeping: true }]) {
+    sessions.splice(0, sessions.length, member(1, ready), boot);
+    await ui.refresh(false);
+    assert.equal($("farmSummary").textContent, "1 of 3 ready. Starting group-android-2…");
+  }
+  // No card or preview before the group is handed over.
+  assert.equal(ui.cards.size, 0);
+  assert.equal(ui.requests.filter((r) => r.url === "/preview").length, 0);
+  answer(Response.json({ ok: false, farm: { started: 0, keep_running: true }, results: [] }));
+  await pending;
+});
+
+test("Studio says once why a group cannot sleep", async () => {
+  const why = "x86Sim: qa runs without its own systemd scope: it cannot be paused";
+  const row = (i, more) => ({ target: "group-ios-" + i, engine: "x86Sim", session: i, paused: false,
+    sleeping: false, keep_awake: false, idle_pause_secs: 20, ...more });
+  const sessions = [row(1, { idle_pause_error: why }), row(2, { idle_pause_error: why })];
+  const ui = await studio(0, () => Response.json({}), devices, sessions);
+  const $ = ui.document.getElementById;
+  assert.equal($("toast").textContent, "Idle devices stay awake. " + why);
+  $("toastClose").onclick();
+  await ui.refresh(false);
+  assert.equal($("toast").textContent, "");
+  sessions.splice(0, 2, row(1), row(2));
+  await ui.refresh(false);
+  sessions[1].idle_pause_error = why;
+  await ui.refresh(false);
+  assert.equal($("toast").textContent, "Idle devices stay awake. " + why);
 });
 
 test("A live group uses ATD defaults, keeps existing sessions and sends no application inputs", async () => {

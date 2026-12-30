@@ -161,7 +161,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | {} | ",
                 "check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | ",
                 "setup ios --use LINUX_ENGINE_DIR | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | ",
-                "setup x86sim --use LINUX_PATH --optimized | ",
+                "setup x86sim --use LINUX_PATH --optimized | setup x86sim --gpu | --no-gpu | ",
                 "{} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]"
             ),
             Inventory::USAGE, build_ios::USAGE
@@ -180,8 +180,7 @@ fn session() -> Result<Fleet> {
     let sessions = fleet.clone();
     ctrlc::set_handler(move || {
         studio::forget_link();
-        sessions.close_all();
-        std::process::exit(130);
+        sessions.close_and_exit(130)
     })?;
     Ok(fleet)
 }
@@ -189,6 +188,7 @@ fn session() -> Result<Fleet> {
 fn serve_mcp(mode: McpMode) -> Result<()> {
     let fleet = session()?;
     let _link = studio::LinkGuard;
+    let with_studio = matches!(mode, McpMode::WithStudio);
     match mode {
         McpMode::Join => {
             let client = studio::Client::from_env()?;
@@ -202,7 +202,7 @@ fn serve_mcp(mode: McpMode) -> Result<()> {
         }
         McpMode::Local => {}
     }
-    fleet.monitor_idle();
+    fleet.monitor_idle(with_studio);
     let result = mcp::serve(&|name, args| fleet.call(name, args));
     studio::forget_link();
     fleet.close_all();
@@ -211,7 +211,7 @@ fn serve_mcp(mode: McpMode) -> Result<()> {
 
 fn run_studio(open_browser: bool) -> Result<()> {
     let fleet = session()?;
-    fleet.monitor_idle();
+    fleet.monitor_idle(true);
     let _link = studio::LinkGuard;
     let server = studio::Studio::new()?;
     server.announce("Open Mobile Runner Studio");

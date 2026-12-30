@@ -2,13 +2,15 @@
 """Exercise mobile-runner mcp against a local x86Sim stdio fixture on Linux.
 
 python3 tests/x86sim.py PATH_TO_BINARY
-Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0, v0.22.0 and v0.22.1, docs/JSON.md and mcp_parts/mod.rs.
+Wire format from x86sim/x86sim v0.13.2, v0.18.0, v0.21.0, v0.22.0, v0.22.1 and v0.23.0, docs/JSON.md and mcp_parts/mod.rs.
 """
+import base64
 import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -88,6 +90,8 @@ def serve():
     status = json.loads(status_file.read_text()) if status_file.exists() else {}
     m2 = Path.home() / "single-phone-status"
     wave2 = (Path.home() / "wave2").is_file() or m2.exists()
+    options = Path.home() / "status-options"
+    taken_over = Path.home() / "taken-over"
     exact_tap = wave2 or (Path.home() / "exact-tap").is_file()
     resize = (Path.home() / "conditional-previews").is_file()
     reverse_installs = (Path.home() / "reverse-installs").is_file()
@@ -115,6 +119,10 @@ def serve():
             assert "id" not in req
             initialized = True
             continue
+        elif method == "tools/list" and (Path.home() / "tools-error").exists():
+            error = {"code": -32603, "message": "tool list unavailable"}
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": error}), flush=True)
+            continue
         elif method == "tools/list":
             props = {"phone": {"type": "string"}, "device": {"type": "string"},
                      "delta": {"type": "number"}}
@@ -122,6 +130,10 @@ def serve():
                                 {"name": "future_tool", "inputSchema": {"properties": {}}}]}
             if stock or (Path.home() / "linked-boot").exists():
                 result["tools"].append({"name": "sim_pairs", "inputSchema": {"properties": {}}})
+            if stock or options.exists():
+                # Official launchers up to 0.23.0 offer the list without options.
+                props = {"phone": {"type": "string"}, "cpu": {"type": "boolean"}} if options.exists() else {}
+                result["tools"].append({"name": "phones_list", "inputSchema": {"properties": props}})
             if wave2:
                 props = {"settle": {"type": "boolean"}, "format": {"type": "string"}}
                 if resize:
@@ -135,11 +147,12 @@ def serve():
             target = args.get("phone")
             data, text, error = None, "OK", False
             if name == "future_tool":
+                time.sleep(args.get("seconds", 0))
                 data = {"pid": os.getpid(), "args": args}
             elif name == "host_check":
                 assert args == {"aot": False}
                 data = dict(ready=False, phones=[], text="duplicate report", checks=[
-                    dict(name="GPU for phones", level="warn", detail="CPU (lavapipe)"),
+                    dict(name="GPU for phones", level="warn", detail="CPU (VROOOM)"),
                     dict(name="Runtimes", level="fail", detail="none installed",
                          fix="See x86sim runtime list")],
                     limits=dict(can_boot=True, reasons=[], held=[{"pid": 42}]))
@@ -187,13 +200,26 @@ def serve():
                     data = {"phones": [phone("qa", state)]}
                     if state == "starting":
                         state = "running"
+            elif name == "phones_list" and not target and taken_over.exists():
+                # Said once, even to a caller that only wants the list.
+                if not taken_over.read_text():
+                    taken_over.unlink()
+                text, error = "busy is no longer this session's: its room went to one that waited", True
+            elif name == "phones_list" and target and options.read_text():
+                assert args == {"phone": "qa", "cpu": False}
+                if options.read_text() == "wrong":
+                    data = {"phones": [phone("busy", "running")]}
+                else:
+                    text, error = "status unavailable", True
             elif name == "phones_list":
-                assert args == {} or (wave2 and args == {"sample_cpu": False})
+                quick = {"cpu": False} if options.exists() else {"sample_cpu": False} if wave2 else {}
+                assert args in ({}, quick) or (options.exists() and args == dict(quick, phone="qa"))
                 if state == "starting" and interrupted.exists():
                     active.touch()
                     return  # Drop a status reply after acknowledging sim_start.
                 # The first running device is deliberately not the requested phone.
-                data = {"limits": None, "phones": [phone("busy", "running"), phone("qa", state)]}
+                evicted = (Path.home() / "busy-evicted").exists()
+                data = {"limits": None, "phones": [phone("busy", "off" if evicted else "running"), phone("qa", state)]}
                 if (Path.home() / "busy-host").exists():
                     data["phones"][0] = phone("busy", "off")
                     data["limits"] = dict(can_boot=False, reasons=["load"], limits={"max_load": 16},
@@ -211,12 +237,25 @@ def serve():
                     updates = status.get(device["name"])
                     if device["state"] == "running" and updates:
                         device.update(updates.pop(0))
-                if state == "starting":
+                stalled = Path.home() / "stalled-boot"
+                given_up = stalled.exists() and stalled.read_text() == "now"
+                if state == "starting" and stalled.exists():
+                    # Only a guest that runs has an uptime.
+                    data["phones"][1].update(stalled="no frame λ", uptime_ms=190000 if given_up else None)
+                if target:
+                    data["phones"] = [device for device in data["phones"] if device["name"] == target]
+                if state == "starting" and not given_up and not (Path.home() / "endless-boot").exists():
                     state = "running"
             elif name == "sim_start" and target == "busy" and (Path.home() / "busy-host").exists():
                 text, error = "not starting busy: host limit reached: load 17.1, a boot needs it under 16.0", True
+            elif name == "sim_start" and (Path.home() / "no-room").exists() and args.get("priority") == "background":
+                text, error = ("not starting qa: host limit reached: 2.0 GB of memory available, "
+                               "a boot needs 3.0 GB free (X86SIM_MIN_FREE_MEM)"), True
             elif name == "sim_start":
                 assert target == "qa" and state == "off"
+                # Without room, any other priority stops phones left alone for 30 minutes.
+                if (Path.home() / "no-room").exists():
+                    (Path.home() / "busy-evicted").touch()
                 state = "starting"
                 data = dict(phone=target, starting=True, pid=os.getpid())
             elif name == "sim_stop":
@@ -228,6 +267,11 @@ def serve():
                 data = dict(phone=target, stopped=True)
             elif target != "busy" and not (target == "qa" and state == "running"):
                 text, error = "No such running phone", True
+            elif name == "sim_pause" and (Path.home() / "no-scope").exists():
+                text, error = (f"{target} runs without its own systemd scope (no systemd user manager, "
+                               "or X86SIM_IO_MAX=0): it cannot be paused"), True
+            elif name == "sim_resume" and (Path.home() / "no-resume").exists():
+                text, error = f"{target} is off (start it: sim_start)", True
             elif name in ("sim_pause", "sim_resume"):
                 data = dict(phone=target, paused=name == "sim_pause")
             elif name == "sim_crown":
@@ -362,12 +406,13 @@ class X86SimTest(unittest.TestCase):
             exe.write_text(Path(__file__).with_name(source).read_text())
             exe.chmod(0o700)
         (root / ".emulator_console_auth_token").write_text("demo-token\n")
-        self.client = Agent("--studio", dict(
+        self.env = dict(
             HOME=temp.name, ANDROID_AVD_HOME=temp.name, ANDROID_HOME=temp.name, MOBILE_IDLE_PAUSE_SECS="0",
             MOBILE_RUNNER_HOME=temp.name, MOBILE_X86SIM_BIN=str(root / "mock tools/x86sim"),
             MOBILE_X86SIM_SHARED_MCP="1",
             MOBILE_ANDROID_UI_APK="0", MOBILE_ANDROID_UI_TAP="0",
-            MOBILE_ANDROID_ADB_DIRECT="0", MOBILE_ANDROID_CONSOLE="1"))
+            MOBILE_ANDROID_ADB_DIRECT="0", MOBILE_ANDROID_CONSOLE="1")
+        self.client = Agent("--studio", self.env)
         self.addCleanup(self.client.close)
         self.native_url = None
 
@@ -420,7 +465,8 @@ class X86SimTest(unittest.TestCase):
         report = self.value("check_x86sim")
         self.assertIs(report["ready"], False)
         self.assertEqual(report["schema"], 1)
-        self.assertEqual(report["checks"][0]["detail"], "CPU (lavapipe)")
+        self.assertEqual(report["checks"][0]["detail"], "CPU (VROOOM)")
+        self.assertIn("mobile-runner setup x86sim --gpu", report["checks"][0]["fix"])
         self.assertEqual(report["checks"][1]["fix"], "See x86sim runtime list")
         self.assertEqual(report["diagnosis"]["phase"], "missing_runtime")
         self.assertEqual(report["diagnosis"]["warnings"], ["GPU for phones"])
@@ -530,7 +576,7 @@ class X86SimTest(unittest.TestCase):
                 self.assertFalse((self.root / "calls.jsonl").exists())
 
     def test_live_inventory_cli_checks_profiles_without_booting_them(self):
-        (self.root / "stock-022").write_text("0.22.1")
+        (self.root / "stock-022").write_text("0.23.0")
         env = dict(os.environ, HOME=str(self.root), MOBILE_RUNNER_HOME=str(self.root),
                    MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
         result = subprocess.run([BINARY, "list-x86sim", "--cache-for", "qa", "--live", "--firmware"],
@@ -569,6 +615,9 @@ class X86SimTest(unittest.TestCase):
     def test_reviewed_0221_inventory_supports_copy_and_firmware_without_a_boot(self):
         self.check_stock_inventory("0.22.1")
 
+    def test_reviewed_023_inventory_supports_copy_and_firmware_without_a_boot(self):
+        self.check_stock_inventory("0.23.0")
+
     def check_stock_inventory(self, version):
         (self.root / "stock-022").write_text(version)
         inventory = self.value("list_x86sim", live=True, include_firmware=True)
@@ -576,6 +625,71 @@ class X86SimTest(unittest.TestCase):
         self.assertTrue(inventory["supports_clone"] and inventory["supports_firmware"])
         self.assertTrue(inventory["firmwares"])
         self.assertFalse(any(tool in ("sim_start", "sim_stop") for _, tool, _ in self.calls()))
+
+    def test_status_options_skip_the_cpu_sample_and_read_only_the_started_phone(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        (self.root / "status-options").touch()
+        inventory = self.value("list_x86sim", live=True, include_firmware=True)
+        self.assertTrue(inventory["supports_clone"] and inventory["supports_firmware"])
+        for name in ("qa", "busy"):
+            self.ok("start_ios", target=name, x86sim=name)
+        calls = self.calls()
+        every, one = {"cpu": False}, {"cpu": False, "phone": "qa"}
+        # Discovery, then admission and boot of "qa". "busy" already runs.
+        self.assertEqual([args for _, op, args in calls if op == "phones_list"],
+                         [every, every, one, one, every])
+        # Discovery has its own connection. Both sessions share the other one.
+        for method in ("initialize", "tools/list"):
+            self.assertEqual([op for _, op, _ in calls].count(method), 2)
+        self.ok("stop", target="qa")
+        self.ok("stop", target="busy")
+
+    def test_later_launchers_use_their_status_options_before_a_review(self):
+        (self.root / "status-options").touch()
+        for version in ("0.23.0-53-g39bb5474 (checkout)", "0.24.0"):
+            with self.subTest(version=version):
+                (self.root / "stock-022").write_text(version)
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                self.ok("start_ios", x86sim="qa")
+                self.ok("stop")
+                self.assertEqual([args for _, op, args in self.calls()[before:] if op == "phones_list"],
+                                 [{"cpu": False}, *[{"cpu": False, "phone": "qa"}] * 2])
+
+    def test_a_failed_tool_list_is_reported_before_anything_starts(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        (self.root / "tools-error").touch()
+        result = self.client.tool("start_ios", x86sim="qa")
+        self.assertTrue(result["isError"])
+        self.assertIn("tool list unavailable", result["content"][0]["text"])
+        self.assertNotIn("sim_start", [op for _, op, _ in self.calls()])
+
+    def test_a_list_refused_over_another_phone_is_read_once_more(self):
+        (self.root / "taken-over").touch()
+        self.ok("start_ios", x86sim="qa")
+        self.ok("stop")
+        calls = [op for _, op, _ in self.calls()]
+        self.assertEqual([op for op in calls if op.startswith("sim_")], ["sim_start", "sim_stop"])
+        # A launcher that keeps refusing is reported and nothing starts.
+        (self.root / "taken-over").write_text("always")
+        result = self.client.tool("start_ios", x86sim="qa")
+        self.assertTrue(result["isError"])
+        self.assertIn("no longer this session's", result["content"][0]["text"])
+        self.assertEqual([op for _, op, _ in self.calls()[len(calls):]],
+                         ["initialize", "notifications/initialized", "phones_list", "phones_list"])
+
+    def test_unusable_status_options_fall_back_to_the_full_list(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        for response in ("refused", "wrong"):
+            with self.subTest(response=response):
+                (self.root / "status-options").write_text(response)
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                self.ok("start_ios", x86sim="qa")
+                self.ok("stop")
+                calls = self.calls()[before:]
+                self.assertEqual([args for _, op, args in calls if op == "phones_list"],
+                                 [{"cpu": False}, {"cpu": False, "phone": "qa"}, {}, {}])
+                self.assertEqual([op for _, op, _ in calls if op.startswith("sim_")],
+                                 ["sim_start", "sim_stop"])
 
     def test_clone_stopped_simulator_checks_inventory_and_hides_paths(self):
         (self.root / "stock-021").touch()
@@ -857,12 +971,21 @@ class X86SimTest(unittest.TestCase):
 
     def test_disconnected_boot_recovers_only_the_owned_stop(self):
         (self.root / "interrupted-boot").touch()
-        self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
-        calls = [(pid, action) for pid, action, _ in self.calls() if action in ("sim_start", "sim_stop")]
-        self.assertEqual([action for _, action in calls], ["sim_start", "sim_stop"])
-        self.assertNotEqual(calls[0][0], calls[1][0])
-        self.assertFalse((self.root / "qa-started").exists())
-        self.assertEqual(self.value("sessions"), [])
+        for version in (None, "0.23.0"):
+            with self.subTest(version=version):
+                if version:
+                    (self.root / "stock-022").write_text(version)
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                self.assertTrue(self.client.tool("start_ios", x86sim="qa")["isError"])
+                calls = self.calls()[before:]
+                actions = [(pid, action) for pid, action, _ in calls if action in ("sim_start", "sim_stop")]
+                self.assertEqual([action for _, action in actions], ["sim_start", "sim_stop"])
+                self.assertNotEqual(actions[0][0], actions[1][0])
+                # The second connection asks only for what the stop needs.
+                self.assertEqual([action for pid, action, _ in calls if pid == actions[1][0]],
+                                 ["initialize", "notifications/initialized", "phones_list", "sim_stop"])
+                self.assertFalse((self.root / "qa-started").exists())
+                self.assertEqual(self.value("sessions"), [])
 
     def test_replaced_profile_on_a_healthy_channel_is_not_adopted_or_stopped(self):
         replaced = {"id": "different-profile"}
@@ -1174,6 +1297,26 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop")
         self.assertFalse(any(name in ("sim_start", "sim_stop") for _, name, _ in self.calls()))
 
+    def test_a_start_without_room_is_refused_and_never_stops_an_open_phone(self):
+        for version in ("0.13.2", "0.23.0"):
+            with self.subTest(version=version):
+                if version != "0.13.2":
+                    (self.root / "stock-022").write_text(version)
+                (self.root / "no-room").touch()
+                before = len(self.calls()) if (self.root / "calls.jsonl").exists() else 0
+                result = self.client.tool("start_ios", x86sim="qa")
+                self.assertTrue(result.get("isError"), result)
+                self.assertIn("X86SIM_MIN_FREE_MEM", result["content"][0]["text"])
+                calls = self.calls()[before:]
+                self.assertEqual([args for _, op, args in calls if op == "sim_start"],
+                                 [{"phone": "qa", "priority": "background"}])
+                self.assertNotIn("sim_stop", [op for _, op, _ in calls])
+                self.assertFalse((self.root / "busy-evicted").exists())
+                # Once there is room, the same request starts the phone.
+                (self.root / "no-room").unlink()
+                self.ok("start_ios", x86sim="qa")
+                self.ok("stop")
+
     def test_no_replay_after_failure(self):
         self.ok("start_ios", x86sim="qa")
         rejected = self.client.tool("tap", x=13, y=8)
@@ -1294,7 +1437,7 @@ class X86SimTest(unittest.TestCase):
                 self.assertEqual(report["farm"]["pressure_holds"], int(bool(wait)))
                 calls = self.calls()[before:]
                 self.assertEqual([args for _, op, args in calls if op == "sim_start"],
-                                 [{"phone": "qa"}, {"phone": "busy"}])
+                                 [{"phone": name, "priority": "background"} for name in ("qa", "busy")])
                 self.assertNotIn("isError", agent.tool("stop", target="qa"))
 
     def test_stock_farm_rechecks_kind_under_lock_before_boot(self):
@@ -1384,6 +1527,240 @@ class X86SimTest(unittest.TestCase):
         self.ok("stop", target="phone", session=row["session"])
         self.assertEqual(self.value("sessions"), [])
         self.assertTrue(self.farm(devices, [], plan_only=True)["ok"])
+
+    def session_until(self, client, **wanted):
+        deadline = time.monotonic() + 10
+        while True:
+            row = json.loads(client.tool("sessions")["content"][0]["text"])[0]
+            if all(row.get(key) == value for key, value in wanted.items()):
+                return row
+            self.assertLess(time.monotonic(), deadline, f"expected {wanted}, last {row}")
+            time.sleep(0.05)
+
+    def studio_post(self, url, path, data):
+        base, token = url.split("/#")
+        request = urllib.request.Request(base + path, json.dumps(data).encode(), headers={
+            "X-Mobile-Token": token, "Content-Type": "application/json", "Origin": base})
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            return reply.status, reply.read()
+
+    def test_live_group_pauses_idle_phones_and_the_next_call_resumes_them(self):
+        # The group's own delay works although setUp turns the default one off.
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        report = self.farm(devices, [], keep_running=True, idle_pause_secs=1)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["farm"]["idle_pause_secs"], 1)
+        self.assertIs(report["results"][0]["kept_awake"], False)
+        row = self.session_until(self.client, sleeping=True)
+        self.assertEqual((row["paused"], row["keep_awake"], row["idle_pause_secs"]), (True, False, 1))
+        self.assertNotIn("idle_pause_error", row)
+        # A page that opens now gets the last screen without waking the phone.
+        url = self.client.studio_url()
+        before = len(self.calls())
+        self.assertEqual(self.studio_post(url, "/preview", {"target": "phone"}), (200, base64.b64decode(PNG)))
+        self.assertEqual(len(self.calls()), before)
+        self.assertTrue(self.value("sessions")[0]["sleeping"])
+        self.ok("tap", target="phone", x=20, y=30)
+        self.assertEqual([name for _, name, _ in self.calls()[before:]], ["sim_resume", "tap"])
+        self.assertFalse(self.value("sessions")[0]["paused"])
+        # Another idle window pauses it again, unless a person keeps it awake.
+        self.session_until(self.client, sleeping=True)
+        self.studio_post(url, "/keep-awake", {"target": "phone", "on": True})
+        self.ok("resume_device", target="phone")
+        before = len(self.calls())
+        time.sleep(2.5)
+        self.assertEqual(len(self.calls()), before)
+        self.assertFalse(self.value("sessions")[0]["paused"])
+        self.studio_post(url, "/keep-awake", {"target": "phone", "on": False})
+        self.session_until(self.client, sleeping=True)
+        self.ok("stop", target="phone")
+        self.assertEqual([name for _, name, _ in self.calls()].count("sim_pause"), 3)
+
+    def test_a_tool_of_the_x86sim_panel_wakes_a_sleeping_phone_and_keeps_it_awake(self):
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        self.assertTrue(self.farm(devices, [], keep_running=True, idle_pause_secs=1)["ok"])
+        self.session_until(self.client, sleeping=True)
+        before = len(self.calls())
+
+        def used():
+            return [name for _, name, _ in self.calls()[before:]
+                    if name in ("sim_pause", "sim_resume", "future_tool")]
+
+        def call(**args):
+            return self.native_post({"op": "call", "name": "future_tool", "arguments": args})
+
+        # Neither the list of tools nor a tool for another phone wakes it.
+        self.native_post({"op": "tools"})
+        call(phone="busy")
+        self.assertTrue(self.value("sessions")[0]["sleeping"])
+        # x86Sim still gets the tool, and tells what is wrong, if the phone cannot wake.
+        (self.root / "no-resume").touch()
+        self.assertEqual(call(phone="qa")["structuredContent"]["args"], {"phone": "qa"})
+        self.assertTrue(self.value("sessions")[0]["sleeping"])
+        (self.root / "no-resume").unlink()
+        self.assertEqual(used(), ["future_tool", "sim_resume", "future_tool"])
+        # This tool takes longer than the idle delay. x86Sim ignores case in the
+        # name, and also accepts it as the device.
+        call(device="QA", seconds=2.5)
+        self.assertEqual(used()[3:], ["sim_resume", "future_tool"])
+        row = self.value("sessions")[0]
+        self.assertEqual((row["paused"], row["sleeping"]), (False, False))
+        self.session_until(self.client, sleeping=True)
+        self.assertEqual(used()[5:], ["sim_pause"])
+        self.ok("stop", target="phone")
+
+    def test_a_boot_that_x86sim_gave_up_on_ends_at_once(self):
+        (self.root / "stock-022").write_text("0.23.0")
+        # The reason of an earlier boot can still show for a moment.
+        (self.root / "stalled-boot").write_text("old")
+        self.ok("start_ios", target="phone", x86sim="qa")
+        self.ok("stop", target="phone")
+        (self.root / "stalled-boot").write_text("now")
+        began = time.monotonic()
+        reply = self.client.tool("start_ios", target="phone", x86sim="qa")
+        self.assertTrue(reply["isError"], reply)
+        self.assertIn('"qa" makes no progress in its boot: no frame λ', reply["content"][0]["text"])
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertEqual(self.calls()[-1][1], "sim_stop")
+        self.assertEqual(self.value("sessions"), [])
+
+    def test_a_slow_boot_may_reach_its_home_screen_before_it_takes_touches(self):
+        # From the second minute on, x86Sim calls such a phone unresponsive.
+        late = dict(state="unresponsive", hung=True, hung_reason="input down: λ", input="down: λ", uptime_ms=281000)
+        (self.root / "input_status.json").write_text(json.dumps({"qa": [late, late, late], "busy": [late]}))
+        self.ok("start_ios", target="phone", x86sim="qa")
+        self.ok("stop", target="phone")
+        self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_st")], ["sim_start", "sim_stop"])
+        # A phone that was in this state before is refused, and left as it is.
+        before = len(self.calls())
+        reply = self.client.tool("start_ios", target="phone", x86sim="busy")
+        self.assertTrue(reply["isError"], reply)
+        self.assertIn('"busy" is unresponsive: input down: λ', reply["content"][0]["text"])
+        self.assertEqual({name for _, name, _ in self.calls()[before:]} & {"sim_start", "sim_stop"}, set())
+
+    def test_ready_group_members_sleep_while_the_others_still_start(self):
+        (self.root / "stock-021").touch()
+        (self.root / "busy-host").touch()
+        devices = {k: {"x86sim": k} for k in ("qa", "busy")}
+        env = dict(HOME=str(self.root), MOBILE_X86SIM_SHARED_MCP="1", MOBILE_IDLE_PAUSE_SECS="0",
+                   MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"),
+                   MOBILE_X86SIM_LOW_RAM="1", MOBILE_X86SIM_FARM_ESTIMATE_MIB="1024",
+                   MOBILE_X86SIM_FARM_ADDITIONAL_MIB="512")
+        with contextlib.closing(Agent("--studio", env)) as agent:
+            agent.studio_url()
+
+            def group(plan):
+                response = agent.tool("run_matrix", targets=list(devices), steps=[], parallelism=1,
+                                      farm=dict(devices=devices, keep_running=True, reserve_mib=0, idle_pause_secs=1,
+                                                pressure_wait_ms=3000, plan_only=plan))
+                self.assertNotIn("isError", response, response)
+                return json.loads(response["content"][0]["text"])
+
+            if not all(row["fits_live_group"] for row in group(True)["results"]):
+                self.skipTest("Insufficient headroom for two test devices")
+            report = group(False)
+            self.assertEqual([r["ok"] for r in report["results"]], [True, False], report)
+            self.assertEqual(report["farm"]["retry_targets"], ["busy"])
+            power = [(name, args["phone"]) for _, name, args in self.calls() if name.startswith("sim_") and "phone" in args]
+            self.assertEqual(power, [("sim_start", "qa"), ("sim_pause", "qa"), ("sim_start", "busy")])
+            row = self.session_until(agent, target="qa", sleeping=True)
+            self.assertNotIn("farm_reserved", row)
+            self.assertNotIn("isError", agent.tool("snapshot", target="qa"))
+            self.assertFalse(json.loads(agent.tool("sessions")["content"][0]["text"])[0]["paused"])
+            self.assertNotIn("isError", agent.tool("stop", target="qa"))
+
+    def test_ctrl_c_in_a_terminal_stops_the_phones(self):
+        # A terminal signals the whole group, so a launcher in it would die first.
+        env = dict(HOME=str(self.root), MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
+        with contextlib.closing(Agent("--studio", env, start_new_session=True)) as agent:
+            self.assertNotIn("isError", agent.tool("start_ios", target="phone", x86sim="qa"))
+            os.killpg(agent.proc.pid, signal.SIGINT)
+            self.assertEqual(agent.proc.wait(timeout=10), 130)
+        self.assertEqual([name for _, name, _ in self.calls() if name.startswith("sim_st")], ["sim_start", "sim_stop"])
+
+    def test_ctrl_c_during_a_boot_does_not_wait_for_its_end(self):
+        (self.root / "endless-boot").touch()
+        (self.root / "calls.jsonl").touch()
+        env = dict(HOME=str(self.root), MOBILE_X86SIM_BIN=str(self.root / "mock tools/x86sim"))
+        devices = {"phone": {"x86sim": "qa"}}
+        starts = [("start_ios", dict(target="phone", x86sim="qa"))]
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is not False:
+            farm = dict(devices=devices, reserve_mib=0, keep_running=True)
+            starts.append(("run_matrix", dict(targets=["phone"], steps=[], farm=farm)))
+        for name, args in starts:
+            with self.subTest(name), contextlib.closing(Agent("--studio", env, start_new_session=True)) as agent:
+                before = len(self.calls())
+
+                def power():
+                    return [name for _, name, _ in self.calls()[before:] if name.startswith("sim_st")]
+
+                agent.send({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+                deadline = time.monotonic() + 10
+                while not power():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                os.killpg(agent.proc.pid, signal.SIGINT)
+                self.assertEqual(agent.proc.wait(timeout=10), 130)
+                self.assertEqual(power(), ["sim_start", "sim_stop"])
+
+    def test_ctrl_c_in_a_scenario_stops_every_device_before_it_ends(self):
+        for flag in ("endless-boot", "slow-exit", "calls.jsonl", "events"):
+            (self.root / flag).touch()
+        env = {k: v for k, v in os.environ.items() if k not in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS")}
+        env.update(self.env)
+        scenario = self.root / "scenario.json"
+
+        def interrupt(phone, begun):
+            scenario.write_text(json.dumps([
+                {"name": "start_android", "arguments": {"target": "android", "avd": "Template", "read_only": True}},
+                {"name": "start_ios", "arguments": {"target": "phone", "x86sim": phone}},
+            ]))
+            with subprocess.Popen([BINARY, "run", str(scenario)], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as runner:
+                deadline = time.monotonic() + 20
+                while not begun():
+                    self.assertLess(time.monotonic(), deadline)
+                    self.assertIsNone(runner.poll())
+                    time.sleep(0.05)
+                runner.send_signal(signal.SIGINT)
+                self.assertEqual(runner.wait(timeout=15), 130, runner.stderr.read())
+            for stopped in self.root.glob("emulator-*.stop"):
+                stopped.unlink()
+                break
+            else:
+                self.fail("the emulator still runs")
+
+        # The boot of the phone fails at once, but the emulator needs a moment to end.
+        interrupt("qa", lambda: "sim_start" in [name for _, name, _ in self.calls()])
+        self.assertEqual(self.calls()[-1][1], "sim_stop")
+        # The scenario already stops its devices, because its second step failed.
+        (self.root / "events").write_text("")
+        interrupt("missing", lambda: '"kill"' in (self.root / "events").read_text())
+
+    def test_a_group_that_cannot_pause_says_why_and_stays_usable(self):
+        (self.root / "no-scope").touch()
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        self.assertTrue(self.farm(devices, [], keep_running=True, idle_pause_secs=1)["ok"])
+        deadline = time.monotonic() + 10
+        while "idle_pause_error" not in (row := self.value("sessions")[0]):
+            self.assertLess(time.monotonic(), deadline, row)
+            time.sleep(0.05)
+        self.assertIn("runs without its own systemd scope", row["idle_pause_error"])
+        self.assertEqual((row["paused"], row["sleeping"]), (False, False))
+        self.ok("tap", target="phone", x=20, y=30)
+        # It is asked again after another idle window, not on every pass.
+        time.sleep(1.5)
+        self.assertLessEqual([name for _, name, _ in self.calls()].count("sim_pause"), 4)
+        # The reason goes away once the phone can be paused.
+        (self.root / "no-scope").unlink()
+        self.assertNotIn("idle_pause_error", self.session_until(self.client, sleeping=True))
+        self.ok("stop", target="phone")
 
     def test_pair_and_matrix(self):
         pair = self.value("start_pair", avd="Template", ios={"x86sim": "qa"})

@@ -9,9 +9,11 @@
 // keeps "Ready to connect". Actor names, summaries and errors come from
 // any token holder, so they are only ever set as text.
 const ACTIVITY_MAX = 200;
-// Polls: 1.5 s while an agent is connected, a device is held or the
+// Polls: 300 ms while an agent works, so that a card shows what a call did
+// right after it. 1.5 s while an agent is connected, a device is held or the
 // Activity tab is open, 2 s otherwise (with sessions, as BACKEND-API.md asks);
 // doubled after each failure up to 30 s.
+const ACTIVITY_LIVE = 300;
 const ACTIVITY_FAST = 1500;
 const ACTIVITY_SLOW = 2000;
 const ACTIVITY_MAX_DELAY = 30000;

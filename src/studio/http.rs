@@ -267,8 +267,12 @@ impl Router<'_> {
         let _ = thread::Builder::new()
             .name("studio-x86sim".into())
             .spawn(move || {
+                let desk = &slot.0;
                 let result = read_limited(body::Body::new(&mut req), LIMIT)
-                    .and_then(|bytes| slot.0.x86sim.request(&bytes))
+                    .and_then(|bytes| {
+                        desk.x86sim
+                            .request(&bytes, |phone| desk.fleet.use_phone(phone))
+                    })
                     .map(Reply::from);
                 respond(req, result);
             });

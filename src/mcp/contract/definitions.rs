@@ -80,6 +80,7 @@ fn for_tool(name: &str) -> Definition {
                 "type":"object","required":["target","engine","paused"],
                 "properties":{"target":string,"engine":string,"session":integer,"paused":boolean,
                     "held_by_human":boolean,"farm_reserved":boolean,"keep_awake":boolean, "can_trim_memory":boolean,
+                    "sleeping":boolean,"idle_pause_secs":integer,"idle_pause_error":string,
                     "performance":{"type":"object","properties":{
                         "state":string, "private_commit_mib":mib, "snapshot_overlap_mib":mib, "translated_overlap_mib":mib,
                         "springboard_overlap_mib":mib,
@@ -132,7 +133,7 @@ fn for_tool(name: &str) -> Definition {
         "run_matrix" | "start_pair" => Write.object(
             json!({"ok":boolean,"parallelism":integer,"farm":{"type":"object","properties":{
                 "parallelism":integer,"plan_only":boolean,"peak_active":integer,
-                "keep_running":boolean,"started":integer,
+                "keep_running":boolean,"started":integer,"idle_pause_secs":integer,
                 "retry_targets":{"type":"array","items":string,"uniqueItems":true},
                 "trim_after_boot":boolean,"trimmed":integer,"budget_shared_ram":boolean,
                 "commit_available_mib":integer,"commit_per_copy_mib":integer,

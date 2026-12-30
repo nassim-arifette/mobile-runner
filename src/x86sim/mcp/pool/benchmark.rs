@@ -10,7 +10,7 @@ use std::{
 };
 
 #[test]
-#[ignore = "requires an explicit local x86Sim 0.21.0, 0.22.0, 0.22.1 or M2 launcher on Linux"]
+#[ignore = "requires an explicit local x86Sim 0.21.0, 0.22.0, 0.22.1, 0.23.0 or M2 launcher on Linux"]
 fn launcher_processes() -> Result<()> {
     let count = env::var("MOBILE_BENCH_CLIENTS")?.parse::<usize>()?;
     let shared = env::var("MOBILE_X86SIM_SHARED_MCP")?;

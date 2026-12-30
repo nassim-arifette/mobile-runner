@@ -271,7 +271,7 @@ impl Vphone {
         if let Some(replica) = replica {
             return Self::start_replica(replica, cmd, port, &vm, locks, display);
         }
-        let mut child = cmd.spawn()?;
+        let mut child = crate::proc::start(&mut cmd)?;
         #[cfg(windows)]
         if let Some(worker) = &worker {
             worker.arm(&mut child)?;

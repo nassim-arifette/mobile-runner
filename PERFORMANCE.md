@@ -40,8 +40,10 @@ preference.
   scanning and system Python 3 available, a low-memory session also asks
   the kernel to merge identical anonymous pages in that process and its
   descendants. The request is best effort. Set `X86SIM_KSM=0` before
-  starting Mobile Runner to skip this request. The runner never enables
-  the host scanner. Avoid sharing across untrusted workloads. See
+  starting Mobile Runner to skip this request. From 0.22.0, x86Sim itself
+  opts every new phone in while the host scanner runs. Leave the scanner
+  off to keep their pages apart. The runner never enables it. Avoid
+  sharing across untrusted workloads. See
   [the launcher tests](#sharing-the-official-0210-launcher) below.
 - **The optimized x86Sim fork** also requests a 3 GiB soft memory threshold
   for the phone's Linux cgroup and includes early prefetch in the same scope.
@@ -91,10 +93,12 @@ a query. The next read opens a fresh connection. This cleanup does not close
 active device sessions or native controls.
 
 For x86Sim, the first boot check verifies the entire device list and name
-aliases. On launchers advertising `mobileRunnerM2`, subsequent checks for a
-device we started can read just that profile with `phone_status`. If this
-optional query is rejected, the session uses the full inventory again.
+aliases. Subsequent checks for a device we started can read just that
+profile, with `phones_list` where it takes `phone` and `cpu`, or with
+`phone_status` on launchers advertising `mobileRunnerM2`. If this optional
+query is rejected, the session uses the full inventory again.
 Long starts back off from a 100 ms delay between checks to one second.
+Where `phones_list` takes `cpu`, the delay starts at 500 ms.
 
 On this PC the experimental service substitute could stall startup or leave
 FrontBoard unresponsive even after the home screen appeared. Mobile Runner
@@ -977,6 +981,50 @@ python3 -I tests/benchmark_x86sim_launcher.py \
   --probe "$probe" > launcher.json
 ```
 
+#### Starting a group without the CPU sample
+
+A stock launcher up to 0.23.0 measures CPU for a second in every inventory,
+also while Mobile Runner waits for a phone to boot. x86Sim has since added
+two options to that call. One skips the sample and the other reads a single
+device. The [0.23.0 patch](setup/x86sim/README.md#optional-ios-service-routing-for-0210-022-and-0230)
+includes them. On 29 December 2026 we compared the stock and the patched
+0.23.0 launcher on a 4-core Linux host.
+
+**No iPhone was started.** Both launchers read eight powered-off test
+profiles. A proxy between Mobile Runner and the launcher then reported each
+started phone as ready after a fixed time. The table shows one live group of
+three phones per row, started one after the other.
+
+| Simulated boot | Host processes | Stock total | Patched total | Saved per phone | Status reads per phone | Launcher CPU per phone |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7.9 s | about 100 | 29.60 s | 24.97 s | 1.5 s | 8 → 17 | 0.04 → 0.05 s |
+| 8.5 s | about 100 | 29.55 s | 26.56 s | 1.0 s | 8 → 18 | 0.04 → 0.05 s |
+| 9.1 s | about 100 | 33.46 s | 28.17 s | 1.8 s | 9 → 19 | 0.05 → 0.06 s |
+| 8.5 s | about 2,600 | 30.67 s | 26.23 s | 1.5 s | 8 → 17 | 0.41 → 0.46 s |
+
+The first three pairs ran side by side, the last pair one after the other.
+In those three pairs a start took 1.3 to 2.0 s longer than the simulated
+boot on the stock launcher and 0.3 to 0.4 s longer on the patched one. The
+saving does not grow with the boot time, so it matters most for fast starts
+and long groups.
+
+Every status read walks the host's process list. The CPU sample keeps those
+reads a second apart. Without it, Mobile Runner waits at least 500 ms
+between them while a phone it started boots, and reads only that phone.
+A read of every device also asks each open phone whether its input answers.
+No phone was open during this test, so repeat it with a live group before
+relying on the gain.
+
+Phones that boot at the same time share the stock launcher's reads. With the
+patch each of them has its own, so the launcher uses more CPU. We requested
+eight starts at once, with a simulated boot of 8.5 s. By default two of them
+run at a time. Each pair ran once, side by side.
+
+| Host processes | Stock total | Patched total | Status reads | Launcher CPU |
+| ---: | ---: | ---: | ---: | ---: |
+| about 100 | 49.35 s | 35.58 s | 48 → 141 | 0.29 → 0.46 s |
+| about 2,600 | 42.98 s | 35.17 s | 40 → 133 | 2.09 → 3.74 s |
+
 ### Measuring translated pages across live simulators
 
 In Studio select two or more live x86Sim sessions and choose **Measure
@@ -1368,6 +1416,100 @@ appeared but the first app failed its accessibility check. A six-phone
 run was interrupted. The table counts only verified groups. These
 figures depend on other Windows apps, file cache and boot history.
 A smaller admission estimate cannot make a memory-limited host faster.
+
+### Where the time goes with many iPhones open
+
+On December 29, 2026 we profiled groups of 8, 24 and 44 phones on a Linux
+container with four CPUs. Mobile Runner and the x86Sim 0.23.0 launcher
+were the real programs. The phones were stand-ins with the process count,
+control group and answers of a phone, but without iOS. The delays and the
+CPU time below are therefore those of the tools. A real phone adds its
+own. To measure one, run
+[the group benchmark](setup/x86sim/README.md#measure-a-live-group-awake-asleep-and-when-it-wakes)
+on the host that runs x86Sim.
+
+| Cost | Before | Now |
+| --- | --- | --- |
+| CPU of the phones at rest | 0.11 core each ([upstream](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/LIMITS.md)), so 4.8 cores for 44 | 0 for each phone that sleeps |
+| Tap on 24 phones at once and wait for the new label, median | 883 ms with four MCP workers | 330 ms with 16 |
+| `wait_for` a label that shows after 400 ms, median | 797 ms | 410 ms |
+| Redraw after an agent's call on a phone at rest until Studio shows it, 8 or 24 phones | median 1.0 to 1.9 s, worst 3.2 s | median 0.2 s, worst 0.5 s |
+
+At rest Mobile Runner and the launcher used no measurable CPU with any of
+these groups. The automatic pause froze a phone in 28 to 64 ms and woke it
+in 6 to 35 ms.
+
+What remains, by weight:
+
+- A screenshot right after a verified step takes about 620 ms instead of
+  20. The launcher waits 600 ms for more movement on a screen that is
+  already still. This needs a change in x86Sim.
+- A labelled tap reads the element tree twice and holds the finger for
+  80 ms, together about 130 ms. Test shorter holds on real phones first.
+- `sessions` with `measure` for 44 phones takes about five seconds of CPU
+  time. Studio only asks for it when you click **Measure selected
+  devices**.
+
+### Drawing without a dedicated GPU
+
+x86Sim can draw on a GPU built into the processor. In WSL 2 this takes
+[one setup command](docs/GUIDE.md#draw-on-the-gpu). Without a usable GPU,
+the processor draws the screens while it also translates the apps.
+
+x86Sim's authors [measured both](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/USAGE.md#windows-wsl-2)
+on a laptop with an Intel Meteor Lake processor under WSL 2, on 16 December
+2026. We have not repeated this on our own laptop yet.
+
+| Intel Meteor Lake, WSL 2 | On the CPU | On the built-in GPU |
+| --- | ---: | ---: |
+| Scrolling Settings | 13 images/s | 24 images/s |
+| Boot, once the caches are filled | 40 s | 32 s |
+
+The first boot on the GPU took about two minutes. In a separate run,
+preparing one image while the GPU still draws the last one raised
+scrolling from 33 to 43 images/s. x86Sim now does this by itself in WSL 2.
+
+A GPU in WSL 2 cannot read the phones' memory, so x86Sim copies what they
+draw. We forced the same copies with `MTLVK_NO_IMPORT=1` in the test below.
+They took 2 ms more CPU time per image and 72 MiB more memory per phone.
+With **Detail → Reduced**, the extra memory was 33 MiB.
+
+If the CPU has to draw, fewer pixels and effects help most. On
+December 30, 2026 we timed x86Sim 0.23.0's graphics helper on four cores
+of a 2.3 GHz Xeon, with three drawing threads. A small client sent it a
+scrolling list with two translucent bars, at the size of an iPhone 17 Pro.
+There was no iOS, so compare the rows with each other and not with a real
+phone.
+
+| Scrolling list | CPU time per image | Cores used at 30 images/s |
+| --- | ---: | ---: |
+| Full detail | 36 ms | 1.14 |
+| Opaque bars | 22 ms | 0.72 |
+| Drawn at 2x instead of 3x | 20 ms | 0.60 |
+| Both, like **Detail → Reduced** in Studio | 12 ms | 0.46 |
+
+With several phones, full detail soon falls behind. Reduced detail at
+30 Hz still kept up with six lists scrolling at once.
+
+| Lists scrolling at once | Full detail, 60 Hz | Reduced detail, 30 Hz |
+| --- | ---: | ---: |
+| 2 | 31 images/s each, 2.5 cores | 30 images/s each, 0.9 cores |
+| 4 | 15 images/s each, 2.5 cores | 30 images/s each, 1.8 cores |
+| 6 | 10 images/s each, 2.5 cores | 30 images/s each, 2.3 cores |
+
+The official release draws at up to 60 Hz. For the 30 Hz column, set
+`SIMFB_HZ=30` before you start Mobile Runner, or use the
+[patched launcher](setup/x86sim/README.md#optional-ios-service-routing-for-0210-022-and-0230)
+with `X86SIM_MOBILE_RUNNER=1`. At 60 Hz, two lists in reduced detail took
+1.5 to 2 cores instead of 0.9.
+
+x86Sim 0.23.0 also has a new CPU driver, vrooom instead of lavapipe. In
+three rounds of the same test, both took the same CPU time for the list.
+Swiping between Home Screen pages took 38% more with vrooom, and a small
+animation 15% less. The helper used 50 to 90 MiB more memory with vrooom.
+
+To compare on your computer, scroll the same list for ten seconds on each
+setting while `mobile-runner x86sim --phone NAME fps 10` counts the images.
 
 ## Live device group results
 
@@ -1972,8 +2114,9 @@ print(" ".join(sorted(drop)))'
 
 Check for `com.apple.installcoordinationd.plist` under the profile's
 `LaunchDaemons` after the launcher generates the job list. A first boot
-can take longer than the runner's 240 s startup deadline. Initialize the
-test profile separately and stop it before measuring subsequent starts.
+can take longer than 240 s, the runner's startup deadline at the time.
+Initialize the test profile separately and stop it before
+measuring subsequent starts.
 
 On the prepared profile, this selected 47 daemon plists, up from 46 with
 `slim`. The first interactive poll was at 57.6 s. Mobile Runner attached
@@ -2066,7 +2209,11 @@ The Intel driver exposed through WSL reported Dozen Mesa 26.1.6,
 Vulkan 1.2.354. The bundled mtlvk probe reported `usable:false` and
 missing features including null descriptors, shaderInt8 and line
 rasterization. The trials used CPU rendering with Metal enabled. The
-helper reported two clients during the first paired startup.
+helper reported two clients during the first paired startup. Since
+16 December 2026, x86Sim [draws on such a GPU](#drawing-without-a-dedicated-gpu)
+with its own build of this driver. It no longer needs line rasterization.
+The build adds null descriptors, and the setup turns on the driver's
+option for shaderInt8.
 
 #### Storage
 
@@ -2385,8 +2532,8 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
-| `MOBILE_MCP_WORKERS` | 4 | Set 1–32 per stdio client. More workers can overlap I/O on distinct targets. A single `run_matrix` accepts up to 64 targets and at most eight parallel tests. |
-| `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 240 | Allow 1–1800 seconds for an x86Sim phone to become interactive. The benchmark includes additional time for the runner to finish and close its session. |
+| `MOBILE_MCP_WORKERS` | 16 | Set 1–32 per stdio client. This is the number of devices one client can act on at the same moment. Calls on one device always run in order. At most four calls install or start an app at a time, because apps that start together compete for the CPU. Lower it on a host that stalls when many Android guests are read at once. A single `run_matrix` accepts up to 64 targets and at most eight parallel tests. |
+| `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 900 | Allow 1–1800 seconds for an x86Sim phone to become interactive. A first boot takes several minutes when the CPU draws. If x86Sim reports a boot without progress, the wait ends early. The benchmark includes additional time for the runner to finish and close its session. |
 | `MOBILE_ANDROID_BOOT_PARALLELISM` | 2 | Set 1 on hosts with large memory or CPU spikes at boot. This limits concurrent boots, not running guests. Studio runs at most eight boot workers and queues eight more starts. |
 | `MOBILE_ANDROID_CORES`, `MOBILE_ANDROID_RAM_MB` | 2, 1024 | Increase RAM if the guest repeatedly restarts services or fails to draw. More vCPUs can increase host contention. |
 | `MOBILE_ANDROID_GPU` | `auto` | Try `host` with a supported GPU, or `swiftshader` for software rendering. |
@@ -2395,11 +2542,11 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 | `MOBILE_ANDROID_LCD_SCALE` | unset | Try `0.75` or `0.5` on SDKs supporting experimental `-lcd-scaling-factor`. Changes the guest screen, density and screenshot coordinates. Check the returned screen size before replaying pixel-based tests. |
 | `MOBILE_ANDROID_QUICKBOOT` | 0 | Set 1 to let a writable template save a Quick Boot snapshot on clean stop. Then start read-only workers with the same settings. The SDK decides whether an existing snapshot is compatible. |
 | `MOBILE_ANDROID_CONSOLE` | enabled | Set 0 to use shell input and captures. Owned local emulators can reuse one authenticated console connection. A lost acknowledgement never triggers a replay of a gesture. |
-| `MOBILE_IDLE_PAUSE_SECS` | 20 | Set 0 for background tests that must keep running. Pausing saves CPU but retains guest memory. |
+| `MOBILE_IDLE_PAUSE_SECS` | 20 | Set 0 for background tests that must keep running. Pausing saves CPU but retains guest memory. A live group follows its own `farm.idle_pause_secs`. |
 
-The stock Android UI reader uses one ADB shell command per dump. The optional [instrumentation reader](docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators) reuses a connection. With the default polling schedule, `wait_for` uses intervals of 100, 200, 400, then 500 ms. For short-lived labels, specify `poll_ms` (50–5000). A running UI dump may outlast the wait deadline. Prefer a screenshot for a quick visual check on slow guests.
+The stock Android UI reader uses one ADB shell command per dump. The optional [instrumentation reader](docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators) reuses a connection. By default `wait_for` pauses between two reads for an eighth of the time already waited, at least 40 ms and at least as long as the last read took. The first pauses are at most 100, 200 and 400 ms, later ones at most 500 ms. For short-lived labels, specify `poll_ms` (50–5000). A running UI dump may outlast the wait deadline. Prefer a screenshot for a quick visual check on slow guests.
 
-Studio limits background previews to two at a time per tab, prioritizes input and skips hidden cards. Live mode keeps only the focused device awake, or the sole visible device when just one is on screen. Use **Keep awake** on another device when its app must continue running in the background.
+Studio limits background previews to two at a time per tab, prioritizes input and skips hidden cards. After that, the devices that an agent has just used and all the others take turns. Live mode keeps only the focused device awake, or the sole visible device when just one is on screen. Use **Keep awake** on another device when its app must continue running in the background.
 
 Compatible Android instrumentation readers resize previews in the guest and compare a pixel hash. Compatible x86Sim launchers accept the requested width and compare the previous frame sequence. Both can skip sending an unchanged image and fall back to ordinary capture if the extension is unavailable. The server scales raw QMP previews to the visible card. Studio uses native dimensions for gestures, and explicit MCP screenshots always use the full guest frame.
 

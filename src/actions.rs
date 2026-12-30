@@ -16,7 +16,9 @@ pub use tools::{catalog, LocalIos};
 pub(crate) use tools::{matrix_names, matrix_step, tool_kind, ToolKind};
 
 use self::tools::Empty;
-use crate::{android::Android, appium::Appium, isim::Isim, vphone::Vphone, x86sim::X86Sim};
+use crate::{
+    android::Android, appium::Appium, capture::Frame, isim::Isim, vphone::Vphone, x86sim::X86Sim,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -40,9 +42,17 @@ impl From<Value> for Reply {
     }
 }
 
+/// Longest wait after refused idle pauses, as a power of two idle windows.
+const MAX_REFUSAL_SHIFT: u32 = 4;
+
 pub struct Runner {
     device: Option<Device>,
     last_active: Instant,
+    /// Idle pauses refused in a row, and when the last one was.
+    refused: Option<(Instant, u32)>,
+    /// The screen just before the idle monitor paused the device. Only shown
+    /// while that pause lasts.
+    still: Option<Frame>,
 }
 
 impl Default for Runner {
@@ -50,6 +60,8 @@ impl Default for Runner {
         Self {
             device: None,
             last_active: Instant::now(),
+            refused: None,
+            still: None,
         }
     }
 }
@@ -164,6 +176,8 @@ impl Runner {
         Self {
             device: Some(Device::Android(Box::new(device))),
             last_active: Instant::now(),
+            refused: None,
+            still: None,
         }
     }
 
@@ -187,6 +201,7 @@ impl Runner {
     }
 
     pub fn resume_if_paused(&mut self) -> Result<()> {
+        self.still = None;
         match self.device.as_mut() {
             Some(Device::Android(a)) if a.paused => a.resume(),
             Some(Device::Vphone(v)) if v.paused => v.resume(),
@@ -206,19 +221,57 @@ impl Runner {
         result
     }
 
-    pub fn pause_if_idle(&mut self, max_idle: Duration) -> bool {
-        if self.is_paused() || self.last_active.elapsed() < max_idle {
-            return false;
+    /// Pauses a device that no call has used for `max_idle`. Returns whether it
+    /// did, or why the device refused. `keep_still` keeps its last screen for
+    /// Studio. Members of a live group can sleep before any page shows them.
+    pub fn pause_if_idle(&mut self, max_idle: Duration, keep_still: bool) -> Result<bool> {
+        // Each attempt makes x86Sim read the host's process list. After a
+        // refusal wait another idle window, twice as long each time, until a
+        // call uses the device.
+        let refused = self
+            .refused
+            .map_or(0, |(at, n)| if at == self.last_active { n } else { 0 });
+        let wait = max_idle.saturating_mul(1 << refused.min(MAX_REFUSAL_SHIFT));
+        if self.is_paused() || self.last_active.elapsed() < wait {
+            return Ok(false);
         }
-        match self.device.as_mut() {
-            Some(Device::Android(a)) => a.pause().is_ok(),
-            Some(Device::Vphone(v)) if !v.booting() => v.pause().is_ok(),
-            Some(Device::X86Sim(d)) => d.pause(true).is_ok(),
-            _ => false,
+        let result = match self.device.as_mut() {
+            Some(Device::Android(a)) => {
+                // Failing to read the screen does not keep the emulator awake.
+                let still = (keep_still && a.serial.starts_with("emulator-"))
+                    .then(|| a.preview_capture(Some(480), None).ok())
+                    .flatten();
+                a.pause().map(|()| still)
+            }
+            Some(Device::Vphone(v)) if !v.booting() => v.pause().map(|()| None),
+            Some(Device::X86Sim(d)) => d.sleep(keep_still),
+            _ => return Ok(false),
+        };
+        match result {
+            Ok(still) => self.still = still,
+            Err(error) => {
+                self.touch();
+                self.refused = Some((self.last_active, refused + 1));
+                return Err(error);
+            }
         }
+        Ok(true)
+    }
+
+    /// Starts a new idle window, for work that does not go through `call`.
+    pub(crate) fn touch(&mut self) {
+        self.last_active = Instant::now();
+    }
+
+    pub fn has_still(&self) -> bool {
+        self.still.is_some()
     }
 
     fn pause_device(&mut self, _: Empty) -> Result<Reply> {
+        if !self.is_paused() {
+            // Android can resume inside an action and leave an older screen.
+            self.still = None;
+        }
         match self.current()? {
             Device::Android(a) => a.pause()?,
             Device::Vphone(v) => v.pause()?,
@@ -249,6 +302,7 @@ impl Runner {
     }
 
     pub fn close(&mut self) -> Result<()> {
+        self.still = None;
         match self.device.as_mut() {
             Some(Device::Vphone(v)) if v.is_disposable() => {
                 let result = v.stop_disposable();
@@ -307,6 +361,69 @@ mod tests {
         assert_eq!(runner.last_active, idle);
         assert!(runner.call("screenshot", json!({})).is_err());
         assert!(runner.last_active > idle);
+    }
+
+    #[test]
+    fn refused_idle_pause_waits_for_another_idle_window() {
+        // Physical phones refuse a pause before any ADB call.
+        let mut runner = Runner::test_android(Android::test("fixture", false, None));
+        let idle = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        runner.last_active = idle;
+        let limit = Duration::from_secs(20);
+        let refusal = runner.pause_if_idle(limit, true).unwrap_err();
+        assert_eq!(refusal.to_string(), "only emulators can pause");
+        let refused = runner.last_active;
+        assert!(refused > idle && !runner.has_still());
+        // The next pass of the monitor does not try again.
+        assert!(!runner.pause_if_idle(limit, true).unwrap());
+        assert_eq!(runner.last_active, refused);
+        // Each refusal in a row doubles the wait, up to 16 idle windows.
+        for windows in [2, 4, 8, 16, 16] {
+            let wait = limit * windows;
+            for (idle, tries) in [(wait - Duration::from_secs(5), false), (wait, true)] {
+                let Some(since) = Instant::now().checked_sub(idle) else {
+                    return; // The host started a moment ago.
+                };
+                let refusals = runner.refused.unwrap().1;
+                runner.last_active = since;
+                runner.refused = Some((since, refusals));
+                assert_eq!(
+                    runner.pause_if_idle(limit, true).is_err(),
+                    tries,
+                    "{windows}"
+                );
+            }
+        }
+        // A call starts over.
+        runner.last_active = idle;
+        assert!(runner.pause_if_idle(limit, true).is_err());
+        assert_eq!(runner.refused.unwrap().1, 1);
+    }
+
+    #[test]
+    fn a_still_is_shown_only_while_its_idle_pause_lasts() {
+        let png = |frame: Frame| frame.png().unwrap();
+        let mut runner = Runner::test_android(Android::test("emulator-5554", true, None));
+        runner.still = Some(Frame::Png(vec![1, 2, 3]));
+        assert!(runner.has_still());
+        // Reading it neither wakes the device nor counts as activity.
+        let idle = runner.last_active;
+        for live in [false, true] {
+            let frame = runner.preview_since(live, Some(384), None).unwrap();
+            assert_eq!(png(frame), [1, 2, 3]);
+        }
+        assert!(runner.is_paused());
+        assert_eq!(runner.last_active, idle);
+        // A pause on purpose does not interrupt the one it confirms.
+        assert!(runner.call("pause_device", json!({})).is_ok());
+        assert!(runner.has_still());
+        // The next owner of this name must never see it.
+        let mut closed = Runner::default();
+        closed.still = Some(Frame::Png(vec![4]));
+        closed.close().unwrap();
+        assert!(!closed.has_still());
     }
 
     #[test]

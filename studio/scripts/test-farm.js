@@ -38,7 +38,7 @@ function setFarmMode(enabled, saved = null) {
   $("matrixLive").setAttribute("aria-pressed", String(!enabled));
   $("matrixFarm").setAttribute("aria-pressed", String(enabled));
   $("matrixTargets").hidden = enabled;
-  $("farmControls").hidden = $("farmReserveField").hidden = $("farmEstimate").hidden = !enabled;
+  $("farmControls").hidden = $("farmReserveField").hidden = $("farmIdleField").hidden = $("farmEstimate").hidden = !enabled;
   $("matrixLimits").hidden = !enabled && cards.size < 2;
   const widths = Array.from({ length: 8 }, (_, i) => [String(i + 1), String(i + 1)]);
   farmSelect("matrixParallelism", [["", enabled ? "Auto · 1" : "Auto · up to 8"], ...widths],
@@ -67,10 +67,29 @@ function setFarmMode(enabled, saved = null) {
       mib < 1024 ? mib + " MiB" : mib / 1024 + " GiB"]), String(saved?.farm?.reserve_mib ?? 768));
     farmSelect("farmWait", [["", "4 s (default)"], ["0", "Don’t wait"], ["15000", "15 s"],
       ["30000", "30 s"], ["60000", "60 s"]], "");
+    paintFarmIdle();
+    // The runner's own idle delay is the default until the user picks one.
+    if (hostInfo.supported === null) readHost();
     $("farmApple").hidden = !discovered.x86sim;
     paintFarmPhones(devices.map((d) => d.x86sim).filter(Boolean));
   }
   refreshFarm();
+}
+
+// A live group sleeps like any single device unless the user chose otherwise.
+// MOBILE_IDLE_PAUSE_SECS=0 on the runner keeps groups awake by default as well.
+const GROUP_IDLE_SECS = 20;
+// The longest delay a group accepts. The runner's own one has no limit.
+const GROUP_IDLE_MAX = 86400;
+const idleDelay = (secs) => (secs % 60 ? secs + " s" : secs % 3600 ? secs / 60 + " min" : secs / 3600 + " h");
+function paintFarmIdle() {
+  if (!farmState.enabled || farmState.launching) return;
+  const runner = hostInfo.supported ? hostHeadroom(hostInfo.data)?.idlePauseSecs : null;
+  const chosen = prefs.data.groupIdle ?? Math.min(runner ?? GROUP_IDLE_SECS, GROUP_IDLE_MAX);
+  // Host reads repeat while a device starts. Leave an open list alone.
+  if ($("farmIdle").value === String(chosen)) return;
+  const delays = [...new Set([0, 20, 60, 300, chosen])].sort((a, b) => a - b);
+  farmSelect("farmIdle", delays.map((n) => [String(n), n ? "Pause after " + idleDelay(n) : "Stay awake"]), String(chosen));
 }
 
 function incrementalFarmCost() {
@@ -181,6 +200,8 @@ function farmLaunch(choices, preview = false) {
     args.farm.keep_running = true;
     const wait = $("farmWait").value;
     if (choices.length > 1 && wait !== "") args.farm.pressure_wait_ms = Number(wait);
+    const idle = Number($("farmIdle").value);
+    if (idle > 0) args.farm.idle_pause_secs = idle;
   }
   if (preview) args.farm.plan_only = true;
   return args;
@@ -284,6 +305,10 @@ $("farmAvd").onchange = () => {
 for (const id of ["farmBoot", "farmCopies", "farmMemory", "farmGpu", "farmScale", "farmTrim", "farmShared", "farmIosMemory", "farmReserve", "farmWait", "matrixParallelism"])
   $(id).onchange = refreshFarm;
 $("farmCopies").oninput = refreshFarm;
+$("farmIdle").onchange = () => {
+  setPref("groupIdle", Number($("farmIdle").value));
+  refreshFarm();
+};
 $("matrixFarm").onclick = () => setFarmMode(true);
 $("matrixLive").onclick = () => setFarmMode(false);
 
@@ -346,8 +371,9 @@ function showFarmProgress(sessions) {
   if (!group || !farmState.enabled) return;
   const members = sessions.filter((s) => s.farm_reserved && group.has(s.target));
   if (!members.length) return;
-  const ready = members.filter((s) => s.engine !== "Busy").length;
-  const booting = members.find((s) => s.engine === "Busy");
+  // A ready member is briefly busy while it goes to sleep. Only a start has progress.
+  const booting = members.find((s) => s.engine === "Busy" && s.progress);
+  const ready = members.filter((s) => s.engine !== "Busy" || !s.progress).length;
   $("farmSummary").textContent = ready + " of " + group.size + " ready." +
     (booting ? " Starting " + booting.target + "…" : " Checking memory…");
 }
@@ -374,16 +400,21 @@ async function startFarmGroup() {
   try {
     const args = liveFarmRequest();
     const { targets } = args;
-    label.textContent = "Starting " + devicesText(targets.length) + " in order. Each will stay awake.";
+    const idle = args.farm.idle_pause_secs;
+    label.textContent = "Starting " + devicesText(targets.length) + " in order. Each " +
+      (idle ? "pauses after " + idleDelay(idle) + " without activity." : "will stay awake.");
     farmState.pending = new Set(targets);
     const result = JSON.parse(await call("run_matrix", args));
     farmState.pending = null;
     const failed = result.results.filter((r) => !r.ok);
-    const started = result.results.filter((r) => r.ok && r.kept_awake).length;
+    const live = result.results.filter((r) => r.ok && (idle || r.kept_awake));
+    const started = live.length;
     const trims = result.farm?.trimmed;
-    const shared = result.results.filter((r) => r.ok && r.kept_awake && r.shared_allowance_mib > 0).length;
-    const copies = result.results.filter((r) => r.ok && r.kept_awake && args.farm.devices[r.target]?.avd).length;
-    const message = started + " of " + targets.length + " started and kept awake." +
+    const shared = live.filter((r) => r.shared_allowance_mib > 0).length;
+    const copies = live.filter((r) => args.farm.devices[r.target]?.avd).length;
+    const message = started + " of " + targets.length + (idle
+      ? " started. Idle devices pause after " + idleDelay(idle) + " and wake on their next action."
+      : " started and kept awake.") +
       (Number.isInteger(trims) && copies ? " Trimmed " + trims + " of " + copies + " Android " +
         (copies === 1 ? "copy" : "copies") + " after boot." +
         (trims < copies ? " Other copies kept the full RAM estimate." : "") : "") +

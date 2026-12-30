@@ -258,7 +258,7 @@ class BenchmarkTest(unittest.TestCase):
 
     def test_boot_deadline_matches_the_driver_and_includes_shutdown_time(self):
         with patch.dict(bench.os.environ, {}, clear=True):
-            self.assertEqual(bench.ios_call_timeout(), 360)
+            self.assertEqual(bench.ios_call_timeout(), 990)
             for value in ("0", "1801", "invalid"):
                 with patch.dict(bench.os.environ, {"MOBILE_X86SIM_BOOT_TIMEOUT_SECS": value}), \
                         self.assertRaises(ValueError):

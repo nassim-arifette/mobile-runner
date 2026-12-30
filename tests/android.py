@@ -56,8 +56,10 @@ def fake_emulator(args):
                 if command == "help event mouse":
                     sock.sendall(b"event mouse X Y Z STATE\r\n")
                 elif command == "kill":
-                    (Path.home() / (serial + ".stop")).touch()
                     sock.sendall(b"OK\r\n")
+                    if (Path.home() / "slow-exit").exists():
+                        time.sleep(1.5)
+                    (Path.home() / (serial + ".stop")).touch()
                     return
                 elif command.startswith("screenrecord screenshot "):
                     path = Path(command.split(" ", 2)[2]) / "frame.png"

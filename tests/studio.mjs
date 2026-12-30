@@ -1248,6 +1248,69 @@ test("x86Sim feature switches and renderer choices use the selected device and l
   assert.deepEqual(native.at(-1),{op:"call",name:"sim_gpu",arguments:{phone:"Test iPad",gpu:"gpu-7"}});
 });
 
+test("x86Sim explains drawing on the CPU and draws iPhones in less detail on request", async () => {
+  const native = [];
+  const phones = [{name:"Phone λ",id:"phone",model:"iPhone 17 Pro",installed:true,state:"running"},
+    {name:"Watch",id:"watch",model:"Apple Watch Ultra 3",installed:true},
+    {name:"Firmware",id:"firmware",model:"iPhone 14 (retail)",installed:true}];
+  const specs = {"iPhone 17 Pro":{width:1206,height:2622,scale:"@3x",platform:"iOS"}};
+  let gpus = [{id:"software",name:"VROOOM",type:"cpu",usable:true,auto:true},
+    {id:"built-in",name:"Intel Graphics",type:"integrated",usable:false}];
+  let preset = "fast", answers = true;
+  const ui = await studio(0, () => Response.json({phones,specs}), prepared, [], {}, {
+    x86sim: (req) => {
+      native.push(req);
+      if (req.op === "tools") return {tools:["sim_gpu","sim_fidelity"].map((name) => ({name}))};
+      if (req.op === "stats") return {phones};
+      if (req.name === "sim_gpu") return {structuredContent:{gpu:"auto",gpus}};
+      if (req.name === "sim_fidelity") {
+        // As in x86Sim, which saves the choice before it asks the device.
+        preset = req.arguments.preset || preset;
+        if (req.arguments.preset && !answers) return {isError:true,content:[{text:"no answer in 30 s"}]};
+        return {structuredContent:{phone:"Phone λ",fidelity:preset + " (screen 804x1748 at 2x)"}};
+      }
+      return {structuredContent:{}};
+    },
+  });
+  const $ = ui.document.getElementById;
+  const section = async (name) => {
+    const device = findNode($("x86View"),(e) => e.tag === "select");
+    device.value = name;
+    await device.onchange();
+    const fold = findNode($("x86View"),(e) => e.tag === "details" && e.children[0].textContent === "GPU");
+    fold.open = true;
+    fold.ontoggle();
+    await ui.tick();
+    return fold;
+  };
+  await $("x86Library").onclick();
+  await $("x86Controls").onclick();
+  let fold = await section("Phone λ");
+  assert.match(deepText(fold),/no GPU it can use.*mobile-runner setup x86sim --gpu/);
+  const detail = findNode(fold,(e) => e.tag === "select" && e.children.some((o) => o.value === "fast"));
+  assert.equal(detail.value,"fast");
+  // The model's size does not tell how large a phone in reduced detail draws.
+  assert.match(deepText($("x86View")),/running · Model screen 1206 × 2622 px/);
+  const choose = async (value) => { detail.value = value; await detail.onchange(); };
+  await choose("high");
+  assert.deepEqual(native.at(-1),{op:"call",name:"sim_fidelity",arguments:{phone:"Phone λ",preset:"high"}});
+  assert.match(deepText(fold),/Saved\. A running device changes its effects now\./);
+  answers = false;
+  await choose("fast");
+  assert.match(deepText(fold),/no answer in 30 s/);
+  assert.doesNotMatch(deepText(fold),/Saved/);
+  assert.equal(detail.value,"fast");
+  // A watch and firmware have no reduced size. A usable GPU needs no advice.
+  gpus = [gpus[0],{...gpus[1],usable:true}];
+  native.length = 0;
+  for (const name of ["Watch","Firmware"]) {
+    fold = await section(name);
+    assert.match(deepText(fold),/Renderer/);
+    assert.doesNotMatch(deepText(fold),/setup x86sim --gpu/);
+  }
+  assert.equal(native.some((req) => req.name === "sim_fidelity"),false);
+});
+
 test("x86Sim builds a typed form for new engine tools and preserves Unicode input", async () => {
   const native = [];
   const ui = await studio(0, () => Response.json({phones:[]}), prepared, [], {}, {

@@ -481,6 +481,26 @@ that [accessibility and WebKit need](https://github.com/x86sim/x86sim/blob/v0.23
 Stop all devices using the mount before changing it. Then start the
 device and verify a known visible control with `wait_for`.
 
+### Draw on the GPU
+
+A GPU built into the processor can be enough for x86Sim. It picks a dedicated GPU if it can use one, then a built-in one, then the CPU. The **GPU for phones** row of `mobile-runner check-x86sim` shows the choice. If it names the CPU, run this command.
+
+```sh
+mobile-runner setup x86sim --gpu
+```
+
+- **On Windows**, WSL 2 shares every GPU through Direct3D 12, but Linux distributions leave out the Vulkan driver for it. The command builds [the version x86Sim maintains](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/USAGE.md#windows-wsl-2) from pinned source code and keeps it in your Linux home. That takes a 60 MB download, 500 MB of temporary disk space and one to three minutes. If build tools are missing, it first prints the `apt-get` command that installs them. x86Sim then runs its own drawing test on your GPU. Mobile Runner uses the driver only if that test passes, and keeps it when you update x86Sim. `mobile-runner setup x86sim --no-gpu` stops using it. The GPU and its Windows driver need Direct3D 12 Shader Model 6.6, 64-bit integers and native 16-bit types in shaders. If the command says that your GPU cannot be used, first update its driver in Windows. That does not help for an old GPU, whose phones stay on the CPU.
+- **On Linux**, your distribution provides the driver. The command tells you what is missing, for example the `mesa-vulkan-drivers` package or access to `/dev/dri`. For an AMD GPU, also read the **GPU buffers (AMD)** row of `check-x86sim`.
+
+Afterwards, stop all phones, restart Studio, then start the phones again. Phones on one GPU share the process that draws, and it keeps its driver until the last of them stops. If the x86Sim hub is running, stop it with `mobile-runner x86sim serve stop` so that it picks up the driver too. The first boot on a new driver took about two minutes on x86Sim’s test laptop, so start one phone before you start a group. To choose for one device, open it under **Controls**, expand **GPU** and set **Renderer**. With **CPU**, it stays on the CPU until you choose **Automatic**.
+
+If the CPU has to draw, two settings reduce the work.
+
+- **Detail → Reduced**, below **Renderer**, draws an iPhone with a 3x screen at 2x, without blur and with less motion. That took [a third of the CPU time](../PERFORMANCE.md#drawing-without-a-dedicated-gpu) in our test. The size changes at the next boot. Screenshots keep their size but look slightly different, so keep full detail for visual comparisons. In a terminal, use `mobile-runner x86sim --phone NAME fidelity fast`.
+- `SIMFB_HZ=30`, set before you start Studio, lets phones draw at most 30 images per second instead of 60. It applies to every phone that starts afterwards.
+
+x86Sim’s authors expect [about five minutes](https://github.com/x86sim/x86sim/blob/v0.23.0/tools/launcher/core/src/bootwatch.rs#L5) for a first boot that the CPU draws. A small laptop can need longer. Mobile Runner waits up to 15 minutes. It stops earlier if x86Sim reports that the boot makes no progress, or when you press Ctrl-C. To change the limit, set `MOBILE_X86SIM_BOOT_TIMEOUT_SECS`, up to 1800.
+
 ### Use the optimized x86Sim fork
 
 Mobile Runner recognizes the [mobile-runner branch of the x86Sim fork](https://github.com/nassim-arifette/x86sim/tree/mobile-runner). It negotiates direct label taps, faster waits and lightweight status checks with the launcher. Stock x86Sim continues to use its supported commands. Watch, TV and Vision sessions use the standard snapshot path when the iOS shortcut is unavailable.
@@ -541,12 +561,12 @@ Open the wrench on a running card or select a device under **Controls**. While v
 | Section | What to use it for |
 | --- | --- |
 | Inspect | App logs, network capture and mocks, accessibility inspection and audits, web content, profiling and processes |
-| Device | Feature presets and toggles, GPU, simulated conditions, resource limits, apps, saved states, lifecycle and pairing |
+| Device | Feature presets and toggles, GPU and drawing detail, simulated conditions, resource limits, apps, saved states, lifecycle and pairing |
 | This browser | Sharing, recording, sound, streaming, keyboard and pointer controls |
 
 In **Pair**, choose an iPhone and an Apple Watch. **Pair devices** applies the pairing on their next boot and starts them together. **Show both in Studio** opens the two Studio sessions in order. The other pairing actions can list, activate, reconfigure or remove pairs. Some changes restart running devices. Use an unpaired device for independent tests.
 
-**Full screen and tools** opens the selected device in the official local hub, which requires its own tab. Use it for live audio and stream quality, interactive Web Inspector, the 3D view, device sharing and full browser input. Before opening a device page, Studio checks its folder and name against the current list. If the device changed, refresh **Devices**. Avoid giving a profile the same name as another profile’s folder. Older hubs can show the wrong header in this case.
+**Full screen and tools** opens the selected device in the official local hub, which requires its own tab. Use it for live audio and stream quality, interactive Web Inspector, the 3D view, device sharing and full browser input. Studio does not see what you do there, so turn on **Keep awake** in the card’s **More actions** menu first. Before opening a device page, Studio checks its folder and name against the current list. If the device changed, refresh **Devices**. Avoid giving a profile the same name as another profile’s folder. Older hubs can show the wrong header in this case.
 
 **Open hub** starts or reuses the local server on `127.0.0.1:7380`. It never starts a tunnel. Keep the hub's control URL private. The hub and Studio have independent session lifetimes. To stop the hub explicitly, run `mobile-runner x86sim serve stop`.
 
@@ -565,7 +585,7 @@ Use `list_x86sim` to read `models`, `specs`, `runtimes` and saved devices in the
 
 With a managed target, use `x86sim_action` with `tool: "list"` to see the available session operations. Studio binds the device name. Omit `phone` from the nested arguments. Use `pause_device` and `resume_device` for managed pause state.
 
-**All tools** lists the engine's full native MCP catalog, including extensions. Search by name or description, use the generated fields or **Edit JSON**, then choose **Run**. Native tools use Linux paths even on Windows. The panel keeps one native connection for operations that share state, such as profiling. **Copy MCP configuration** adds a separate native server to an agent configuration. This mode has the full privileges of the installed engine. Studio's target locks, agent holds and activity feed apply only to managed calls. Avoid simultaneous commands from the hub, a native client and a managed session on the same device.
+**All tools** lists the engine's full native MCP catalog, including extensions. Search by name or description, use the generated fields or **Edit JSON**, then choose **Run**. Native tools use Linux paths even on Windows. The panel keeps one native connection for operations that share state, such as profiling. If the device sleeps because it was idle, the tool wakes it and keeps it awake until it ends. **Copy MCP configuration** adds a separate native server to an agent configuration. This mode has the full privileges of the installed engine. Studio's target locks, agent holds and activity feed apply only to managed calls. Avoid simultaneous commands from the hub, a native client and a managed session on the same device.
 
 The local CLI forwards the command and its arguments directly to the configured Linux executable, including inside the selected WSL distribution. It preserves the native streams and exit status. Use this path for interactive prompts, long-running operations, large payloads and commands without an MCP equivalent.
 
@@ -660,7 +680,7 @@ Start with `sessions` and `{"capabilities":true}`. Keep the returned numeric `se
 - `mobile-runner studio` — opens Studio in your browser: Grid, Compact and Focus layouts, device frames, hardware keys, drag-and-drop `.apk`/`.ipa` install, the New device sheet, the Setup checklist, the Test panel and the agent Activity feed. Add `--no-browser` to print or save the link without opening a browser.
 - `mobile-runner mcp` — starts the stdio JSON-RPC MCP server (or `mcp --join` to share live Studio instances with your AI agent, or `mcp --studio` to also serve a Studio for the MCP server's own devices).
 - `mobile-runner setup android` — installs the Android SDK and creates the `MobileRunner` AVD.
-- `mobile-runner setup isim` and `mobile-runner setup x86sim` — install a Linux engine or register one with `--use`.
+- `mobile-runner setup isim` and `mobile-runner setup x86sim` — install a Linux engine or register one with `--use`. `mobile-runner setup x86sim --gpu` lets its phones [draw on the GPU](#draw-on-the-gpu).
 - `mobile-runner build-ios` — compile a trusted project with the chosen local toolchain.
 - `mobile-runner setup ios` — checks platform prerequisites and configures the installed iOS engine. On Linux, use `setup ios --use ENGINE_DIR` to register a trusted local build.
 - `mobile-runner doctor` — discovers Android AVDs, ADB devices, vphone launcher, local iOS VMs (`Disk.img`), and Appium.

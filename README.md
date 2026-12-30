@@ -153,6 +153,8 @@ mobile-runner studio
 
 Read the memory and graphics checks before downloading a runtime. On Windows, check the RAM available inside WSL 2. A profile can appear in the catalog even if WSL has too little RAM to boot it.
 
+You don’t need a dedicated graphics card. On Windows, phones draw on the CPU until you run `mobile-runner setup x86sim --gpu` once. After that they can use the GPU built into your processor, if it supports Direct3D 12 Shader Model 6.6. [Set up the GPU](docs/GUIDE.md#draw-on-the-gpu)
+
 1. Open **Apple simulators → Devices**. Choose an iPhone, iPad, Apple Watch, Apple TV or Apple Vision Pro.
 2. Under **Get runtimes**, download a compatible OS. Allow extra disk space for extraction. Choose **Back to devices**, name the profile and click **Create device**.
 3. Under **Saved devices**, choose **Start in Studio**. For a new pair, use **New device → Android + iPhone → Apple simulator · x86Sim**.

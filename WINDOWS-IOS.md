@@ -1,11 +1,11 @@
 # Choosing an iOS engine for Windows agents
 
-Reviewed 12 December 2026. The goal is to keep an Android AVD and an iOS target on one x64 PC, update a developer's app between runs, interact with controls and verify their effects. Upstream reports below describe different hosts. They do not establish how fast a specific PC will run iOS.
+Reviewed 12 December 2026, and the x86Sim parts on 30 December. The goal is to keep an Android AVD and an iOS target on one x64 PC, update a developer's app between runs, interact with controls and verify their effects. Upstream reports below describe different hosts. They do not establish how fast a specific PC will run iOS.
 
 | Project | Local execution | Fit for this runner |
 | --- | --- | --- |
 | [vphone-windows 0.5.31](https://github.com/atomsprout/vphone-windows/tree/v0.5.31) | ARM64 guest on native Windows QEMU. Graphics use Vulkan. WSL2 participates in image preparation. | Current Windows integration. QMP and a compatible guest daemon let us control a prepared image, transfer a developer IPA and reuse the session. See the [app compatibility list](https://github.com/atomsprout/vphone-windows/blob/v0.5.31/docs/compatibility.md). |
-| [x86Sim](https://github.com/x86sim/x86sim) | Simulator runtime on x86-64 Linux. Its [WSL2 mode](https://github.com/x86sim/x86sim/blob/main/docs/USAGE.md#windows-wsl-2) renders on the CPU. | The [Studio integration](docs/GUIDE.md#using-x86sim) includes iPhone, iPad, Watch, TV and Vision Pro, plus the native hub and MCP server. On Windows it shares CPU capacity with Android. |
+| [x86Sim](https://github.com/x86sim/x86sim) | Simulator runtime on x86-64 Linux. In [WSL 2](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/USAGE.md#windows-wsl-2) it renders on the CPU until you [set up the GPU](docs/GUIDE.md#draw-on-the-gpu). | The [Studio integration](docs/GUIDE.md#using-x86sim) includes iPhone, iPad, Watch, TV and Vision Pro, plus the native hub and MCP server. On Windows it shares CPU capacity with Android. |
 | [ASoftware iOS](https://github.com/alpersamur3/asoft-ios) | Windows builds for iOS 16 and 26, with different graphics paths. | iOS 26 picks up app installs on the next boot. This adds work for every build. The iOS 16 path supports installs during a session. |
 | [MRHRTZ/ios-emulator](https://github.com/MRHRTZ/ios-emulator) | Experimental iOS 16 user space on XNU and QEMU. | Upstream reports touch and SpringBoard with rendering gaps. Require evidence of an install, launch, accessible UI and assertion on a target app before adopting. |
 | [touchHLE](https://github.com/touchHLE/touchHLE) | Rust reimplementation of early mobile frameworks, including on Windows x64. | Useful for historical apps. The project targets the iPhone OS 2–3 and early iOS 4 generations. |
@@ -22,7 +22,9 @@ Apple restricts the use of its software on non-Apple hardware under the [Xcode a
 
 ## Intel graphics under WSL2
 
-On one Intel Graphics host (8086:fd80), a local test build of Mesa 26.1.6 Dozen with X11 and Wayland rendered a 128 × 128 Vulkan triangle through Direct3D 12. All 16,384 pixels matched the reference. The device exposed Vulkan 1.2.354. The [Metal translation layer used by x86Sim 0.13.2](https://github.com/x86sim/metal2vulkan/blob/de040ff8140dc6f539cf2ac4e0da58381f84d843/crates/metal2vulkan-runtime/src/floor.rs#L1493-L1556) requires Vulkan 1.3 and features including robust image access and Bresenham lines that the driver did not expose. Keep x86Sim's CPU renderer on this host. The probe was isolated from Studio and the system drivers. It used no Apple software. Android Emulator and vphone-windows have separate native Windows rendering paths.
+Since 16 December 2026, x86Sim can draw on Intel graphics in WSL 2 with its own build of Mesa's Dozen driver. `mobile-runner setup x86sim --gpu` [builds and tests it](docs/GUIDE.md#draw-on-the-gpu). Upstream measured [faster scrolling and boots](PERFORMANCE.md#drawing-without-a-dedicated-gpu) on an Intel Meteor Lake laptop.
+
+Mesa's own version of the driver is not enough. On one Intel Graphics host (8086:fd80), a local test build of Mesa 26.1.6 Dozen with X11 and Wayland rendered a 128 × 128 Vulkan triangle through Direct3D 12. All 16,384 pixels matched the reference. The device exposed Vulkan 1.2.354. The [Metal translation layer used by x86Sim 0.13.2](https://github.com/x86sim/metal2vulkan/blob/de040ff8140dc6f539cf2ac4e0da58381f84d843/crates/metal2vulkan-runtime/src/floor.rs#L1493-L1556) already required Vulkan 1.3 and features including robust image access and Bresenham lines that this driver did not expose. x86Sim no longer needs Vulkan 1.3 or those lines, and its build of the driver adds robust image access and null descriptors. The probe was isolated from Studio and the system drivers. It used no Apple software. Android Emulator and vphone-windows have separate native Windows rendering paths.
 
 ## Acceptance test
 

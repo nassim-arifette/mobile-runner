@@ -1450,6 +1450,67 @@ What remains, by weight:
   time. Studio only asks for it when you click **Measure selected
   devices**.
 
+### Drawing without a dedicated GPU
+
+x86Sim can draw on a GPU built into the processor. In WSL 2 this takes
+[one setup command](docs/GUIDE.md#draw-on-the-gpu). Without a usable GPU,
+the processor draws the screens while it also translates the apps.
+
+x86Sim's authors [measured both](https://github.com/x86sim/x86sim/blob/v0.23.0/docs/reference/USAGE.md#windows-wsl-2)
+on a laptop with an Intel Meteor Lake processor under WSL 2, on 16 December
+2026. We have not repeated this on our own laptop yet.
+
+| Intel Meteor Lake, WSL 2 | On the CPU | On the built-in GPU |
+| --- | ---: | ---: |
+| Scrolling Settings | 13 images/s | 24 images/s |
+| Boot, once the caches are filled | 40 s | 32 s |
+
+The first boot on the GPU took about two minutes. In a separate run,
+preparing one image while the GPU still draws the last one raised
+scrolling from 33 to 43 images/s. x86Sim now does this by itself in WSL 2.
+
+A GPU in WSL 2 cannot read the phones' memory, so x86Sim copies what they
+draw. We forced the same copies with `MTLVK_NO_IMPORT=1` in the test below.
+They took 2 ms more CPU time per image and 72 MiB more memory per phone.
+With **Detail → Reduced**, the extra memory was 33 MiB.
+
+If the CPU has to draw, fewer pixels and effects help most. On
+December 30, 2026 we timed x86Sim 0.23.0's graphics helper on four cores
+of a 2.3 GHz Xeon, with three drawing threads. A small client sent it a
+scrolling list with two translucent bars, at the size of an iPhone 17 Pro.
+There was no iOS, so compare the rows with each other and not with a real
+phone.
+
+| Scrolling list | CPU time per image | Cores used at 30 images/s |
+| --- | ---: | ---: |
+| Full detail | 36 ms | 1.14 |
+| Opaque bars | 22 ms | 0.72 |
+| Drawn at 2x instead of 3x | 20 ms | 0.60 |
+| Both, like **Detail → Reduced** in Studio | 12 ms | 0.46 |
+
+With several phones, full detail soon falls behind. Reduced detail at
+30 Hz still kept up with six lists scrolling at once.
+
+| Lists scrolling at once | Full detail, 60 Hz | Reduced detail, 30 Hz |
+| --- | ---: | ---: |
+| 2 | 31 images/s each, 2.5 cores | 30 images/s each, 0.9 cores |
+| 4 | 15 images/s each, 2.5 cores | 30 images/s each, 1.8 cores |
+| 6 | 10 images/s each, 2.5 cores | 30 images/s each, 2.3 cores |
+
+The official release draws at up to 60 Hz. For the 30 Hz column, set
+`SIMFB_HZ=30` before you start Mobile Runner, or use the
+[patched launcher](setup/x86sim/README.md#optional-ios-service-routing-for-0210-022-and-0230)
+with `X86SIM_MOBILE_RUNNER=1`. At 60 Hz, two lists in reduced detail took
+1.5 to 2 cores instead of 0.9.
+
+x86Sim 0.23.0 also has a new CPU driver, vrooom instead of lavapipe. In
+three rounds of the same test, both took the same CPU time for the list.
+Swiping between Home Screen pages took 38% more with vrooom, and a small
+animation 15% less. The helper used 50 to 90 MiB more memory with vrooom.
+
+To compare on your computer, scroll the same list for ten seconds on each
+setting while `mobile-runner x86sim --phone NAME fps 10` counts the images.
+
 ## Live device group results
 
 On December 27–28, 2026 we tested a small counter app on Linux hosts
@@ -2053,8 +2114,9 @@ print(" ".join(sorted(drop)))'
 
 Check for `com.apple.installcoordinationd.plist` under the profile's
 `LaunchDaemons` after the launcher generates the job list. A first boot
-can take longer than the runner's 240 s startup deadline. Initialize the
-test profile separately and stop it before measuring subsequent starts.
+can take longer than 240 s, the runner's startup deadline at the time.
+Initialize the test profile separately and stop it before
+measuring subsequent starts.
 
 On the prepared profile, this selected 47 daemon plists, up from 46 with
 `slim`. The first interactive poll was at 57.6 s. Mobile Runner attached
@@ -2147,7 +2209,11 @@ The Intel driver exposed through WSL reported Dozen Mesa 26.1.6,
 Vulkan 1.2.354. The bundled mtlvk probe reported `usable:false` and
 missing features including null descriptors, shaderInt8 and line
 rasterization. The trials used CPU rendering with Metal enabled. The
-helper reported two clients during the first paired startup.
+helper reported two clients during the first paired startup. Since
+16 December 2026, x86Sim [draws on such a GPU](#drawing-without-a-dedicated-gpu)
+with its own build of this driver. It no longer needs line rasterization.
+The build adds null descriptors, and the setup turns on the driver's
+option for shaderInt8.
 
 #### Storage
 
@@ -2467,7 +2533,7 @@ For Android, prepare an AVD once, close it cleanly and request `read_only: true`
 | Setting | Default | When to change it |
 | --- | --- | --- |
 | `MOBILE_MCP_WORKERS` | 16 | Set 1–32 per stdio client. This is the number of devices one client can act on at the same moment. Calls on one device always run in order. At most four calls install or start an app at a time, because apps that start together compete for the CPU. Lower it on a host that stalls when many Android guests are read at once. A single `run_matrix` accepts up to 64 targets and at most eight parallel tests. |
-| `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 240 | Allow 1–1800 seconds for an x86Sim phone to become interactive. The benchmark includes additional time for the runner to finish and close its session. |
+| `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` | 900 | Allow 1–1800 seconds for an x86Sim phone to become interactive. A first boot takes several minutes when the CPU draws. If x86Sim reports a boot without progress, the wait ends early. The benchmark includes additional time for the runner to finish and close its session. |
 | `MOBILE_ANDROID_BOOT_PARALLELISM` | 2 | Set 1 on hosts with large memory or CPU spikes at boot. This limits concurrent boots, not running guests. Studio runs at most eight boot workers and queues eight more starts. |
 | `MOBILE_ANDROID_CORES`, `MOBILE_ANDROID_RAM_MB` | 2, 1024 | Increase RAM if the guest repeatedly restarts services or fails to draw. More vCPUs can increase host contention. |
 | `MOBILE_ANDROID_GPU` | `auto` | Try `host` with a supported GPU, or `swiftshader` for software rendering. |

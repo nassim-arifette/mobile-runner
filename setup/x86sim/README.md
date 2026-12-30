@@ -37,6 +37,11 @@ x86Sim merged its own version of two other parts of this patch that day:
 and [one cache check for phones started together](https://github.com/x86sim/x86sim/commit/75c21a23999852cc321c9dfe8d0ff0d2889bbf3d).
 A patch for a later release can leave all four out.
 
+With `X86SIM_MOBILE_RUNNER=1`, the 0.23.0 patch also carries over the
+fork's 30 Hz limit for a phone that the CPU draws. The usual limit is
+60 Hz. An explicit `SIMFB_HZ` and the 24 Hz of the density preset win.
+A phone drawn on a GPU keeps its rate.
+
 Use a separate test catalog without accounts or personal data. Build
 on Linux as a regular user with Rust, a C/C++ toolchain, CMake, Make,
 GNU tar and patch. The script checks the source archive and AppRun
@@ -69,7 +74,26 @@ and pass that wrapper's absolute Linux path as `MOBILE_X86SIM_BIN`.
 Set `X86SIM_MOBILE_RUNNER=1` in the process that starts Mobile Runner.
 To compare with standard routing, stop the test phone, use
 `X86SIM_MOBILE_RUNNER=0` and start it again. Changing this variable
-does not change a running guest.
+does not change a running guest. If the CPU draws, set the same
+`SIMFB_HZ` for both runs. Otherwise the first one also draws fewer images.
+
+## The GPU driver for WSL 2
+
+`mobile-runner setup x86sim --gpu` runs [gpu.sh](gpu.sh). See
+[what it does](../../docs/GUIDE.md#draw-on-the-gpu). To use the driver
+with a launcher that you start yourself, run the script inside Linux and
+paste the `export` line that it prints. To build without a network, add a
+folder with `mesa.tar.gz`, `directx-headers.tar.gz` and `meson.tar.gz`.
+
+```bash
+bash setup/x86sim/gpu.sh "$MOBILE_X86SIM_BIN"
+```
+
+The script pins all three archives by SHA-256. x86Sim keeps the driver on
+the `x86sim` branch of [its Mesa repository](https://github.com/x86sim/mesa)
+and does not ship it yet. After an x86Sim update, run
+`mobile-runner x86sim gpu floor`. It lists what the pinned driver lacks for
+the new release, if anything.
 
 ## A density preset for small foreground apps
 
@@ -386,6 +410,9 @@ xsim aot --device mr-template update --workers 1 --json
 xsim aot --device mr-template status --json
 ```
 
+This template and its copies draw on the CPU. If x86Sim can use a GPU,
+including one built into the processor, set it to `auto` instead of `cpu`.
+
 The following settings describe the **full mobile-runner fork**. The
 separate 0.21.0, 0.22.0 and 0.23.0 launcher patches above apply only the
 changes listed in their sections. On the full fork, `X86SIM_MOBILE_RUNNER=1`
@@ -683,7 +710,7 @@ export MOBILE_ANDROID_CORES=2 MOBILE_ANDROID_RAM_MB=2048
 export MOBILE_ANDROID_GPU=host MOBILE_ANDROID_VULKAN=0
 export MOBILE_ANDROID_CONSOLE=0 MOBILE_ANDROID_QUICKBOOT=0
 export MOBILE_ANDROID_BOOT_TIMEOUT_SECS=240 MOBILE_ANDROID_ADB_TIMEOUT_SECS=30
-export MOBILE_X86SIM_BOOT_TIMEOUT_SECS=900 A64_BOOTWATCH=0 X86SIM_JETSAM=0
+export A64_BOOTWATCH=0 X86SIM_JETSAM=0
 python3 -B tests/benchmark_mixed.py target/release/mobile-runner MobileRunner mr-t4 \
   artifacts/counter.apk artifacts/counter.ipa --linux-ios-first --linux-ram-mib 4096 8192 \
   --reserve-mib 2048 --rounds 20 >mixed-linux.jsonl
@@ -695,8 +722,9 @@ The runner checks each against the lower of host available memory and
 visible cgroup headroom, keeping the reserve separate. The sampler
 records memory, swap and host CPU usage during the full run and the
 timed comparison. It does not impose a memory limit or shut down a
-running device. The extended iOS boot deadline accommodates first-time
-setup. The default is 240 seconds and the supported range is 1–1,800.
+running device. The iOS boot deadline of 900 seconds accommodates
+first-time setup. Set `MOBILE_X86SIM_BOOT_TIMEOUT_SECS` to change it,
+from 1 to 1,800.
 
 The example disables the launcher's automatic boot retry and keeps idle
 iOS services resident on a high-memory host. Omit `X86SIM_JETSAM=0` on

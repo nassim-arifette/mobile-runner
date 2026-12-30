@@ -17,7 +17,7 @@ pub(crate) use metadata::{redact, step_label};
 
 use crate::{
     actions::Reply,
-    fleet::{Access, Fleet, Gate},
+    fleet::{Access, Fleet, Gate, InUse},
 };
 use anyhow::Result;
 use metadata::{clip, mask_secret, outcome, Coords, Info};
@@ -292,6 +292,11 @@ trait Sessions: Send + Sync {
     fn take_ended(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Wakes the x86Sim device `phone` and keeps it awake until the result
+    /// drops, see `Fleet::use_phone`.
+    fn use_phone(&self, _phone: Option<&str>) -> Option<InUse> {
+        None
+    }
 }
 
 impl Sessions for Fleet {
@@ -306,6 +311,9 @@ impl Sessions for Fleet {
     }
     fn take_ended(&self) -> Vec<String> {
         Fleet::take_ended(self)
+    }
+    fn use_phone(&self, phone: Option<&str>) -> Option<InUse> {
+        Fleet::use_phone(self, phone)
     }
 }
 

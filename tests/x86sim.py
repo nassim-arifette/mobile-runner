@@ -147,6 +147,7 @@ def serve():
             target = args.get("phone")
             data, text, error = None, "OK", False
             if name == "future_tool":
+                time.sleep(args.get("seconds", 0))
                 data = {"pid": os.getpid(), "args": args}
             elif name == "host_check":
                 assert args == {"aot": False}
@@ -269,6 +270,8 @@ def serve():
             elif name == "sim_pause" and (Path.home() / "no-scope").exists():
                 text, error = (f"{target} runs without its own systemd scope (no systemd user manager, "
                                "or X86SIM_IO_MAX=0): it cannot be paused"), True
+            elif name == "sim_resume" and (Path.home() / "no-resume").exists():
+                text, error = f"{target} is off (start it: sim_start)", True
             elif name in ("sim_pause", "sim_resume"):
                 data = dict(phone=target, paused=name == "sim_pause")
             elif name == "sim_crown":
@@ -1574,6 +1577,41 @@ class X86SimTest(unittest.TestCase):
         self.session_until(self.client, sleeping=True)
         self.ok("stop", target="phone")
         self.assertEqual([name for _, name, _ in self.calls()].count("sim_pause"), 3)
+
+    def test_a_tool_of_the_x86sim_panel_wakes_a_sleeping_phone_and_keeps_it_awake(self):
+        devices = {"phone": {"x86sim": "qa"}}
+        if self.farm(devices, [], plan_only=True)["results"][0]["fits_now"] is False:
+            self.skipTest("Insufficient host memory for a simulated iOS admission")
+        self.assertTrue(self.farm(devices, [], keep_running=True, idle_pause_secs=1)["ok"])
+        self.session_until(self.client, sleeping=True)
+        before = len(self.calls())
+
+        def used():
+            return [name for _, name, _ in self.calls()[before:]
+                    if name in ("sim_pause", "sim_resume", "future_tool")]
+
+        def call(**args):
+            return self.native_post({"op": "call", "name": "future_tool", "arguments": args})
+
+        # Neither the list of tools nor a tool for another phone wakes it.
+        self.native_post({"op": "tools"})
+        call(phone="busy")
+        self.assertTrue(self.value("sessions")[0]["sleeping"])
+        # x86Sim still gets the tool, and tells what is wrong, if the phone cannot wake.
+        (self.root / "no-resume").touch()
+        self.assertEqual(call(phone="qa")["structuredContent"]["args"], {"phone": "qa"})
+        self.assertTrue(self.value("sessions")[0]["sleeping"])
+        (self.root / "no-resume").unlink()
+        self.assertEqual(used(), ["future_tool", "sim_resume", "future_tool"])
+        # This tool takes longer than the idle delay. x86Sim ignores case in the
+        # name, and also accepts it as the device.
+        call(device="QA", seconds=2.5)
+        self.assertEqual(used()[3:], ["sim_resume", "future_tool"])
+        row = self.value("sessions")[0]
+        self.assertEqual((row["paused"], row["sleeping"]), (False, False))
+        self.session_until(self.client, sleeping=True)
+        self.assertEqual(used()[5:], ["sim_pause"])
+        self.ok("stop", target="phone")
 
     def test_a_boot_that_x86sim_gave_up_on_ends_at_once(self):
         (self.root / "stock-022").write_text("0.23.0")

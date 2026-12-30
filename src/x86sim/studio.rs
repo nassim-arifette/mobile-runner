@@ -44,7 +44,9 @@ impl Bridge {
             .map_err(|_| anyhow::anyhow!("A download is already running"))
     }
 
-    pub fn request(&self, bytes: &[u8]) -> Result<Value> {
+    /// `wake` prepares the device that a tool works on. The device stays
+    /// awake for as long as this request keeps the result.
+    pub fn request<T>(&self, bytes: &[u8], wake: impl Fn(Option<&str>) -> T) -> Result<Value> {
         let request = serde_json::from_slice(bytes).context("invalid x86Sim request")?;
         match request {
             Request::Hub {} => self.hub(),
@@ -88,11 +90,11 @@ impl Bridge {
                 }
                 Ok(json!({"phones":reply["phones"]}))
             }
-            Request::Tools {} | Request::Call { .. } => self.invoke(request),
+            Request::Tools {} | Request::Call { .. } => self.invoke(request, wake),
         }
     }
 
-    fn invoke(&self, request: Request) -> Result<Value> {
+    fn invoke<T>(&self, request: Request, wake: impl Fn(Option<&str>) -> T) -> Result<Value> {
         let mut slot = self
             .native
             .try_lock()
@@ -117,10 +119,12 @@ impl Bridge {
             return Ok(json!({"version": native.client.version, "tools":native.tools}));
         };
         ensure!(arguments.is_object(), "tool arguments must be an object");
-        ensure!(
-            native.tools.iter().any(|t| t["name"] == name),
-            "unknown x86Sim tool"
-        );
+        let tool = native.tools.iter().find(|tool| tool["name"] == name);
+        let tool = tool.context("unknown x86Sim tool")?;
+        // A tool that needs the device waits in vain while it sleeps.
+        let phone = arguments["phone"].as_str();
+        let phone = phone.or(arguments["device"].as_str());
+        let _awake = needs_device(tool, phone, &arguments).then(|| wake(phone));
         // Preserve the full result, including structured errors and media.
         // On a transport error discard the broken connection. Never replay.
         let result = native.client.rpc.request(
@@ -160,6 +164,17 @@ impl Bridge {
             child.as_mut().unwrap().alive().context("x86Sim hub failed to start. Check the local port with mobile-runner x86sim serve status")?;
         }
         bail!("x86Sim hub is not reachable on loopback. Check the server and WSL localhost forwarding")
+    }
+}
+
+/// Whether a tool works on a device that runs. x86Sim reads and saves the
+/// settings of a device without it, so opening them must not wake it.
+fn needs_device(tool: &Value, phone: Option<&str>, arguments: &Value) -> bool {
+    match tool["name"].as_str().unwrap_or_default() {
+        "phones_list" | "sim_status" | "sim_pause" => false,
+        "features_list" | "feature_set" | "sim_gpu" => false,
+        "sim_fidelity" => !arguments["preset"].is_null(),
+        _ => phone.is_some() || tool["inputSchema"]["properties"]["phone"].is_object(),
     }
 }
 
@@ -257,7 +272,27 @@ mod tests {
             r#"{"op":"fetch","build":"a/b"}"#,
             r#"{"op":"hub","listen":"0.0.0.0"}"#,
         ] {
-            assert!(bridge.request(input.as_bytes()).is_err());
+            assert!(bridge.request(input.as_bytes(), |_| ()).is_err());
         }
+    }
+    #[test]
+    fn only_a_tool_that_works_on_a_running_device_wakes_it() {
+        let needs = |name: &str, arguments: Value| {
+            let schema = json!({"properties":{"phone":{"type":"string"}}});
+            let tool = json!({"name":name, "inputSchema":schema});
+            needs_device(&tool, arguments["phone"].as_str(), &arguments)
+        };
+        for name in ["phones_list", "sim_pause", "sim_gpu", "sim_fidelity"] {
+            assert!(!needs(name, json!({"phone":"qa"})), "{name}");
+        }
+        assert!(needs(
+            "sim_fidelity",
+            json!({"phone":"qa", "preset":"fast"})
+        ));
+        // Without a name, x86Sim takes the only running device.
+        assert!(needs("app_list", json!({"phone":"qa"})) && needs("app_list", json!({})));
+        let other = json!({"name":"host_check", "inputSchema":{"type":"object"}});
+        assert!(!needs_device(&other, None, &json!({})));
+        assert!(needs_device(&other, Some("qa"), &json!({"phone":"qa"})));
     }
 }

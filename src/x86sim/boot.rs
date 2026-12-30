@@ -287,6 +287,8 @@ impl X86Sim {
             valid_name(phone),
             "provide the exact x86Sim device name from list_x86sim"
         );
+        // A tool of Studio's x86Sim panel finds the session by this key.
+        crate::fleet::reserve(&crate::fleet::phone_key(phone))?;
         let lock = lock_phone(&proc::home().join("x86sim"), phone)?;
         let sim = Self {
             phone: phone.into(),

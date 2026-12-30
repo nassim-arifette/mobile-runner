@@ -1,13 +1,13 @@
 //! Session discovery, previews and idle management. These paths must not
 //! queue behind a runner executing a matrix or booting a device.
 
-use super::{lock_watch, valid_target, Capabilities, Fleet, Slots, Watch, MAX_TARGETS};
+use super::{lock_watch, phone_key, valid_target, Capabilities, Fleet, Slots, Watch, MAX_TARGETS};
 use crate::actions::Runner;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -29,6 +29,30 @@ pub(super) struct Sessions {
 pub(crate) struct UploadSession {
     pub(crate) target: String,
     pub(crate) engine: Option<&'static str>,
+}
+
+/// Work on the device of a session that does not go through the session, such
+/// as a tool of Studio's x86Sim panel. The idle monitor leaves the device
+/// awake until this drops. Then its idle time starts again.
+pub(crate) struct InUse {
+    watch: Arc<Mutex<Watch>>,
+    pub(super) target: String,
+    session: u64,
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        let mut watch = lock_watch(&self.watch);
+        // A new session under this name knows nothing of this work.
+        if let Some(session) = watch
+            .sessions
+            .get_mut(&self.target)
+            .filter(|session| session.id == self.session)
+        {
+            session.uses -= 1;
+            session.last_use = Some(Instant::now());
+        }
+    }
 }
 
 /// Whether a slot is a session as `sessions` lists it: it has a device, or a
@@ -133,10 +157,10 @@ pub fn idle_pause_secs() -> u64 {
 /// Longest refusal kept for a `sessions` row.
 const REFUSAL_CHARS: usize = 300;
 
-/// One pass of the idle monitor. Skips targets kept awake and busy runners,
-/// and marks each target that `pause` put to sleep within its idle limit.
-/// Keep awake turned on while `pause` ran wins: `wake` resumes that device,
-/// which gets no mark.
+/// One pass of the idle monitor. Skips targets kept awake or in use and busy
+/// runners, and marks each target that `pause` put to sleep within its idle
+/// limit. Keep awake turned on, or a use begun, while `pause` ran wins: `wake`
+/// resumes that device, which gets no mark.
 pub(super) fn sweep(
     slots: &Slots,
     watch: &Mutex<Watch>,
@@ -171,8 +195,8 @@ pub(super) fn sweep(
         };
         let refused = refusal.is_some();
         // Marked under the runner lock, so a call that resumes the device
-        // next always clears it afterwards. `keep_awake` sets its flag under
-        // the watch lock, so it either sees this mark or is seen here.
+        // next always clears it afterwards. `keep_awake` and `use_phone` set
+        // theirs under the watch lock, so each sees this mark or is seen here.
         let mut w = lock_watch(watch);
         // A group asked for its delay, so its caller can see why nothing sleeps.
         if let Some(session) = w.sessions.get_mut(&name) {
@@ -181,7 +205,7 @@ pub(super) fn sweep(
         if refused {
             continue;
         }
-        if w.awake.contains(&name) {
+        if w.stays_awake(&name) {
             drop(w);
             wake(&mut runner);
         } else {
@@ -245,6 +269,53 @@ impl Fleet {
             watch.awake.remove(target);
         }
         Ok(watch.awake.iter().cloned().collect())
+    }
+
+    /// Marks the session that drives the x86Sim device `phone` as in use, and
+    /// wakes the device if the idle monitor put it to sleep. A device that a
+    /// person paused stays paused. Without a name, x86Sim takes the only
+    /// running device, so this takes the only session. `None` without one.
+    pub(crate) fn use_phone(&self, phone: Option<&str>) -> Option<InUse> {
+        let key = phone_key(phone.unwrap_or_default());
+        let drives = |device: &String| match phone {
+            Some(_) => *device == key,
+            None => device.starts_with(&key),
+        };
+        let in_use = {
+            let mut watch = self.watch();
+            let mut owners = watch
+                .devices
+                .iter()
+                .filter(|(_, devices)| devices.iter().any(drives))
+                .map(|(target, _)| target.clone());
+            let target = owners.next().filter(|_| owners.next().is_none())?;
+            let session = watch.sessions.get_mut(&target)?;
+            session.uses += 1;
+            InUse {
+                watch: self.watch.clone(),
+                session: session.id,
+                target,
+            }
+        };
+        let target = &in_use.target;
+        let slot = self.slots.lock().unwrap().get(target).cloned();
+        while self.watch().asleep.contains(target) {
+            match slot.as_ref().map(|slot| slot.try_lock()) {
+                Some(Ok(mut runner)) => {
+                    // Without its device, a tool fails with a better reason.
+                    // Some tools need none, such as a new start.
+                    let _ = self.waking(target, &mut runner, Runner::resume_if_paused);
+                    break;
+                }
+                // Studio reads the last screen of a sleeping device under the
+                // same lock. Any call that wakes the device removes the mark.
+                Some(Err(TryLockError::WouldBlock)) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
+        Some(in_use)
     }
 
     pub fn preview_since(
@@ -312,8 +383,8 @@ impl Fleet {
                 } else {
                     match slot.try_lock() {
                         Ok(runner) => runner.engine(),
-                        Err(std::sync::TryLockError::WouldBlock) => session.preview_engine,
-                        Err(std::sync::TryLockError::Poisoned(_)) => None,
+                        Err(TryLockError::WouldBlock) => session.preview_engine,
+                        Err(TryLockError::Poisoned(_)) => None,
                     }
                 };
                 Some((

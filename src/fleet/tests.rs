@@ -1062,6 +1062,122 @@ fn keep_awake_during_an_idle_pause_wins() {
     );
 }
 
+/// Lets the session of `target` stand for one with the x86Sim device `phone`.
+fn as_phone(fleet: &Fleet, target: &str, phone: &str) {
+    fleet.test_device(target, &phone_key(phone));
+}
+
+#[test]
+fn a_phone_in_use_elsewhere_stays_awake_and_its_idle_time_starts_again() {
+    let fleet = Fleet::default();
+    fleet.test_runner("b", android("emulator-5556", false, false));
+    as_phone(&fleet, "b", "qa λ");
+    let asked = |limit: Duration| {
+        let mut asked = 0;
+        let ask = |_: &str, _: &mut Runner, _| {
+            asked += 1;
+            Ok(false)
+        };
+        sweep(&fleet.slots, &fleet.watch, Some(limit), ask, |_| {});
+        asked
+    };
+    let soon = Duration::from_nanos(1);
+    assert!(fleet.use_phone(Some("b")).is_none(), "a device name");
+    assert_eq!(asked(soon), 1);
+    // Two tools can run at once. The idle time starts after the last one.
+    // Like x86Sim, each finds the device without regard to case.
+    let first = fleet.use_phone(Some("qa λ")).unwrap();
+    let second = fleet.use_phone(Some("QA λ")).unwrap();
+    drop(first);
+    assert_eq!(asked(soon), 0);
+    drop(second);
+    assert_eq!((asked(IDLE.unwrap()), asked(soon)), (0, 1));
+    // A use that outlives its session leaves the next one alone.
+    let old = fleet.use_phone(Some("qa λ")).unwrap();
+    fleet.test_runner("b", android("emulator-5556", false, false));
+    as_phone(&fleet, "b", "qa λ");
+    let new = fleet.use_phone(Some("qa λ")).unwrap();
+    drop(old);
+    assert_eq!(asked(soon), 0);
+    drop(new);
+    assert_eq!(asked(soon), 1);
+}
+
+#[test]
+fn a_tool_finds_its_phone_during_the_boot_and_without_a_name() {
+    let fleet = Fleet::default();
+    fleet.test_runner("pixel", android("emulator-5554", false, false));
+    fleet.test_device("pixel", "adb:emulator-5554");
+    let used = |phone| fleet.use_phone(phone).map(|used| used.target.clone());
+    assert_eq!(used(None), None);
+    let slot = fleet.test_slot("a");
+    fleet.watch().begin_session("a");
+    fleet.test_reserve("a", &phone_key("QA")).unwrap();
+    let booting = slot.lock().unwrap();
+    for phone in [Some("qa"), None] {
+        assert_eq!(used(phone).as_deref(), Some("a"));
+    }
+    drop(booting);
+    // Another target cannot start the same device.
+    let error = fleet.test_reserve("b", &phone_key("qa")).unwrap_err();
+    assert!(error.to_string().contains("already attached as a"));
+    // x86Sim cannot choose between two devices either.
+    fleet.test_runner("b", android("emulator-5556", false, false));
+    as_phone(&fleet, "b", "other");
+    assert_eq!((used(None), used(Some("other"))), (None, Some("b".into())));
+}
+
+#[test]
+fn a_use_that_begins_during_an_idle_pause_undoes_it() {
+    let fleet = Fleet::default();
+    fleet.test_runner("b", android("emulator-5556", false, false));
+    as_phone(&fleet, "b", "qa");
+    let (mut in_use, mut woke) = (None, 0);
+    sweep(
+        &fleet.slots,
+        &fleet.watch,
+        IDLE,
+        |_, _, _| {
+            // The monitor holds the device, so this neither waits nor wakes.
+            in_use = fleet.use_phone(Some("qa"));
+            Ok(true)
+        },
+        |_| woke += 1,
+    );
+    assert!(in_use.is_some());
+    assert_eq!(woke, 1, "the pause is undone");
+    assert!(fleet.watch().asleep.is_empty());
+}
+
+#[test]
+fn a_use_wakes_a_sleeping_phone_but_not_one_paused_on_purpose() {
+    let fleet = Fleet::default();
+    let slot = fleet.test_runner("b", android("emulator-5556", false, false));
+    as_phone(&fleet, "b", "qa");
+    fleet.watch().asleep.insert("b".into());
+    // Studio reads the last screen of a sleeping device for a moment.
+    let reading = slot.lock().unwrap();
+    std::thread::scope(|scope| {
+        let using = scope.spawn(|| fleet.use_phone(Some("qa")).is_some());
+        while fleet.watch().sessions["b"].uses == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(fleet.watch().asleep.contains("b"));
+        drop(reading);
+        assert!(using.join().unwrap());
+    });
+    assert!(fleet.watch().asleep.is_empty());
+    // Resuming this device fails, because it does not exist. x86Sim can tell
+    // the reason, so the use goes on.
+    fleet.test_runner("b", android("emulator-5556", true, false));
+    as_phone(&fleet, "b", "qa");
+    assert!(fleet.use_phone(Some("qa")).is_some());
+    fleet.watch().asleep.insert("b".into());
+    assert!(fleet.use_phone(Some("qa")).is_some());
+    let watch = fleet.watch();
+    assert!(watch.asleep.contains("b") && watch.sessions["b"].uses == 0);
+}
+
 #[test]
 fn a_second_shutdown_waits_for_the_first() {
     let fleet = Fleet::default();

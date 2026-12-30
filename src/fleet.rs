@@ -14,9 +14,9 @@ mod tests;
 
 pub use context::{check_start, gated, reserve, Access, Gate};
 pub use devices::requested_devices;
-pub(crate) use devices::udid_key;
+pub(crate) use devices::{phone_key, udid_key};
 pub use sessions::idle_pause_secs;
-pub(crate) use sessions::UploadSession;
+pub(crate) use sessions::{InUse, UploadSession};
 
 use crate::{
     actions::{self, tool_kind, Reply, Runner, ToolKind},
@@ -32,7 +32,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Slot = Arc<Mutex<Runner>>;
@@ -50,6 +50,10 @@ struct Session {
     idle_pause: Option<Duration>,
     /// Why the last idle pause of a device with its own delay did not happen.
     idle_refusal: Option<String>,
+    /// Work on this device outside the session's own calls, see `InUse`.
+    uses: usize,
+    /// When the last such work ended.
+    last_use: Option<Instant>,
 }
 
 /// Also bounds per-target progress, keep-awake flags and the ended-session feed.
@@ -131,6 +135,8 @@ impl Watch {
                 profile: Arc::new(crate::profile::Source::Pending),
                 idle_pause: None,
                 idle_refusal: None,
+                uses: 0,
+                last_use: None,
             },
         );
     }
@@ -145,13 +151,22 @@ impl Watch {
     /// covers members that are ready while the rest of the group starts, since
     /// no call can reach them yet. Other reserved devices are never paused.
     fn idle_limit(&self, target: &str, default: Option<Duration>) -> Option<Duration> {
-        if self.awake.contains(target) {
+        if self.stays_awake(target) {
             return None;
         }
-        self.sessions
-            .get(target)
+        let session = self.sessions.get(target);
+        let limit = session
             .and_then(|session| session.idle_pause)
-            .or(default.filter(|_| !self.farm.contains(target)))
+            .or(default.filter(|_| !self.farm.contains(target)))?;
+        let recent = session
+            .and_then(|session| session.last_use)
+            .is_some_and(|end| end.elapsed() < limit);
+        (!recent).then_some(limit)
+    }
+
+    /// Whether a person keeps `target` awake or works on it at the moment.
+    fn stays_awake(&self, target: &str) -> bool {
+        self.awake.contains(target) || self.sessions.get(target).is_some_and(|s| s.uses > 0)
     }
 
     /// Adds `keep_awake`, `sleeping`, the delay of a live group and, while a

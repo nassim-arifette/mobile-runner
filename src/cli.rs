@@ -161,7 +161,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 "android adb|emulator|avdmanager|sdkmanager [ARGS ...] | x86sim [COMMAND ...] | {} | ",
                 "check-x86sim | inspect-x86sim BUILD | check-vphone [VM_FOLDER] | setup android|ios | ",
                 "setup ios --use LINUX_ENGINE_DIR | setup isim|x86sim [ARCHIVE | --use LINUX_PATH] | ",
-                "setup x86sim --use LINUX_PATH --optimized | ",
+                "setup x86sim --use LINUX_PATH --optimized | setup x86sim --gpu | --no-gpu | ",
                 "{} | tools | run [--join] SCENARIO.json [ARTIFACT_DIR]]"
             ),
             Inventory::USAGE, build_ios::USAGE

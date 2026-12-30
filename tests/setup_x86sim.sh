@@ -190,6 +190,199 @@ chmod 700 "$tmp/commands/"*
     done
 )
 
+# A stand-in for x86Sim's graphics helper. It sees a GPU when the test says
+# so, or only through the three variables of the driver that setup selects.
+gpu_setup="$(dirname "$0")/../setup/x86sim/gpu.sh"
+commit=$(sed -n 's/^commit=//p' "$gpu_setup")
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo 'Missing or ambiguous driver pin' >&2; exit 1; }
+driver="$base/dozen-${commit:0:12}"
+manifest="$driver/share/vulkan/icd.d/dzn_icd.x86_64.json"
+graphics="$app/usr/share/x86sim/payload/linux/mtlvk/target/release"
+checkout="$tmp/checkout λ/tools/launcher/target/release"
+mkdir -p "$graphics" "$tmp/wsl" "$tmp/archives" "$tmp/no tools" "$tmp/tools" "$checkout" \
+    "$tmp/checkout λ/linux/mtlvk/target/release"
+cat > "$graphics/mtlvk" <<'SCRIPT'
+#!/bin/bash
+sees=$(cat "$HOME/gpu")
+tried=$HOME/tried
+if [[ $VK_ADD_DRIVER_FILES == */dzn_icd.x86_64.json && -n $LD_LIBRARY_PATH && $dzn_enable_8bit_loads_stores == true ]]; then
+    if [[ $sees == driver ]]; then sees=yes; fi
+    if [[ -e $HOME/tried-driver ]]; then tried=$HOME/tried-driver; fi
+fi
+case $1 in
+    --list-gpus)
+        if [[ $sees == yes ]]; then auto=false; else auto=true; fi
+        printf '[{"id":"soft","name":"VROOOM","type":"cpu","auto":%s}' "$auto"
+        if [[ $sees == yes ]]; then printf ',{"id":"ab-12,8086:fd80","name":"Built-in λ","type":"integrated","auto":true}'; fi
+        echo ']' ;;
+    --floor) cat "$HOME/floor" ;;
+    selftest)
+        # Like x86Sim, try each GPU and then the CPU, which passes the test.
+        echo "$MTLVK_DEVICE_ID" > "$HOME/selftest"
+        opened=$(tail -n 1 "$tried")
+        while read -r gpu; do
+            echo "mtlvk: GPU $gpu id ab-12 [asked: auto]"
+            if [[ $gpu != "$opened" ]]; then echo "mtlvk: ${gpu%% (*}: device: not enough λ"; fi
+        done < "$tried"
+        seq -f 'mtlvk selftest: step %g' 30
+        [[ ! -e $HOME/broken ]] || { echo 'mtlvk selftest: FAIL'; exit 1; }
+        echo 'mtlvk selftest: PASS' ;;
+    *) exit 2 ;;
+esac
+SCRIPT
+# A launcher outside the release, such as a wrapper or an AppImage.
+cat > "$tmp/wrapper" <<SCRIPT
+#!/bin/sh
+if [ "\$1" = shell ]; then
+    X86SIM_APP="$app/usr/share/x86sim/payload" exec "\$SHELL" "\$2" "\$3"
+fi
+printf '%s\n' "\$VK_ADD_DRIVER_FILES" "\$LD_LIBRARY_PATH" "\$dzn_enable_8bit_loads_stores" "\$*"
+SCRIPT
+# The launcher of a checkout has no such command.
+printf '#!/bin/sh\necho "x86sim: unknown command $1" >&2\nseq 400 >&2\nexit 2\n' > "$checkout/x86sim"
+cp "$checkout/x86sim" "$tmp/lost"
+cp "$graphics/mtlvk" "$tmp/checkout λ/linux/mtlvk/target/release/"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/no tools/pkg-config"
+printf '#!/bin/sh\ncase "$*" in *"import "[mpy]*) exit 0;; esac\nexec "%s" "$@"\n' "$(command -v python3)" > "$tmp/tools/python3"
+for name in g++ pkg-config ninja bison flex; do printf '#!/bin/sh\nexit 0\n' > "$tmp/tools/$name"; done
+chmod 700 "$graphics/mtlvk" "$tmp/checkout λ/linux/mtlvk/target/release/mtlvk" "$checkout/x86sim" \
+    "$tmp/lost" "$tmp/wrapper" "$tmp/no tools/"* "$tmp/tools/"*
+(
+    installer=$gpu_setup
+    unset VK_ADD_DRIVER_FILES LD_LIBRARY_PATH dzn_enable_8bit_loads_stores
+    export MOBILE_X86SIM_WSL_GPU="$tmp/wsl/dxg" MOBILE_X86SIM_WSL_LIBRARIES="$tmp/wsl"
+    export MOBILE_X86SIM_LINUX_GPUS="$tmp/dri"
+    select_driver() { test "$(bash "$gpu_setup" "$@" 2>"$tmp/error")" = "$manifest"; }
+    # The CPU passes the drawing test as well. That proves nothing about the GPU.
+    drew_on_cpu() {
+        grep -Fq 'could not open the GPU, as shown above, and drew on the CPU' "$tmp/error"
+        grep -Fqx 'mtlvk: Built-in λ: device: not enough λ' "$tmp/error"
+        ! grep -q 'selftest: ' "$tmp/error"
+    }
+    echo yes > "$HOME/gpu"
+    echo 'the floor λ' > "$HOME/floor"
+    intel='Built-in λ (integrated, Dozen (git-1c6c3af01b), 8086:fd80)'
+    cpu='VROOOM (cpu, vrooom, 1ae0:c0de)'
+    echo "$intel" > "$HOME/tried"
+    reject 'usage:'
+    reject 'no executable x86Sim' "$tmp/no launcher"
+    reject 'cannot find the graphics helper' "$tmp/lost"
+    grep -q 'unknown command shell' "$tmp/error"
+    test "$(wc -l < "$tmp/error")" -lt 10
+    test -z "$(bash "$gpu_setup" "$app/AppRun" 2>"$tmp/error")"
+    grep -Fq 'already draws on Built-in λ' "$tmp/error"
+    grep -qx auto "$HOME/selftest"
+    # The list can name a GPU that x86Sim cannot open.
+    printf '%s\n' "$intel" "$cpu" > "$HOME/tried"
+    reject 'A newer distribution or graphics driver can solve this' "$app/AppRun"
+    drew_on_cpu
+    echo "$intel" > "$HOME/tried"
+
+    echo driver > "$HOME/gpu"
+    WSL_DISTRO_NAME=Test reject 'sees no GPU' "$app/AppRun"
+    if ! grep -qi microsoft /proc/sys/kernel/osrelease; then
+        unset WSL_DISTRO_NAME
+        mkdir "$tmp/dri"
+        reject 'Linux shows no GPU' "$app/AppRun"
+        touch "$tmp/dri/renderD128"
+        chmod 000 "$tmp/dri/renderD128"
+        reject "cannot open $tmp/dri/renderD128. Run sudo usermod -aG render" "$app/AppRun"
+        # One that the user can open is enough.
+        touch "$tmp/dri/renderD129"
+        reject 'mesa-vulkan-drivers installs it' "$app/AppRun"
+        grep -q 'For NVIDIA, install its own driver' "$tmp/error"
+        echo 'below the floor: lacks λ' > "$HOME/floor"
+        reject 'needs the items above from your GPU and its driver' "$app/AppRun"
+        grep -qx 'below the floor: lacks λ' "$tmp/error"
+    fi
+    touch "$tmp/wsl/dxg"
+    reject 'Direct3D 12 is missing' "$app/AppRun"
+    touch "$tmp/wsl/libd3d12.so"
+    MOBILE_X86SIM_BUILD_TOOLS="$tmp/no tools" reject 'libdrm-dev zlib1g-dev' "$app/AppRun" "$tmp/archives"
+    for name in mesa directx-headers meson; do echo untrusted > "$tmp/archives/$name.tar.gz"; done
+    # The Python of a virtual environment, first in this shell, lacks modules.
+    PATH="$tmp/no tools:$PATH" MOBILE_X86SIM_BUILD_TOOLS="$tmp/tools" \
+        reject 'unexpected SHA-256 for mesa.tar.gz' "$app/AppRun" "$tmp/archives"
+    test -z "$(find "$base" -name '.dozen.*' -print -quit)"
+    test ! -e "$driver"
+
+    mkdir -p "$driver/lib" "${manifest%/*}"
+    touch "$manifest"
+    reject 'incomplete driver' "$app/AppRun"
+    touch "$driver/lib/libvulkan_dzn.so"
+    select_driver "$app/AppRun"
+    grep -qx auto "$HOME/selftest"
+    grep -Fqx "x86Sim's drawing test passed on Built-in λ" "$tmp/error"
+    select_driver "$tmp/wrapper"
+    select_driver "$checkout/x86sim"
+    # A shell that exports the driver does not make the check pass early.
+    VK_ADD_DRIVER_FILES=$manifest LD_LIBRARY_PATH=/own dzn_enable_8bit_loads_stores=true select_driver "$app/AppRun"
+    # Phones use the second GPU when the first one does not open.
+    printf '%s\n' "$intel" 'Second λ (discrete, Dozen, 1002:73df)' > "$HOME/tried"
+    select_driver "$app/AppRun"
+    grep -Fqx "x86Sim's drawing test passed on Second λ" "$tmp/error"
+    printf '%s\n' "$intel" "$cpu" > "$HOME/tried"
+    reject 'Update the graphics driver in Windows' "$app/AppRun"
+    drew_on_cpu
+    # A driver of the distribution that lists the GPU but cannot open it does
+    # not stand in the way of this one.
+    echo yes > "$HOME/gpu"
+    echo "$intel" > "$HOME/tried-driver"
+    select_driver "$app/AppRun"
+    drew_on_cpu
+    grep -Fqx "x86Sim's drawing test passed on Built-in λ" "$tmp/error"
+    rm "$HOME/tried-driver"
+    # One that opens the GPU but cannot draw comes first in both tests.
+    echo "$intel" > "$HOME/tried"
+    touch "$HOME/broken"
+    reject 'x86Sim tries that one first' "$app/AppRun"
+    grep -q 'Trying the driver for WSL 2' "$tmp/error"
+    echo driver > "$HOME/gpu"
+    reject "drawing test did not pass on Built-in λ. Update the graphics driver in Windows, run" "$app/AppRun"
+    grep -qx 'mtlvk selftest: FAIL' "$tmp/error"
+    test "$(wc -l < "$tmp/error")" -lt 25
+    rm "$HOME/broken"
+    echo no > "$HOME/gpu"
+    echo 'the floor λ' > "$HOME/floor"
+    reject 'needs Direct3D 12 Shader Model 6.6' "$app/AppRun"
+    grep -qx 'the floor λ' "$tmp/error"
+
+    if [[ -n $runner ]]; then
+        export MOBILE_RUNNER_HOME="$tmp/gpu runner home"
+        unset MOBILE_X86SIM_BIN MOBILE_X86SIM_DISTRO
+        variables() { "$runner" x86sim one 'λ two' | paste -sd '|'; }
+        "$runner" setup x86sim --use "$tmp/wrapper"
+        if "$runner" setup x86sim --gpu 2>"$tmp/error"; then exit 1; fi
+        test "$(variables)" = '|||one λ two'
+        echo driver > "$HOME/gpu"
+        "$runner" setup x86sim --gpu
+        test "$(variables)" = "$manifest|/usr/lib/wsl/lib|true|one λ two"
+        # A driver that the user exports comes first. Without it, or when it
+        # does not work, x86Sim still finds this one.
+        test "$(VK_ADD_DRIVER_FILES=/own/driver.json LD_LIBRARY_PATH=/own/lib variables)" = \
+            "/own/driver.json:$manifest|/own/lib:/usr/lib/wsl/lib|true|one λ two"
+        test "$(VK_ADD_DRIVER_FILES=$manifest LD_LIBRARY_PATH=/usr/lib/wsl/lib variables)" = \
+            "$manifest|/usr/lib/wsl/lib|true|one λ two"
+        # The driver of the earlier setup can be the one that fails now.
+        touch "$HOME/broken"
+        if "$runner" setup x86sim --gpu 2>"$tmp/error"; then exit 1; fi
+        grep -q 'setup x86sim --no-gpu' "$tmp/error"
+        test "$(variables)" = "$manifest|/usr/lib/wsl/lib|true|one λ two"
+        rm "$HOME/broken"
+        # The choice of a launcher does not undo the choice of a driver.
+        "$runner" setup x86sim --use "$tmp/wrapper"
+        test "$(variables)" = "$manifest|/usr/lib/wsl/lib|true|one λ two"
+        "$runner" setup x86sim --no-gpu
+        test "$(variables)" = '|||one λ two'
+        "$runner" setup x86sim --gpu
+        # Nothing to add once the Linux driver does the job.
+        echo yes > "$HOME/gpu"
+        "$runner" setup x86sim --gpu
+        test "$(variables)" = '|||one λ two'
+    fi
+)
+rm -r "$driver"
+
 echo 'x86Sim offline rejection and cleanup tests passed'
 
 if (( ! $# )); then exit 0; fi
